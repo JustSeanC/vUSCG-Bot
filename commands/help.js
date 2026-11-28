@@ -17,6 +17,18 @@ module.exports = { name: 'help', async execute({ interaction, hasRole, roles }) 
   }
   const embed = new EmbedBuilder().setTitle('vUSCG Bot Help').setColor(0x3498db)
     .setDescription('Commands shown below match your current roles. Permission checks are still enforced when commands run.');
-  for (const [category, entries] of Object.entries(groups)) embed.addFields({ name: category, value: entries.join('\n\n').slice(0, 1024) });
+  for (const [category, entries] of Object.entries(groups)) {
+    let field = '';
+    let title = category;
+    for (const entry of entries) {
+      if (field && field.length + 2 + entry.length > 1024) {
+        embed.addFields({ name: title, value: field });
+        title = `${category} (continued)`;
+        field = '';
+      }
+      field += (field ? '\n\n' : '') + entry;
+    }
+    embed.addFields({ name: title, value: field });
+  }
   return interaction.editReply({ embeds: [embed] });
 }};

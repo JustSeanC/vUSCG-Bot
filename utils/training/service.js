@@ -68,7 +68,8 @@ async function getLesson(db, programId, lessonId, lock = false) {
 }
 
 function booking(db, userId, programId, lock = false) {
-  return first(db, `SELECT active FROM vuscg_training_enrollments WHERE user_id = ? AND program_id = ?${lock ? ' FOR UPDATE' : ''}`,
+  return first(db, `SELECT active, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s.%f') AS version
+    FROM vuscg_training_enrollments WHERE user_id = ? AND program_id = ?${lock ? ' FOR UPDATE' : ''}`,
     [userId, programId]);
 }
 
@@ -100,11 +101,14 @@ async function previewEvaluation(db, pilotId, input) {
 }
 
 // Call with the user's primary row locked. This shares lock ordering with native delivery.
-async function writeEnrollment(connection, { userId, programId, active, actor }) {
+async function writeEnrollment(connection, { userId, programId, active, actor, expectedVersion }) {
   const discordId = snowflake(actor.discordId);
   const instructor = pilotNumber(actor.pilotId);
   const program = await getProgram(connection, programId, true);
   const existing = await booking(connection, userId, programId, true);
+  if (expectedVersion !== undefined && (existing?.version ?? null) !== expectedVersion) {
+    throw new TrainingError('The enrollment changed after you opened this form. Review its current status.');
+  }
   if (!existing) {
     if (!active) throw new TrainingError('This pilot has no enrollment in that program to pause.');
     await connection.execute(`INSERT INTO vuscg_training_enrollments
@@ -278,15 +282,26 @@ function summarizeProgress(rows) {
     const track = tracks.get(row.program_id);
     if (row.lesson_id) {
       const lessons = row.passed ? track.completed : track.remaining;
-      lessons.push({ id: row.lesson_id, name: row.lesson_name });
+      lessons.push({ id: row.lesson_id, name: row.lesson_name, ...(row.lesson_outcome ? {
+        latest: { outcome: row.lesson_outcome, date: row.lesson_date, instructor: row.lesson_instructor,
+          source: row.lesson_source, pirepId: row.lesson_pirep_id },
+      } : {}) });
     }
   }
   return [...tracks.values()];
 }
 
-async function progress(db, userId) {
+async function progress(db, userId, { includeLessonActivity = false } = {}) {
+  const lessonFields = includeLessonActivity ? `attempt.outcome AS lesson_outcome,
+    DATE_FORMAT(attempt.training_date, '%Y-%m-%d') AS lesson_date, attempt.instructor_pilot_id AS lesson_instructor,
+    attempt.source AS lesson_source, attempt.pirep_id AS lesson_pirep_id,` : '';
+  const lessonJoin = includeLessonActivity ? `LEFT JOIN vuscg_training_records attempt ON attempt.record_id = (
+    SELECT a.record_id FROM vuscg_training_records a WHERE a.user_id=e.user_id AND a.program_id=e.program_id
+      AND a.lesson_id=l.lesson_id AND a.voided_at IS NULL
+    ORDER BY a.training_date DESC, a.created_at DESC, a.record_id DESC LIMIT 1)` : '';
   const [rows] = await db.execute(`SELECT e.program_id, e.active AS enrolled_active, p.enabled, p.name AS program_name,
     p.curriculum_complete, l.lesson_id, l.name AS lesson_name,
+    ${lessonFields}
     latest.instructor_pilot_id AS latest_instructor, latest.source AS latest_source,
     latest.outcome AS latest_outcome, latest_lesson.name AS latest_lesson,
     latest.record_id AS latest_record_id, latest.pirep_id AS latest_pirep_id,
@@ -298,6 +313,7 @@ async function progress(db, userId) {
       AND r.lesson_id = l.lesson_id AND r.outcome = 'passed' AND r.voided_at IS NULL) AS passed
     FROM vuscg_training_enrollments e JOIN vuscg_training_programs p USING (program_id)
     LEFT JOIN vuscg_training_lessons l ON l.program_id = e.program_id AND l.active = TRUE
+    ${lessonJoin}
     LEFT JOIN vuscg_training_records latest ON latest.record_id = (
       SELECT r.record_id FROM vuscg_training_records r
       WHERE r.user_id = e.user_id AND r.program_id = e.program_id AND r.voided_at IS NULL
@@ -322,5 +338,5 @@ async function history(db, userId, limit, offset) {
 
 module.exports = {
   first, transaction, findPilot, linkedPilot, linkedDiscordForPilot, getProgram, acceptedPilot, previewEvaluation, setEnrollment, writeEnrollment, prepareRecord, inspectImport,
-  createRecord, getRecord, voidRecord, progress, summarizeProgress, history,
+  createRecord, getRecord, voidRecord, progress, summarizeProgress, history, enrollment: booking,
 };

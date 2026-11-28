@@ -15,4 +15,5 @@ module.exports = {
   training: require('./training'),
   'training-config': require('./trainingConfig'),
   qualification: require('./qualification'),
+  pilot: require('./pilot'),
 };

@@ -6,6 +6,7 @@ module.exports = {
   training: { category: 'Personal Activity', description: 'View private training progress or history. Staff can record evaluations and look up pilots.', usage: '/training progress', access: 'member' },
   'training-config': { category: 'Staff Tools', description: 'View training resources. Command Staff can configure links.', usage: '/training-config links category:rw', access: 'staffOrInstructor' },
   qualification: { category: 'Staff Tools', description: 'View pilot qualifications and review qualification changes.', usage: '/qualification list pilot_id:3250', access: 'staffOrInstructor' },
+  pilot: { category: 'Staff Tools', description: 'Manage a pilot’s training, or open the private training roster and reports.', usage: '/pilot manage pilot_id:3250 · /pilot roster', access: 'staffOrInstructor' },
   help: { category: 'Personal Activity', description: 'Show commands available to you.', usage: '/help', access: 'member' },
   location: { category: 'Flight Operations', description: 'Find aircraft by registration, type, or airport.', usage: '/location search:C6052', access: 'member' },
   mission: { category: 'Flight Operations', description: 'Generate a mission and available aircraft.', usage: '/mission type:SAR aircraft:H60', access: 'member' },

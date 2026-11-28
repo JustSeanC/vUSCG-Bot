@@ -71,6 +71,21 @@ for version in "${versions[@]}"; do
       exit 1
     fi
     echo 'Populated 5.7.44 logical dump restored on MySQL 8.4 and rejected an invalid source write'
+    invalid_vip="INSERT INTO vuscg_training_qualification_events
+      (event_id,user_id,public_pilot_id,qualification_id,program_id,action,effective_date,reviewer_user_id,
+       reviewer_pilot_id,reviewer_discord_id,reviewer_role,reason,created_at,interaction_id)
+      SELECT UUID(),user_id,public_pilot_id,'vip','','revoke',UTC_DATE(),reviewer_user_id,reviewer_pilot_id,
+       reviewer_discord_id,'instructor_pilot','Restore test',UTC_TIMESTAMP(6),'270000000000000099'
+      FROM vuscg_training_qualification_events WHERE qualification_id='vip' LIMIT 1"
+    if docker exec "$fixture_id" mysql -D vuscg_training_upgrade_rehearsal -e "$invalid_vip" > "$upgrade_dump" 2>&1; then
+      echo 'Logical restore accepted an unauthorized VIP revocation' >&2
+      exit 1
+    fi
+    if ! grep -q 'ERROR 1452 .*fk_training_actor_guard_vip' "$upgrade_dump"; then
+      cat "$upgrade_dump" >&2
+      exit 1
+    fi
+    echo 'Restored MySQL 5.7.44 VIP guard rejected an unauthorized revocation on MySQL 8.4'
   fi
   cleanup
 done

@@ -8,23 +8,38 @@ async function hasGuards(db, statement, expected) {
   ));
 }
 
+const QUALIFICATION_EVENTS = 'SHOW CREATE TABLE vuscg_training_qualification_events';
+const revoke = ['fk_training_revoke_guard', 'revoke_reason_guard'];
+const vipActor = ['fk_training_actor_guard_vip', 'actor_guard_vip'];
+
 // The legacy 8.4 scripts can appear to install on 5.7 while silently dropping CHECK enforcement.
-async function requireTrainingIntegrity(db, { qualifications = false } = {}) {
+async function requireTrainingIntegrity(db, { qualifications = false, vip = false } = {}) {
   const [[session]] = await db.query(`SELECT VERSION() AS version,
     @@SESSION.foreign_key_checks AS fk_checks,
     FIND_IN_SET('STRICT_TRANS_TABLES', @@SESSION.sql_mode) OR
       FIND_IN_SET('STRICT_ALL_TABLES', @@SESSION.sql_mode) AS strict_mode`);
-  if (!/^5\.7\./.test(session.version)) return;
-
-  const ready = async () => /^5\.7\.44(?:-|$)/.test(session.version) && Number(session.fk_checks) &&
-    Number(session.strict_mode) && await hasGuards(db, 'SHOW CREATE TABLE vuscg_training_records', [
-      ['fk_training_source_guard', 'source_guard'], ['fk_training_void_guard', 'void_audit_guard'],
-    ]) && (!qualifications || await hasGuards(db, 'SHOW CREATE TABLE vuscg_training_qualification_events', [
-      ['fk_training_actor_guard', 'actor_guard'], ['fk_training_revoke_guard', 'revoke_reason_guard'],
-    ]));
+  if (!/^5\.7\./.test(session.version)) {
+    if (vip) {
+      const [[guard]] = await db.query(`SELECT ENFORCED FROM information_schema.TABLE_CONSTRAINTS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='vuscg_training_qualification_events'
+          AND CONSTRAINT_NAME='chk_training_qual_actor_vip' AND CONSTRAINT_TYPE='CHECK'`);
+      const foreignKeys = Number(session.fk_checks) && Number(session.strict_mode);
+      if (!foreignKeys || (guard?.ENFORCED !== 'YES' && !await hasGuards(db, QUALIFICATION_EVENTS, [revoke, vipActor]))) {
+        throw new TrainingError('VIP requires migration 009 and enforced qualification constraints.');
+      }
+    }
+    return;
+  }
 
   try {
-    if (await ready()) return;
+    const sessionReady = /^5\.7\.44(?:-|$)/.test(session.version) && Number(session.fk_checks) && Number(session.strict_mode);
+    if (sessionReady && await hasGuards(db, 'SHOW CREATE TABLE vuscg_training_records', [
+      ['fk_training_source_guard', 'source_guard'], ['fk_training_void_guard', 'void_audit_guard'],
+    ])) {
+      if (!qualifications) return;
+      if (await hasGuards(db, QUALIFICATION_EVENTS, [revoke, vipActor]) ||
+          (!vip && await hasGuards(db, QUALIFICATION_EVENTS, [revoke, ['fk_training_actor_guard', 'actor_guard']]))) return;
+    }
   } catch (error) {
     if (error.code !== 'ER_NO_SUCH_TABLE') throw error;
   }

@@ -2,6 +2,8 @@
 
 This runbook covers the original training-system staging procedures. The v1 production release uses a separate decision gate, installer and rollback procedure. [Production cutover](production-cutover.md)
 
+The Training Operations Center adds `/pilot` and migration 009 as a separate development release. Follow its guide for the MySQL 5.7.44 and 8.4 upgrade paths and rollback prerequisites. [Training Operations Center guide](training-operations-center.md#future-controlled-release)
+
 For P06 releases, also follow the [P06 installation and staging procedure](training-p06.md). Apply migration 008 before registering new training commands. Keep VUSCG_TRAINEE_RATING_SYNC_ENABLED false until the native rating model, primary connection and ownership marker are proven. During initial rehearsal or emergency shutdown set TRAINING_INSTRUCTION_DELIVERY_ENABLED=false and stop the applicable workers before rolling back. P06 does not lift any P05 release hold.
 
 P07 adds a distinct training schema path for MySQL 5.7.44. Follow the read-only version/schema preflight and the staging import gate before any migration. [Compatibility audit](training-p07-mysql57-compatibility.md) · [phpMyAdmin staging procedure](training-p07-phpmyadmin-installation.md)

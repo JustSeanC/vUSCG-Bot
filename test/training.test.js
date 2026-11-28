@@ -225,7 +225,7 @@ test('Command Staff must explicitly confirm a void and uses their verified ident
   const voided = t.mock.method(service, 'voidRecord', async (db, change) => {
     assert.equal(log.some(([kind]) => kind === 'confirm'), true);
     assert.equal(change.reason, 'Wrong entry');
-    assert.deepEqual(change.actor, { discordId: ctx.interaction.user.id, pilotId: 3 });
+    assert.deepEqual(change.actor, { id: '50', discordId: ctx.interaction.user.id, pilotId: '3', role: 'command_staff' });
     assert.equal(change.interactionId, ctx.interaction.id);
     return true;
   });

@@ -9,6 +9,7 @@ const turf = require('@turf/turf');
 const { startInstructionWorker } = require('./utils/training/instructionDelivery');
 const { startGraduationWorker } = require('./utils/training/graduation');
 const { handlePirepTraining } = require('./utils/training/pirepSignoff');
+const { prefix: pilotOpsPrefix, handle: handlePilotOps } = require('./utils/training/operationsDiscord');
 const { startPendingPirepWatcher, handlePirepButton } = require('./utils/pendingPireps');
 const flavorTexts = require('./flavorTexts.json');
 const syncRanks = require('./rankSync');
@@ -209,6 +210,17 @@ client.once('ready', () => {
 
 // ---------- Command Dispatcher ----------
 client.on('interactionCreate', async interaction => {
+  if (interaction.customId?.startsWith(pilotOpsPrefix)) {
+    try {
+      await handlePilotOps({ interaction, db, roles: {
+        COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
+        INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,
+      } });
+    } catch (error) {
+      console.warn('Training Operations interaction closed:', error.code || error.name);
+    }
+    return;
+  }
   if (interaction.isButton() && interaction.customId.startsWith('pirep-training:')) {
     try {
       await handlePirepTraining({

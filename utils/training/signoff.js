@@ -1,5 +1,6 @@
 const { EmbedBuilder } = require('discord.js');
 const service = require('./service');
+const { commitEvaluation } = require('./operations');
 const { OUTCOMES, TrainingError } = require('./validation');
 const { noMentions, safe, pilotLabel, confirm, postTrainingUpdate, pirepReference } = require('./discord');
 
@@ -11,40 +12,44 @@ function canUse(action, targeted, hasRole, roles) {
   return action === 'progress' || action === 'history';
 }
 
-async function confirmedActor({ interaction, db, roles }, action, summary, original, label) {
-  if (!(await confirm(interaction, summary, label))) return null;
+async function staffActor({ interaction, db, roles }, action, original) {
+  if (!interaction.inGuild() || !process.env.GUILD_ID || interaction.guildId !== process.env.GUILD_ID) {
+    throw new TrainingError('Training is available only in the configured vUSCG server.');
+  }
   const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
-  if (!canUse(action, true, roleId => member.roles.cache.has(roleId), roles)) {
+  const has = roleId => roleId && member.roles.cache.has(roleId);
+  if (!canUse(action, true, has, roles)) {
     throw new TrainingError('Your training staff permissions could not be confirmed.');
   }
   const pilot = await service.linkedPilot(db, interaction);
-  if (String(pilot.id) !== String(original.id) || String(pilot.pilot_id) !== String(original.pilot_id)) {
+  if (original && (String(pilot.id) !== String(original.id) || String(pilot.pilot_id) !== String(original.pilot_id ?? original.pilotId))) {
     throw new TrainingError('Your linked pilot account changed. Run the command again.');
   }
-  return { discordId: interaction.user.id, pilotId: pilot.pilot_id };
+  return { id: String(pilot.id), discordId: interaction.user.id, pilotId: String(pilot.pilot_id),
+    role: has(roles.COMMAND_STAFF_ROLE_ID) ? 'command_staff' : 'instructor_pilot' };
 }
 
-async function saveSignoff(ctx, staffPilot, { pilot, lesson, data, repeat = false }) {
-  const { db, interaction } = ctx;
+async function confirmedActor(ctx, action, summary, original, label) {
+  if (!(await confirm(ctx.interaction, summary, label))) return null;
+  return staffActor(ctx, action, original);
+}
+
+function signoffSummary(staffPilot, { pilot, lesson, data, repeat = false }) {
   if (data.pirepId && repeat) throw new TrainingError('Linked evaluations allow one active record per lesson and outcome.');
-  const summary = new EmbedBuilder().setTitle('Confirm training attempt').setDescription([
+  return new EmbedBuilder().setTitle('Confirm training attempt').setDescription([
     pilotLabel(pilot),
     `${safe(lesson.program_name)} · ${safe(lesson.name)} (${data.lessonId})`,
-    `${OUTCOMES[data.outcome]} · ${data.date} · Instructor C${staffPilot.pilot_id}`,
+    `${OUTCOMES[data.outcome]} · ${data.date} · Instructor C${staffPilot.pilotId ?? staffPilot.pilot_id}`,
     data.pirepId ? `PIREP: ${pirepReference(data.pirepId)}` : '',
     data.comments ? `Comments: ${safe(data.comments)}` : '',
     repeat ? 'An identical attempt may be saved as an intentional repeat.' : '',
   ].filter(Boolean).join('\n'));
-  const actor = await confirmedActor(ctx, 'record', summary, staffPilot, 'Save attempt');
-  if (!actor) return;
+}
 
-  if (!data.pirepId && (await service.findPilot(db, pilot.pilot_id)).id !== pilot.id) {
-    throw new TrainingError('The target pilot mapping changed. Run the command again.');
-  }
-  const prepared = service.prepareRecord(pilot, data, {
-    source: data.pirepId ? 'pirep' : 'manual', actor, interactionId: interaction.id,
-  });
-  const saved = await service.createRecord(db, prepared, { allowRepeat: repeat });
+async function persistSignoff(ctx, actor, input) {
+  const { db, interaction } = ctx;
+  const { pilot, lesson, data } = input;
+  const saved = await commitEvaluation(db, actor, interaction.id, input);
   const content = saved.created ? `Saved training record \`${saved.recordId}\`.`
     : `This interaction already saved \`${saved.recordId}\`${saved.voided ? ' (now voided)' : ''}.`;
 
@@ -57,14 +62,17 @@ async function saveSignoff(ctx, staffPilot, { pilot, lesson, data, repeat = fals
   const track = tracks?.find(item => item.id === data.programId);
   const counts = track ? ` ${track.completed.length}/${track.completed.length + track.remaining.length} configured lessons passed in ${safe(track.name)}.`
     : ' Use /training pilot to refresh progress.';
-  try {
-    await interaction.editReply({ content: content + counts, allowedMentions: noMentions });
-  } finally {
-    if (saved.created) {
-      const traineeDiscordId = await service.linkedDiscordForPilot(db, pilot.pilot_id).catch(() => null);
-      await postTrainingUpdate(interaction.guild, { pilot, lesson, data, actor, track, traineeDiscordId });
-    }
+  if (saved.created) {
+    const traineeDiscordId = await service.linkedDiscordForPilot(db, pilot.pilot_id).catch(() => null);
+    await postTrainingUpdate(interaction.guild, { pilot, lesson, data, actor, track, traineeDiscordId });
   }
+  return content + counts;
 }
 
-module.exports = { canUse, confirmedActor, saveSignoff };
+async function saveSignoff(ctx, staffPilot, input) {
+  const actor = await confirmedActor(ctx, 'record', signoffSummary(staffPilot, input), staffPilot, 'Save attempt');
+  if (!actor) return;
+  await ctx.interaction.editReply({ content: await persistSignoff(ctx, actor, input), allowedMentions: noMentions });
+}
+
+module.exports = { canUse, staffActor, confirmedActor, signoffSummary, persistSignoff, saveSignoff };
