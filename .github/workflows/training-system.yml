@@ -3,7 +3,11 @@ name: Training system
 on:
   push:
     branches:
+      - main
       - develop/training-system
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:

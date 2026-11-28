@@ -41,6 +41,16 @@ test('a conflicting click reports the actual resolved state', async () => {
   assert.equal((await bridge.decide(id, 'approve', reviewer)).state, 6);
 });
 
+test('a busy native writer does not cause the bridge to resend a decision', async () => {
+  let calls = 0;
+  const bridge = client(async () => {
+    calls++;
+    return reply(503, 'busy', null);
+  });
+  assert.deepEqual(await bridge.decide(id, 'approve', reviewer), { code: 'busy' });
+  assert.equal(calls, 1);
+});
+
 test('a timeout reconciles using a new nonce and never resends the decision', async () => {
   const calls = [];
   const bridge = client(async (url, options) => {

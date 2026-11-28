@@ -40,7 +40,7 @@ function createPirepBridge({
       if (result.pirep_id !== payload.pirep_id) return { code: 'uncertain' };
       if (response.status === 404 && result.code === 'not_found') return { code: 'not_found' };
       if (response.status === 422 && result.code === 'invalid') return { code: 'invalid' };
-      if (response.status === 503 && result.code === 'disabled') return { code: 'disabled' };
+      if (response.status === 503 && ['disabled', 'busy'].includes(result.code)) return { code: result.code };
       if (!Number.isInteger(result.state) || result.state < 0 || result.state > 7) return { code: 'uncertain' };
       if (operation === 'status' && response.ok && result.code === 'status') return result;
       if (operation === 'decision' && response.status === 409 && result.code === 'not_pending' &&

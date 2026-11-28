@@ -5,6 +5,7 @@ namespace Modules\VuscgCustom\Http\Controllers\Api;
 use App\Models\Enums\PirepState;
 use App\Models\Pirep;
 use App\Services\PirepService;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -98,44 +99,40 @@ class PirepReviewController
             return $this->result('invalid', $id, null, 422);
         }
 
-        // The deployed native writers have not been verified to share the bridge lock.
-        // Production writes require a future reviewed change after the writer audit.
-        if (!PirepDecisionGate::allows(app()->environment(), config('vuscg_pirep_review.decisions_enabled'))) {
+        $environment = app()->environment();
+        $productionEnabled = config('vuscg_pirep_review.production_decisions_enabled', false);
+        $release = null;
+        if ($environment === 'production' && $productionEnabled === true) {
+            $record = @file_get_contents(storage_path(PirepDecisionGate::ACTIVATION_RECORD), false, null, 0, 128);
+            $release = is_string($record) ? trim($record) : null;
+        }
+        $protocol = PirepService::class.'::VUSCG_REVIEW_PROTOCOL';
+        if (!PirepDecisionGate::allows($environment, config('vuscg_pirep_review.decisions_enabled'),
+            defined($protocol) ? constant($protocol) : null, $productionEnabled, $release)) {
             return $this->result('disabled', $id, null, 503);
         }
 
-        if (!is_int(PirepState::PENDING)) {
-            return $this->result('disabled', $id, null, 503);
-        }
         $target = $action === 'approve' ? PirepState::ACCEPTED : PirepState::REJECTED;
-        [$code, $state, $status] = $connection->transaction(function () use ($id, $target) {
-            $pirep = Pirep::query()->whereKey($id)->lockForUpdate()->first();
-            if (!$pirep || $pirep->getKey() !== $id) {
-                return ['not_found', null, 404];
+        try {
+            // No revision means pending-only. The native service owns all accounting locks.
+            [$pirep, $changed] = app(PirepService::class)->review($id, $target);
+        } catch (QueryException $error) {
+            if (!in_array((int) ($error->errorInfo[1] ?? 0), [1205, 1213], true)) {
+                throw $error;
             }
-
-            if ($pirep->state !== PirepState::PENDING) {
-                return ['not_pending', (int) $pirep->state, 409];
-            }
-
-            // Serialize bridge updates that share a pilot or aircraft as well.
-            $pilot = $pirep->user();
-            $aircraft = $pirep->aircraft();
-            if ($pilot->getRelated()->getConnection() !== $pirep->getConnection()
-                || $aircraft->getRelated()->getConnection() !== $pirep->getConnection()) {
-                throw new \RuntimeException('Native PIREP accounting models must share the primary connection.');
-            }
-            $pilot->lockForUpdate()->firstOrFail();
-            $aircraft->lockForUpdate()->firstOrFail();
-
-            app(PirepService::class)->changeState($pirep, $target);
-            $actual = $pirep->refresh()->state;
-            if ($actual !== $target) {
-                throw new \RuntimeException('Native PIREP processing did not persist the requested state.');
-            }
-
-            return ['changed', $actual, 200];
-        });
+            return $this->result('busy', $id, null, 503);
+        }
+        if (!$pirep) {
+            return $this->result('not_found', $id, null, 404);
+        }
+        $state = $pirep->state;
+        if (!$changed && $state === PirepState::PENDING) {
+            return $this->result('busy', $id, null, 503);
+        }
+        if ($changed && $state !== $target) {
+            throw new \RuntimeException('Native PIREP service returned an unexpected state.');
+        }
+        [$code, $status] = $changed ? ['changed', 200] : ['not_pending', 409];
 
         if ($code === 'changed') {
             Log::info('vUSCG PIREP review committed', [

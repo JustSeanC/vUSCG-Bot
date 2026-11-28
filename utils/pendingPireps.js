@@ -283,7 +283,7 @@ async function handlePirepButton(ctx) {
       not_found: 'The PIREP was not found.',
       invalid: 'The bridge rejected the PIREP ID or request.',
       unauthorized: 'The bridge rejected authentication.',
-      busy: 'The bridge is rate limiting requests.',
+      busy: 'The review is temporarily busy.',
       disabled: 'Approval through Discord is disabled.',
       reconciled: 'The PIREP was still pending at the last check. The original request may still be running.',
     }[result.code] ?? 'The bridge is unavailable or the outcome could not be confirmed.';

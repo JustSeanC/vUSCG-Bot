@@ -1,6 +1,6 @@
 # Training system staging and deployment runbook
 
-Use the [P05 release verdict](training-p05-readiness.md) as the production gate. Rehearse the procedure on isolated infrastructure first. P05 denies bridge decisions outside Laravel staging and testing even when the flag is set. Keep the actual production environment and the bridge decision flag unchanged.
+This runbook covers the original training-system staging procedures. The v1 production release uses a separate decision gate, installer and rollback procedure. [Production cutover](production-cutover.md)
 
 For P06 releases, also follow the [P06 installation and staging procedure](training-p06.md). Apply migration 008 before registering new training commands. Keep VUSCG_TRAINEE_RATING_SYNC_ENABLED false until the native rating model, primary connection and ownership marker are proven. During initial rehearsal or emergency shutdown set TRAINING_INSTRUCTION_DELIVERY_ENABLED=false and stop the applicable workers before rolling back. P06 does not lift any P05 release hold.
 

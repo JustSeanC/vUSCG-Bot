@@ -41,7 +41,7 @@ class PirepReviewBridgeTest extends TestCase
 
     public function test_invalid_input_and_disabled_decisions_do_not_call_native_service(): void
     {
-        $this->mock(PirepService::class)->shouldNotReceive('changeState');
+        $this->mock(PirepService::class)->shouldNotReceive('review');
         $payload = [
             'pirep_id' => $this->missingId,
             'action' => 'approve',
@@ -52,7 +52,7 @@ class PirepReviewBridgeTest extends TestCase
         $this->send('decision', $payload)->assertStatus(503)->assertJsonPath('code', 'disabled');
     }
 
-    public function test_pending_fixtures_call_native_service_once_per_decision(): void
+    public function test_pending_decisions_delegate_to_shared_native_service(): void
     {
         $id = getenv('PIREP_BRIDGE_TEST_PENDING_ID');
         if (!$id) {
@@ -69,12 +69,15 @@ class PirepReviewBridgeTest extends TestCase
             foreach (['approve' => 2, 'reject' => 6] as $action => $state) {
                 $pirep->state = 1;
                 $pirep->save();
-                $service->shouldReceive('changeState')->once()->withArgs(
-                    fn (Pirep $report, int $target) => $report->getKey() === $id && $report->state === 1 && $target === $state
-                )->andReturnUsing(function (Pirep $report, int $target) {
-                    $report->state = $target;
+                $service->shouldReceive('review')->twice()->with($id, $state)->andReturnUsing(function () use ($id, $state): array {
+                    $report = Pirep::query()->findOrFail($id);
+                    if ($report->state !== 1) {
+                        return [$report, false];
+                    }
+                    $report->state = $state;
                     $report->save();
-                    return $report;
+
+                    return [$report, true];
                 });
                 $payload = [
                     'pirep_id' => $id,
@@ -134,13 +137,13 @@ class PirepReviewBridgeTest extends TestCase
         }
     }
 
-    public function test_production_refuses_signed_writes_even_with_the_decision_flag_enabled(): void
+    public function test_production_refuses_signed_writes_when_only_the_staging_flag_is_enabled(): void
     {
         $previous = app()->environment();
         app()->instance('env', 'production');
         config(['vuscg_pirep_review.decisions_enabled' => true]);
         try {
-            $this->mock(PirepService::class)->shouldNotReceive('changeState');
+            $this->mock(PirepService::class)->shouldNotReceive('review');
             $this->send('decision', [
                 'pirep_id' => $this->missingId,
                 'action' => 'approve',
