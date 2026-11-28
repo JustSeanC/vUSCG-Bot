@@ -1,11 +1,14 @@
 const { Client, GatewayIntentBits } = require('discord.js');
-const mysql = require('mysql2/promise');
+const { createStrictPool } = require('./utils/databasePool');
 const fetch = require('node-fetch');
 require('dotenv').config();
 
 const fs = require('fs');
 const path = require('path');
 const turf = require('@turf/turf');
+const { startInstructionWorker } = require('./utils/training/instructionDelivery');
+const { startGraduationWorker } = require('./utils/training/graduation');
+const { handlePirepTraining } = require('./utils/training/pirepSignoff');
 const { startPendingPirepWatcher, handlePirepButton } = require('./utils/pendingPireps');
 const flavorTexts = require('./flavorTexts.json');
 const syncRanks = require('./rankSync');
@@ -37,7 +40,7 @@ const client = new Client({
 });
 
 // ---------- Database Pool ----------
-const db = mysql.createPool({
+const db = createStrictPool({
   host: process.env.DB_HOST,
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
@@ -166,6 +169,8 @@ client.once('ready', () => {
   console.log(`✅ Bot is online as ${client.user.tag}`);
 
   // Handle PIREP button interactions
+  startGraduationWorker(client, db, process.env.GUILD_ID);
+  startInstructionWorker(client, db, process.env.GUILD_ID);
   startPendingPirepWatcher({
     client,
     db,
@@ -195,45 +200,47 @@ client.once('ready', () => {
     },
   });
 
-  // Run rank sync once on startup
-  try {
-    syncRanks(client, db, process.env.GUILD_ID);
-  } catch (e) {
-    console.error('❌ Rank sync failed on startup:', e);
-  }
-
-  // Run every hour
-  setInterval(() => {
-    try {
-      syncRanks(client, db, process.env.GUILD_ID);
-    } catch (e) {
-      console.error('❌ Rank sync failed on interval:', e);
-    }
-  }, 60 * 60 * 1000);
+  const runRankSync = () => syncRanks(client, db, process.env.GUILD_ID)
+    .catch(error => console.error('Rank sync failed:', error.code || error.name));
+  void runRankSync();
+  setInterval(runRankSync, 60 * 60 * 1000);
 });
 
 
 // ---------- Command Dispatcher ----------
 client.on('interactionCreate', async interaction => {
-    // Handle PIREP approve/deny buttons ----
+  if (interaction.isButton() && interaction.customId.startsWith('pirep-training:')) {
+    try {
+      await handlePirepTraining({
+        interaction, db,
+        roles: {
+          COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
+          INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,
+        },
+      });
+    } catch (error) {
+      console.warn('PIREP training interaction closed:', error.code || error.name);
+    }
+    return;
+  }
+  // Handle PIREP approve/deny buttons.
   if (interaction.isButton() && String(interaction.customId || '').startsWith('pirep:')) {
-    if (!interaction.inGuild()) return;
+    if (!interaction.inGuild() || !process.env.GUILD_ID || interaction.guildId !== process.env.GUILD_ID) {
+      return interaction.reply({ content: 'PIREP review is available only in the configured vUSCG server.', ephemeral: true });
+    }
 
-    const COMMAND_STAFF_ROLE_ID = process.env.COMMAND_STAFF_ROLE_ID;
-    const INSTRUCTOR_PILOT_ROLE_ID = process.env.INSTRUCTOR_PILOT_ROLE_ID;
-
-    const staff =
-      interaction.member ??
-      (await interaction.guild.members.fetch(interaction.user.id));
-
-    const hasRole = (roleId) => !!roleId && staff.roles.cache.has(roleId);
-
-    return handlePirepButton({
-      interaction,
-      db,
-      hasRole,
-      roles: { COMMAND_STAFF_ROLE_ID, INSTRUCTOR_PILOT_ROLE_ID },
-    });
+    try {
+      await handlePirepButton({
+        interaction, db,
+        roles: {
+          COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
+          INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,
+        },
+      });
+    } catch (error) {
+      console.warn('PIREP review interaction failed:', error.code || error.name);
+    }
+    return;
   }
   if (!interaction.isChatInputCommand()) return;
 

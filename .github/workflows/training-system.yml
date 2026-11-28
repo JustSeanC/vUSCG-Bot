@@ -1,0 +1,36 @@
+name: Training system
+
+on:
+  push:
+    branches:
+      - main
+      - develop/training-system
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['5.7.44', '8.4']
+    name: Training tests (MySQL ${{ matrix.version }})
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: bash scripts/test-training-release.sh "$MYSQL_TEST_VERSION"
+        env:
+          MYSQL_TEST_VERSION: ${{ matrix.version }}

@@ -161,23 +161,9 @@ The command does not send directly. In one database transaction it changes only 
 
 ---
 
-### `/promote` — Instructor Pilots OR Command Staff
-**Purpose:** Promote a trainee who completed training.
+### `/qualification grant qualification:mr` — Instructor Pilots or Command Staff
 
-**What it does:**
-- Updates phpVMS: sets `users.rank_id` to the new rank (as configured in code).
-- Updates Discord:
-  - removes trainee/cadet role(s)
-  - adds Pilot identity role
-  - adds specialization role (Fixed or Rotary)
-  - applies rank role(s) as configured
-
-**Options:**
-- `pilot_id` (int)
-- `user` (Discord user)
-- `track` (`fixed` or `rotary`)
-
----
+Use `/qualification grant pilot_id:3250 qualification:mr program:rw` or `program:fw` for audited Mission Rated graduation. See the [P04 training guide](docs/training-p04.md) for the qualification commands and staging gates.
 
 ### `/forceranksync` — Command Staff only
 **Purpose:** Force a full rank update pass using phpVMS flight time.
@@ -348,36 +334,21 @@ On startup (and then every hour), the bot runs rank sync:
 - This bot assumes phpVMS v7 schema conventions (e.g., `users`, `aircraft`, `airports`, `pireps`).
 - Identity resolution depends on consistent `C####` nicknames and/or `discord_links` created during `/activate`.
 
-## Test and deployment workflow
+## Manual training records
 
-From the bot checkout, review and deploy the feature branch normally (do not commit `.env`):
+See the [P02 training guide](docs/training-p02.md) for enrollments and standalone signoffs, and the [P03 guide](docs/training-p03.md) for PIREP-linked signoffs and staging.
 
-```bash
-npm install
-npm test
-mysql -h "$DB_HOST" -u "$DB_USER" -p "$DB_NAME" < migrations/001_cgas_tour.sql
-mysql -h "$DB_HOST" -u "$DB_USER" -p "$DB_NAME" < migrations/002_cgas_historical_announcements.sql
-mysql -h "$DB_HOST" -u "$DB_USER" -p "$DB_NAME" < migrations/003_cgas_phpvms_awards.sql
-node deploy-commands.js
-pm2 restart discordbot
-```
+See [P06 enrollment and training resources](docs/training-p06.md) for instructor enrollments, configurable links, Stage Zero, and trainee-rating delivery.
 
-Deployment checklist:
+## Production release
 
-1. Back up the database and apply migrations 001 and 003 once. Apply migration 002 as well if the one-time historical announcer will be used.
-2. Confirm `config/cgasStations.js` station IDs, aliases, and version. Change the version if requirements have changed.
-3. Set `CGAS_TOUR_CHANNEL_ID` to Mission Notices, optionally set the Discord role, and set `CGAS_TOUR_AWARD_ID=16` after confirming the CGAS Grand Tour award ID.
-4. Confirm the bot can view/send/embed in Mission Notices. For role awards, confirm Manage Roles and hierarchy.
-5. Run the tests, then re-register commands because the statistics options and `/cgasleaderboard` must be published.
-6. Restart the PM2 process once. Review logs for the successful silent baseline before relying on announcements.
+The `vuscg-pirep-production-v1` cutover covers the training and CGAS bot, the shared phpVMS PIREP transaction, and the MySQL 5.7.44 migrations. Discord PIREP decisions require an explicit production flag and an activation record. Native qualification, trainee-rating, and IP-role synchronization and automatic graduation remain disabled by default. [Production cutover](docs/production-cutover.md) · [Release package verification](docs/production-release-v1.md)
 
-Commands for subsequent code-only deployments remain:
+For isolated environments, use the version-specific migration profile for MySQL 5.7.44 or 8.4. [P07 compatibility audit](docs/training-p07-mysql57-compatibility.md) · [Training staging runbook](docs/training-deployment-runbook.md)
+
+## Tests
 
 ```bash
-npm install
-npm test
-node deploy-commands.js
-pm2 restart discordbot
+npm ci
+bash scripts/test-training-release.sh
 ```
-
-`node deploy-commands.js` registers the slash commands in the configured guild. The existing production helper performs registration and then uses the existing PM2 process name. Do not run either command from a development checkout unless it is intended to update the configured Discord guild. This change does not run migrations, deploy, restart PM2, or send production announcements automatically.

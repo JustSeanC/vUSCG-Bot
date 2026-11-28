@@ -1,7 +1,6 @@
 module.exports = {
   forceranksync: require('./forceranksync'),
   activate: require('./activate'),
-  promote: require('./promote'),
   location: require('./location'),
   mission: require('./mission'),
   moveaircraft: require('./moveaircraft'),
@@ -13,4 +12,7 @@ module.exports = {
   mycgas: require('./mycgas'),
   cgasleaderboard: require('./cgasleaderboard'),
   help: require('./help'),
+  training: require('./training'),
+  'training-config': require('./trainingConfig'),
+  qualification: require('./qualification'),
 };
