@@ -5,6 +5,7 @@ const commands = [
   require('./commands/training').definition.toJSON(),
   require('./commands/trainingConfig').definition.toJSON(),
   require('./commands/qualification').definition.toJSON(),
+  require('./commands/pilot').definition.toJSON(),
   new SlashCommandBuilder().setName('myactivity').setDescription('Show pilot activity status and lifetime statistics')
     .addUserOption(o => o.setName('user').setDescription('Staff: linked Discord member to view').setRequired(false))
     .addIntegerOption(o => o.setName('pilot_id').setDescription('Staff: public numeric vUSCG Pilot ID').setRequired(false).setMinValue(1)).toJSON(),

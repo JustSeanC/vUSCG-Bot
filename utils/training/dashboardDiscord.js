@@ -100,4 +100,4 @@ async function showDashboard(ctx, action) {
   return interaction.editReply({ embeds: [embed], allowedMentions: noMentions });
 }
 
-module.exports = { showDashboard };
+module.exports = { showDashboard, buildStats, followupLabels };

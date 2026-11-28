@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - develop/training-system
+      - develop/training-operations-center
   pull_request:
     branches:
       - main

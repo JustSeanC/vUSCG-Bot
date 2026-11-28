@@ -3,6 +3,7 @@ const { TrainingError } = require('../utils/training/validation');
 const { saveInstruction } = require('../utils/training/instructions');
 const { tryInstructionDelivery, deliverySummary } = require('../utils/training/instructionDelivery');
 const { findPrivateTrainingThreads } = require('../utils/training/threads');
+const { activationEnrollment } = require('../utils/training/operationsDiscord');
 
 module.exports = {
   name: 'activate',
@@ -176,37 +177,41 @@ const logActivationToRegistrationChannel = async ({
         return interaction.editReply({ content: 'The linked member is missing from the existing private training thread. Verify access before retrying.' });
       }
 
-      const [activation] = await db.query(`UPDATE users SET state = ?, rank_id = ? WHERE pilot_id = ?
-        AND (rank_id IS NULL OR rank_id < 13)`, [1, 12, pilotId]);
-      if (!activation.affectedRows) {
-        return interaction.editReply({ content: 'The pilot rank changed during activation. Review their account before proceeding.' });
-      }
+      const existingThread = matches[0];
+      const current = await first(connection, 'SELECT state, rank_id FROM users WHERE id=? AND pilot_id=?', [rows[0].id, pilotId]);
+      const alreadyActivated = existingThread && links.length === 1 && Number(current?.state) === 1 && Number(current?.rank_id) === 12;
+      if (!alreadyActivated) {
+        const [activation] = await db.query(`UPDATE users SET state = ?, rank_id = ? WHERE id = ? AND pilot_id = ?
+          AND (rank_id IS NULL OR rank_id < 13)`, [1, 12, rows[0].id, pilotId]);
+        if (!activation.affectedRows) {
+          return interaction.editReply({ content: 'The pilot rank or identity changed during activation. Review their account before proceeding.' });
+        }
 
-      try {
-        await member.setNickname(nickname);
-      } catch (e) {
-        console.warn('⚠️ Nickname set failed:', e?.message ?? e);
-      }
+        try {
+          await member.setNickname(nickname);
+        } catch (e) {
+          console.warn('⚠️ Nickname set failed:', e?.message ?? e);
+        }
 
-      try {
-        await member.roles.add(CADET_ROLE_ID);
-      } catch (e) {
-        console.warn('⚠️ Adding Cadet role failed:', e?.message ?? e);
-      }
+        try {
+          await member.roles.add(CADET_ROLE_ID);
+        } catch (e) {
+          console.warn('⚠️ Adding Cadet role failed:', e?.message ?? e);
+        }
 
-      try {
-        await member.roles.remove(GUEST_ROLE_ID);
-      } catch (e) {
-        console.warn('⚠️ Removing Guest role failed:', e?.message ?? e);
-      }
+        try {
+          await member.roles.remove(GUEST_ROLE_ID);
+        } catch (e) {
+          console.warn('⚠️ Removing Guest role failed:', e?.message ?? e);
+        }
 
-      // Link discord_id <-> pilot_id
-      await db.query(
-        `INSERT INTO discord_links (discord_id, pilot_id)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE pilot_id = VALUES(pilot_id), linked_at = CURRENT_TIMESTAMP`,
-        [targetUser.id, pilotId]
-      );
+        await db.query(
+          `INSERT INTO discord_links (discord_id, pilot_id)
+           VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE pilot_id = VALUES(pilot_id), linked_at = CURRENT_TIMESTAMP`,
+          [targetUser.id, pilotId]
+        );
+      }
 
       let stageEvent;
       let stageNotice = '';
@@ -222,7 +227,6 @@ const logActivationToRegistrationChannel = async ({
         }
       }
 
-      const existingThread = matches[0];
       const thread = existingThread ?? await trainingChannel.threads.create({
         name: `Training Case for C${pilotId}`,
         autoArchiveDuration: 1440,
@@ -256,7 +260,7 @@ const logActivationToRegistrationChannel = async ({
       }
 
       // 7) Log activation in registration channel
-const registrationLogStatus = await logActivationToRegistrationChannel({
+const registrationLogStatus = alreadyActivated ? 'previous activation retained' : await logActivationToRegistrationChannel({
   guild: interaction.guild,
   interaction,
   pilotId,
@@ -266,14 +270,14 @@ const registrationLogStatus = await logActivationToRegistrationChannel({
 });
 
 // 8) Confirm
-await interaction.editReply({
-  content:
-    `✅ Activated <@${targetUser.id}> as **${nickname}** (Pilot ID ${pilotId}).\n` +
+const activationStatus =
+    `✅ ${alreadyActivated ? 'Already activated' : 'Activated'} <@${targetUser.id}> as **${nickname}** (Pilot ID ${pilotId}).\n` +
     `✅ Private training thread ${existingThread ? 'reused' : 'created'}: **${thread.name}**\n` +
     `➕ Thread adds: ${ok} succeeded, ${fail} failed (non-fatal).\n` +
     `📝 Registration log: ${registrationLogStatus}` +
-    (stageNotice ? `\n📘 ${stageNotice}` : ''),
-});
+    (stageNotice ? `\n📘 ${stageNotice}` : '');
+await interaction.editReply({ content: activationStatus });
+await activationEnrollment(ctx, { id: rows[0].id, pilot_id: pilotId, discordId: targetUser.id }, activationStatus);
 
     } catch (err) {
       if (!(err instanceof TrainingError)) console.warn('Activation failed:', err.code || err.name);

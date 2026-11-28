@@ -1,0 +1,95 @@
+# vUSCG Training Operations Center
+
+## Open the dashboard
+
+Instructor Pilots and Command Staff use `/pilot manage pilot_id:3275` with the public phpVMS pilot number. The ephemeral dashboard shows rank when available, verified Discord linkage, enrollment and configured lesson counts, current qualifications, recent training, and follow-up. The six main buttons are **Record Evaluation**, **Qualifications**, **Training Progress**, **Send Materials**, **Manage Enrollment**, and **Training History**. Use **Back**, **Refresh**, or **Close** to navigate.
+
+Open `/pilot roster` for the staff overview. Filter by active enrollment, Rotary Wing, Fixed Wing, other enabled programs, follow-up, pending qualification review, or paused enrollment. Sort by pilot number or last training activity, browse pages, and select a pilot to open the same dashboard. **Find Pilot** accepts an exact public number, with an optional `C`, or a name prefix. If multiple pilots match, select the intended pilot from the results. **Staff Statistics** shows current enrollments and qualification totals. Use **Instructor Activity** and **Change Dates** to browse verified signoff activity over an inclusive UTC date range. Historical signoffs without a verified Discord instructor are reported separately.
+
+Roster follow-up means an active enrollment has no effective evaluation or has reached the existing `TRAINING_FOLLOWUP_DAYS` threshold (30 by default). **Pending Qualification Review** means all configured RW or FW lesson slots were passed and the corresponding Mission Rated qualification is unrecorded. Staff still make an explicit qualification decision. Programs with no confirmed curriculum can show configured lesson counts and completed slots. A specialty resource category or qualification can exist without a lesson-based program.
+
+## Record an evaluation
+
+1. Choose **Record Evaluation**, the active training program, the configured lesson, and the outcome.
+2. Choose **Add Details** to enter a date, private comments, or an accepted PIREP ID. The default training date is today UTC.
+3. Review the pilot, lesson, date, and outcome, then choose **Save Evaluation**. Review history before choosing **Mark Intentional Repeat** for a standalone attempt. An accepted PIREP allows one effective record per lesson and outcome.
+4. Choose **View Training Progress** or return to the pilot dashboard. Progress shows existing lesson credit and the latest effective evaluation for each lesson. History includes voided records and private comments. Routine trainee-thread updates include the outcome and instructor identity.
+
+After normal PIREP approval persists in phpVMS, the Discord **Record Training** button opens the same evaluation screen with the pilot and exact report preselected. The report must still be accepted and owned by that pilot when saving. Approving a PIREP by itself applies native flight accounting as before and leaves training and qualifications unchanged.
+
+## Record a qualification
+
+Open **Qualifications**, choose **Grant Qualification**, and select a qualification. Mission Rated requires choosing Rotary Wing or Fixed Wing. Review the configured lesson count and audit note, then confirm. Command Staff can revoke an active qualification with an audit reason. **Audit History** shows review events and any recorded external delivery state.
+
+| Action | Instructor Pilot | Command Staff |
+| --- | --- | --- |
+| Grant MR, DLQ, HITRON, BLACKJACK, MQ-9 or VIP | Yes | Yes |
+| Grant Instructor Pilot | — | Yes |
+| Revoke a qualification | — | Yes |
+| Start or resume Rotary Wing or Fixed Wing | Yes | Yes |
+| Start or resume another enabled program | — | Yes |
+| Pause enrollment, void an evaluation, or reconcile a delivery | — | Yes |
+| Record evaluations, send materials, or read staff reports | Yes | Yes |
+| Manage the resource catalog through `/training-config` | — | Yes |
+
+VIP is organization-wide. It records a grant or revocation in training history with no native award, type rating, Discord role, or graduation queued. Any future native VIP award mapping needs a separately authorized native award ID, integration changes, and validation.
+
+The qualification screen shows recorded training-system decisions. Existing native synchronization and graduation controls still govern external effects. Keep `VUSCG_QUALIFICATION_SYNC_ENABLED`, `VUSCG_TYPE_RATING_SYNC_ENABLED`, `VUSCG_IP_ROLE_SYNC_ENABLED`, `VUSCG_TRAINEE_RATING_SYNC_ENABLED`, and `TRAINING_GRADUATION_ENABLED` disabled under the existing release holds.
+
+## Share materials or manage enrollment
+
+**Send Materials** lists active categories in the database. Choose a category, optionally add a note, review the verified recipient, and confirm. As configured, specialty resources can be shared independently of an enrollment or qualification. An empty category explains that Command Staff need to add links.
+
+**Manage Enrollment** shows each program’s status. Choose a track to enroll, resume, or explicitly send updated instructions to an active trainee. Where the program has an active resource category with the same code, configured materials are captured in the delivery. The existing delivery worker checks the verified recipient and private thread. If it cannot confirm delivery, keep the event ID and inspect the delivery before sending a new request.
+
+After `/activate` succeeds, Command Staff with a verified pilot link see **Optional training enrollment**. Choose and confirm each desired track independently to enroll in both. **No Training Yet** and closing the screen submit no further enrollment. Stage Zero and the private training thread keep their existing activation behavior. Reopen `/pilot manage` or use `/training enroll` if the enrollment prompt expires. A repeated activation with the same verified account and existing private thread reuses it and skips the activation update and registration log.
+
+Command Staff can navigate to **Administration** for the enrollment screen, audited evaluation correction, qualification history, instruction deliveries, and staff statistics. Resource management continues in `/training-config`. For uncertain delivery, inspect the private thread and use **Reconcile or Retry** on the saved event. The worker reconciles against the existing message marker before sending again under its recovery rules.
+
+## Interface example
+
+```text
+/pilot manage pilot_id:3275
+
+C3275 — <pilot name from phpVMS>
+Rank: <phpVMS rank when available>
+Verified Discord account: <linked account when verified>
+
+Training enrollments     Recorded qualifications     Recent training
+<program and progress>   <active decisions>          <latest activity>
+
+[Record Evaluation] [Qualifications] [Training Progress]
+[Send Materials] [Manage Enrollment] [Training History]
+[Administration]                           Command Staff
+[Refresh] [Close]
+```
+
+## Future controlled release
+
+Deploy this branch only after approved isolated testing. Run `npm ci` and `bash scripts/test-training-release.sh` with Node.js 24 and Docker. Use `node deploy-commands.js --print` for an offline preview. Register via `node deploy-commands.js` only with approved guild credentials. Registration adds `/pilot` alongside the existing commands. Continue using the existing `GUILD_ID`, staff role IDs, training thread configuration, and follow-up and instruction-delivery settings. There are no new environment variables.
+
+Apply migration 009 after 006 and 008 in the verified database profile. Back up the database, pause qualification writers, and schedule a window for an ALTER that can rebuild or lock the history table on MySQL 5.7.44. Use the selected, known database and a client that stops on the first error. The migration installs the replacement actor guard before retiring its predecessor. It preserves the revocation-reason guard and all history, inserts VIP only when missing, and preserves existing VIP resource category configuration.
+
+```bash
+# MySQL 5.7.44 after inventorying the database and pausing qualification writers
+mysql --login-path="$MIGRATION_LOGIN_PATH" --skip-reconnect \
+  --init-command="SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" \
+  "$APP_DB" < migrations/mysql57/009_training_vip.sql
+```
+
+Use `migrations/009_training_vip.sql` on the MySQL 8.4 CHECK-constraint profile. An upgrade that restores the MySQL 5.7 profile onto 8.4 can retain its enforced foreign-key guards. Apply the 5.7 migration before taking that upgrade dump. Check `SHOW CREATE TABLE vuscg_training_qualification_events` for the replacement actor guard and the unchanged revocation-reason guard. Verify the catalog row is `vip` with scope `organization`. Migration 009 can be replayed after an interrupted import on its original profile. Use the cutover tooling from the `vuscg-pirep-production-v1` tag for that historical release. Its pre-009 schema validation expects the original guard.
+
+For a rollback, stop the new bot, preserve all history and 009 constraints, restore the prior reviewed bot and its guild command definitions. Disable VIP in the qualification catalog if needed before reopening. On MySQL 5.7.44, restore a bot build that understands the replacement guard or backport that guard detection before resuming qualification writes. The v1 PHP sync worker also expects the original guard on 5.7.44. It can stay disabled. The compatible worker in this branch recognizes both versions and keeps the release flags unchanged. Preserve the archive and activation settings of the deployed phpVMS PIREP bridge.
+
+Sessions are ephemeral, scoped to the requesting staff member, the guild, the message, and the pilot, and expire after ten minutes or a restart. Reopen the dashboard after an expiry. Each authenticated update rechecks the staff role and verified phpVMS identity. Discord displays already-delivered ephemeral messages according to its own client behavior.
+
+## Future phpVMS web integration boundary
+
+A future `crew.vuscg.com/training` interface can call a trusted server-side adapter using the same phpVMS database and training operations. The Discord implementation separates the component/session adapter under `utils/training/operationsDiscord/` from `operations.js`, `service.js`, `qualifications.js`, `instructions.js`, and `dashboard.js`. The core service handles evaluation validation and persistence, qualification policy, enrollment checks, resource snapshots, and database-backed audit state. Reporting reuses the same bounded queries.
+
+- Authenticate through phpVMS using its server session. Resolve approved staff permissions from explicit server-side phpVMS role mappings, with separate Instructor Pilot and Command Staff permissions. Resolve the verified staff and pilot identities from the database. Keep credentials and the staff role, reviewer ID, and target binding under server control. Apply CSRF protection to browser mutations and recheck permissions at commit. If a separate service is used, authenticate server-to-server calls and keep them off the public browser route.
+- Use `operations.js` for evaluated, authorized commands and `qualifications.commitChange` with a trusted `authorizeActor` and transactional `verifyIdentity` callback. Use shared read queries for profile, progress, roster, and history behind the same staff and self-access checks. Keep comments private in the server response.
+- Give each mutation an immutable request identifier, bind it to the confirmed target and reviewed intent, and return the existing audit receipt on retry. Today the audit and delivery schema stores Discord snowflakes and verified Discord reviewer links. The first web adapter must use a verified linked staff account and a compatible request-ID namespace, or extend the schema with a versioned source, principal and request ID before accepting independent web users.
+- Keep enrollment version and qualification event checks inside the existing transaction. Let the evaluation service enforce active enrollment, PIREP ownership/state, and uniqueness. Use the durable outbox for Discord delivery and let the existing worker own retries. The website should use these service contracts, including for edits and revocations, so concurrent actions share the same locks and receipts.
+
+This branch contains the Discord interface and service boundary. Web routes, staff role mappings and a browser implementation are future work.
