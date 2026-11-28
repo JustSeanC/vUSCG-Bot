@@ -21,6 +21,7 @@ const { tryInstructionDelivery } = require('../utils/training/instructionDeliver
 const trainingCommand = require('../commands/training');
 const trainingConfig = require('../commands/trainingConfig');
 const activate = require('../commands/activate');
+const operations = require('../utils/training/operations');
 
 const port = process.env.TRAINING_TEST_MYSQL_PORT;
 const version = process.env.TRAINING_TEST_MYSQL_VERSION;
@@ -959,4 +960,94 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal(sends, sentBeforeRemap);
   });
 
+  await t.test('migration 009 preserves audit history and enforces VIP authorization and scope', async tt => {
+    const previousGuild = process.env.GUILD_ID;
+    process.env.GUILD_ID = '123456789012348888';
+    tt.after(() => { if (previousGuild === undefined) delete process.env.GUILD_ID; else process.env.GUILD_ID = previousGuild; });
+    const [[before]] = await db.query('SELECT COUNT(*) AS count FROM vuscg_training_qualification_events');
+    await assert.rejects(requireTrainingIntegrity(db, { qualifications: true, vip: true }), /require|migration/);
+    const migration = await phaseSql('009_training_vip.sql');
+    await db.query(migration);
+    await db.query(migration);
+    await requireTrainingIntegrity(db, { qualifications: true, vip: true });
+    const [[after]] = await db.query('SELECT COUNT(*) AS count FROM vuscg_training_qualification_events');
+    assert.equal(after.count, before.count);
+    assert.ok((await operations.resourceCategories(db)).some(row => row.id === 'vip'));
+    const instructor = { id: '30', role: 'instructor_pilot', discordId: '123456789012345678', pilotId: '11' };
+    const command = { ...instructor, role: 'command_staff' };
+    const request = (role, suffix) => ({ requestId: `2300000000000000${suffix}`, authorizeActor: async () => role,
+      verifyIdentity: async () => true });
+    const target = await training.findPilot(db, 3250);
+    const change = (action, overrides) => qualifications.preview(db, { pilotId: target.pilot_id,
+      action, qualification: 'vip', reason: 'Reviewed evidence', ...overrides });
+    await assert.rejects(change('grant', { program: 'rw' }), /organization-wide/);
+    const grant = { ...(await change('grant')), expectedEventId: null };
+    const receipt = await qualifications.commitChange(db, grant, instructor, request(instructor, '01'));
+    const replay = await qualifications.commitChange(db, grant, instructor, request(instructor, '01'));
+    assert.deepEqual(replay, { id: receipt.id, created: false });
+    assert.ok((await qualifications.activeAwards(db, target.id)).some(row => row.qualification_id === 'vip' && row.program_id === ''));
+    const [[outbox]] = await db.execute('SELECT COUNT(*) AS count FROM vuscg_training_qualification_sync WHERE event_id=?', [receipt.id]);
+    assert.equal(outbox.count, 0);
+    const revoked = { ...(await change('revoke')), expectedEventId: receipt.id };
+    await assert.rejects(qualifications.commitChange(db, revoked, instructor, request(instructor, '02')), /require Command Staff/);
+    await qualifications.commitChange(db, revoked, command, request(command, '03'));
+    await assert.rejects(qualifications.commitChange(db, grant, instructor, request(instructor, '04')), /changed after/);
+    assert.ok((await qualifications.history(db, target.id, 50, 0)).some(row => row.name === 'VIP' && row.action === 'revoke'));
+
+    const insert = (action, role, program, code, number, reason = 'Reviewed') => db.execute(`INSERT INTO vuscg_training_qualification_events
+      (event_id,user_id,public_pilot_id,qualification_id,program_id,action,effective_date,reviewer_user_id,reviewer_pilot_id,
+       reviewer_discord_id,reviewer_role,reason,created_at,interaction_id)
+      VALUES(UUID(),?,?,?,?,?,UTC_DATE(),30,11,'123456789012345678',?,?,UTC_TIMESTAMP(6),?)`,
+    [target.id, target.pilot_id, code, program, action, role, reason, `2300000000000000${number}`]);
+    const denied = mysql57 ? 'ER_NO_REFERENCED_ROW_2' : 'ER_CHECK_CONSTRAINT_VIOLATED';
+    await assert.rejects(insert('revoke', 'instructor_pilot', '', 'vip', '05'), { code: denied });
+    await assert.rejects(insert('grant', 'command_staff', 'rw', 'vip', '06'), { code: denied });
+    await assert.rejects(insert('grant', 'instructor_pilot', '', 'ip', '07'), { code: denied });
+    await assert.rejects(insert('revoke', 'command_staff', '', 'vip', '08', ''), { code: denied });
+  });
+
+  await t.test('roster and operations use bounded SQL pages and reject stale enrollment changes', async () => {
+    const staff = { ...actor, id: '30', role: 'instructor_pilot' };
+    const command = { ...staff, role: 'command_staff' };
+    const fixtures = Array.from({ length: 30 }, (_, i) => [2100 + i, 6200 + i, `Roster staff fixture ${i}`]);
+    for (const values of fixtures) {
+      await db.execute('INSERT INTO users (id,pilot_id,name) VALUES (?,?,?)', values);
+      await training.setEnrollment(db, { userId: values[0], programId: 'rw', active: true, actor: staff });
+    }
+    const rosterInput = { program: 'rw', status: 'active', days: 30, limit: 26, offset: 0, filter: 'followup' };
+    const firstPage = await dashboard.roster(db, rosterInput);
+    const nextPage = await dashboard.roster(db, { ...rosterInput, offset: 26 });
+    assert.equal(firstPage.length, 26);
+    assert.ok(nextPage.length >= 4);
+    assert.equal(new Set([...firstPage, ...nextPage].map(row => row.pilot_id)).size, firstPage.length + nextPage.length);
+    assert.ok(firstPage.every(row => ['no_record', 'follow_up'].includes(row.followup)));
+    const target = await training.findPilot(db, 6200);
+    assert.equal((await operations.searchPilots(db, 'C6200', 7, 0))[0].id, target.id);
+    assert.equal((await operations.searchPilots(db, 'Roster staff fixture', 7, 0)).length, 7);
+    assert.equal((await operations.searchPilots(db, 'Roster%', 7, 0)).length, 0);
+    const rw = (await operations.enrollments(db, target.id)).find(it => it.id === 'rw');
+    const input = { source: 'enrollment', pilot: target, expectedVersion: rw.version, active: false,
+      interactionId: '230000000000000018', guildId: '123456789012348888', programId: 'rw' };
+    await assert.rejects(operations.commitInstruction(db, staff, input), /Only Command Staff/);
+    const pausedEvent = await operations.commitInstruction(db, command, input);
+    assert.equal((await operations.commitInstruction(db, command, input)).event_id, pausedEvent.event_id);
+    const paused = await dashboard.roster(db, { ...rosterInput, status: 'paused', filter: null });
+    assert.ok(paused.some(row => row.pilot_id === 6200 && row.followup === 'paused'));
+    await training.setEnrollment(db, { userId: target.id, programId: 'rw', active: true, actor: staff });
+    await assert.rejects(operations.commitInstruction(db, command, { ...input, interactionId: '230000000000000019' }), /changed after/);
+    assert.ok((await training.progress(db, target.id)).find(track => track.id === 'rw').active);
+
+    const pending = await training.findPilot(db, 6201);
+    const progress = (await training.progress(db, pending.id)).find(track => track.id === 'rw');
+    for (const [index, lesson] of progress.remaining.entries()) {
+      await training.createRecord(db, training.prepareRecord(pending, { programId: 'rw', lessonId: lesson.id, outcome: 'passed' }, {
+        source: 'manual', actor: staff, interactionId: `2300000000000001${String(index).padStart(2, '0')}`,
+      }));
+    }
+    const review = await dashboard.roster(db, { ...rosterInput, filter: 'review' });
+    assert.ok(review.some(row => row.pilot_id === 6201 && row.slots_without_mr));
+    assert.deepEqual(await qualifications.activeAwards(db, pending.id), []);
+    const [latest] = (await training.progress(db, pending.id, { includeLessonActivity: true })).find(row => row.id === 'rw').completed;
+    assert.deepEqual([latest.latest.outcome, latest.latest.instructor], ['passed', staff.pilotId]);
+  });
 });

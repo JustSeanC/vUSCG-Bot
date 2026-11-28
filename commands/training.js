@@ -1,7 +1,7 @@
 const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const service = require('../utils/training/service');
-const { saveInstruction, instruction, isTrack } = require('../utils/training/instructions');
-const { category } = require('../utils/training/materials');
+const { instruction, isTrack } = require('../utils/training/instructions');
+const { instructionGroup, commitInstruction } = require('../utils/training/operations');
 const { tryInstructionDelivery, deliverySummary } = require('../utils/training/instructionDelivery');
 const qualifications = require('../utils/training/qualifications');
 const { showDashboard } = require('../utils/training/dashboardDiscord');
@@ -95,7 +95,12 @@ async function sendInstruction(ctx, staffPilot, pilotId, action) {
   const note = text(options.getString('note'), 'Instructor note');
   if (!active && (repeat || note)) throw new TrainingError('Pause requests cannot send instructional notes.');
   const pilot = await service.findPilot(db, pilotId);
-  const group = isEnrollment ? await service.getProgram(db, programId) : await category(db, options.getString('category'));
+  const source = isEnrollment ? 'enrollment' : 'materials';
+  const categoryId = isEnrollment ? null : options.getString('category');
+  // The command gate protects the preview; the service checks fresh authorization again at commit.
+  const previewActor = { role: canUse('configure', true, ctx.hasRole, ctx.roles) ? 'command_staff' : 'instructor_pilot' };
+  const group = await instructionGroup(db, previewActor, { source, programId, categoryId, active });
+  const currentEnrollment = isEnrollment ? await service.enrollment(db, pilot.id, programId) : null;
   const traineeDiscordId = active ? await service.linkedDiscordForPilot(db, pilot.pilot_id) : null;
   if (active && (!traineeDiscordId || !(await interaction.guild.members.fetch({user: traineeDiscordId, force: true}).catch(() => null)))) {
     throw new TrainingError('This pilot needs one verified Discord account in this server.');
@@ -110,9 +115,10 @@ async function sendInstruction(ctx, staffPilot, pilotId, action) {
   const actor = await confirmedActor(ctx, reviewAction, summary, staffPilot);
   if (!actor) return;
 
-  const event = await saveInstruction(db, {
-    source: isEnrollment ? 'enrollment' : 'materials', pilot, traineeDiscordId, actor,
+  const event = await commitInstruction(db, actor, {
+    source, pilot, traineeDiscordId,
     programId, categoryId: group.category_id, active, repeat, note, interactionId: interaction.id, guildId: interaction.guildId,
+    ...(isEnrollment ? { expectedVersion: currentEnrollment?.version ?? null } : {}),
   });
   const result = event.discord_state
     ? await tryInstructionDelivery(db, interaction.guild, event.event_id).catch(() => ({ state: 'pending' })) : { state: 'none' };

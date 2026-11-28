@@ -146,11 +146,12 @@ final class SyncQualifications extends Command
             return false;
         }
         try {
+            $events = 'SHOW CREATE TABLE vuscg_training_qualification_events';
             return $this->hasGuards('SHOW CREATE TABLE vuscg_training_records', [
                 'fk_training_source_guard' => 'source_guard', 'fk_training_void_guard' => 'void_audit_guard',
-            ]) && $this->hasGuards('SHOW CREATE TABLE vuscg_training_qualification_events', [
-                'fk_training_actor_guard' => 'actor_guard', 'fk_training_revoke_guard' => 'revoke_reason_guard',
-            ]);
+            ]) && $this->hasGuards($events, ['fk_training_revoke_guard' => 'revoke_reason_guard'])
+                && ($this->hasGuards($events, ['fk_training_actor_guard_vip' => 'actor_guard_vip'])
+                    || $this->hasGuards($events, ['fk_training_actor_guard' => 'actor_guard']));
         } catch (QueryException $error) {
             if ((int) ($error->errorInfo[1] ?? 0) !== 1146) {
                 throw $error;

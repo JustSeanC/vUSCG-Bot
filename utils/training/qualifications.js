@@ -2,7 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { first, transaction, findPilot, linkedPilot, linkedDiscordForPilot } = require('./service');
 const { TrainingError, code, trainingDate, text, snowflake } = require('./validation');
 
-const instructorAwards = new Set(['mr', 'dlq', 'hitron', 'blackjack', 'mq9']);
+const instructorAwards = new Set(['mr', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip']);
 
 function canChange(role, action, qualification) {
   if (!['grant', 'revoke'].includes(action)) return false;
@@ -72,7 +72,9 @@ async function preview(db, input) {
   if (graduates && !graduateDiscordId) {
     throw new TrainingError('Mission Rated graduation requires one verified Discord account for the pilot.');
   }
-  return { action, qualification, program, pilot, name: entry.name, date, reason, source, graduateDiscordId };
+  const prior = await state(db, pilot.id, qualification, program);
+  return { action, qualification, program, pilot, name: entry.name, date, reason, source, graduateDiscordId,
+    expectedEventId: prior?.last_event_id ?? null };
 }
 
 async function readReceipt(db, id, change, actor) {
@@ -92,30 +94,29 @@ async function readReceipt(db, id, change, actor) {
   return { id: event.event_id, created: false };
 }
 
-async function commitConfirmedChange(ctx, change, original, policy = validateGrant) {
-  const actor = await authorize(ctx, change);
+async function commitChange(db, change, original, { requestId, authorizeActor, verifyIdentity, policy = validateGrant }) {
+  const actor = await authorizeActor(change);
+  checkChange(actor.role, change.action, change.qualification);
   if (actor.id !== original.id || actor.pilotId !== original.pilotId || actor.discordId !== original.discordId) {
     throw new TrainingError('Your linked pilot account changed. Run the command again.');
   }
-  const id = snowflake(ctx.interaction.id);
-  const { db } = ctx;
+  const id = snowflake(requestId);
   const importId = change.source?.candidate_id ?? null;
   const identity = [change.pilot.id, change.qualification, change.program];
   try {
     return await transaction(db, async connection => {
       const receipt = await readReceipt(connection, id, change, actor);
       if (receipt) return receipt;
-      const target = await findPilot(connection, change.pilot.pilot_id, change.qualification === 'mr');
+      const target = await findPilot(connection, change.pilot.pilot_id, true);
       if (target.id !== change.pilot.id) throw new TrainingError('The target pilot mapping changed.');
-      const reviewer = await linkedPilot(connection, ctx.interaction);
-      if (String(reviewer.id) !== actor.id || String(reviewer.pilot_id) !== actor.pilotId) {
+      if (!await verifyIdentity(connection, actor)) {
         throw new TrainingError('Your linked pilot account changed.');
       }
       await catalogEntry(connection, change.qualification, change.program, change.action, true);
       await connection.execute(`INSERT INTO vuscg_training_qualification_status
         (user_id, qualification_id, program_id, active) VALUES (?, ?, ?, FALSE)
         ON DUPLICATE KEY UPDATE active = vuscg_training_qualification_status.active`, identity);
-      const prior = await first(connection, `SELECT s.active, DATE_FORMAT(e.effective_date, '%Y-%m-%d') AS effective_date
+      const prior = await first(connection, `SELECT s.active, s.last_event_id, DATE_FORMAT(e.effective_date, '%Y-%m-%d') AS effective_date
         FROM vuscg_training_qualification_status s LEFT JOIN vuscg_training_qualification_events e ON e.event_id = s.last_event_id
         WHERE s.user_id = ? AND s.qualification_id = ? AND s.program_id = ? FOR UPDATE`, identity);
       const replay = await readReceipt(connection, id, change, actor);
@@ -127,6 +128,9 @@ async function commitConfirmedChange(ctx, change, original, policy = validateGra
       if (Boolean(prior.active) === active) {
         throw new TrainingError(active ? 'This qualification is already active.' : 'This qualification is not active.');
       }
+      if (prior.last_event_id !== change.expectedEventId) {
+        throw new TrainingError('The qualification changed after you opened this form. Review its current status.');
+      }
       if (prior.effective_date && prior.effective_date > change.date) {
         throw new TrainingError('The effective date cannot precede the latest event in this scope.');
       }
@@ -135,6 +139,7 @@ async function commitConfirmedChange(ctx, change, original, policy = validateGra
           (!change.graduateDiscordId || await linkedDiscordForPilot(connection, target.pilot_id) !== change.graduateDiscordId)) {
         throw new TrainingError('The verified Discord account changed. Review graduation again.');
       }
+      if (change.qualification === 'vip' && change.program) throw new TrainingError('VIP is organization-wide.');
       const eventId = randomUUID();
       await connection.execute(`INSERT INTO vuscg_training_qualification_events
         (event_id, user_id, public_pilot_id, qualification_id, program_id, action, effective_date, reviewer_user_id,
@@ -144,7 +149,7 @@ async function commitConfirmedChange(ctx, change, original, policy = validateGra
         actor.pilotId, actor.discordId, actor.role, change.reason, id, importId, change.graduateDiscordId]);
       await connection.execute(`UPDATE vuscg_training_qualification_status SET active = ?, last_event_id = ?
         WHERE user_id = ? AND qualification_id = ? AND program_id = ?`, [active, eventId, ...identity]);
-      if (!importId) {
+      if (!importId && change.qualification !== 'vip') {
         const targets = ['award'];
         if (change.qualification === 'ip') targets.push('ip_role');
         if (['mr', 'blackjack', 'mq9'].includes(change.qualification)) targets.push('type_rating');
@@ -155,7 +160,7 @@ async function commitConfirmedChange(ctx, change, original, policy = validateGra
         }
       }
       return { id: eventId, created: true };
-    }, { qualifications: true });
+    }, { qualifications: true, vip: change.qualification === 'vip' });
   } catch (error) {
     if (error instanceof TrainingError) throw error;
     const durable = await readReceipt(db, id, change, actor).catch(receiptError => {
@@ -167,8 +172,29 @@ async function commitConfirmedChange(ctx, change, original, policy = validateGra
   }
 }
 
+function commitConfirmedChange(ctx, change, original, policy) {
+  return commitChange(ctx.db, change, original, {
+    requestId: ctx.interaction.id, authorizeActor: input => authorize(ctx, input), policy,
+    verifyIdentity: async (db, actor) => {
+      const pilot = await linkedPilot(db, ctx.interaction);
+      return String(pilot.id) === actor.id && String(pilot.pilot_id) === actor.pilotId;
+    },
+  });
+}
+
+async function catalog(db) {
+  const [rows] = await db.execute(`SELECT qualification_id, name, scope FROM vuscg_training_qualifications
+    WHERE enabled = TRUE ORDER BY name, qualification_id`);
+  return rows;
+}
+
+async function state(db, userId, qualification, program) {
+  return first(db, `SELECT active, last_event_id FROM vuscg_training_qualification_status
+    WHERE user_id = ? AND qualification_id = ? AND program_id = ?`, [userId, qualification, program]);
+}
+
 async function activeAwards(db, userId) {
-  const [rows] = await db.execute(`SELECT q.qualification_id, q.name, s.program_id,
+  const [rows] = await db.execute(`SELECT q.qualification_id, q.name, s.program_id, s.last_event_id,
     DATE_FORMAT(e.effective_date, '%Y-%m-%d') AS effective_date, e.candidate_id
     FROM vuscg_training_qualification_status s JOIN vuscg_training_qualifications q USING (qualification_id)
     JOIN vuscg_training_qualification_events e ON e.event_id = s.last_event_id
@@ -191,4 +217,4 @@ async function history(db, userId, limit, offset) {
   return rows;
 }
 
-module.exports = { canChange, authorize, catalogEntry, preview, commitConfirmedChange, activeAwards, history };
+module.exports = { canChange, authorize, catalogEntry, catalog, state, preview, commitChange, commitConfirmedChange, activeAwards, history };

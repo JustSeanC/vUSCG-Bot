@@ -30,7 +30,8 @@ async function saveInstruction(db, input) {
   const recipient = program && !active ? null : snowflake(traineeDiscordId);
   if (!active && (note || repeat)) throw new TrainingError('Pause requests cannot send instructional notes.');
 
-  const intent = digest([source, String(pilot.id), recipient, guild, discordId, reviewer, program, requestedCategory, active, note, repeat]);
+  const intent = digest([source, String(pilot.id), recipient, guild, discordId, reviewer, program, requestedCategory, active, note, repeat,
+    ...(input.expectedVersion === undefined ? [] : [input.expectedVersion])]);
   const receipt = async connection => {
     const row = await first(connection, `SELECT event_id, intent_hash FROM vuscg_training_instruction_events
       WHERE interaction_id=?`, [request]);
@@ -53,11 +54,12 @@ async function saveInstruction(db, input) {
       let categoryId = requestedCategory;
       let label;
       if (program) {
-        const result = await writeEnrollment(connection, { userId: current.id, programId: program, active, actor });
+        const result = await writeEnrollment(connection, { userId: current.id, programId: program, active, actor,
+          expectedVersion: input.expectedVersion });
         kind = result.kind === 'unchanged' && active && repeat ? 'instruction' : result.kind;
         if (kind === 'unchanged' && note) throw new TrainingError('The enrollment is already active. Use repeat:true to send a new note and materials.');
         label = result.program.name;
-        if (active && isTrack(program) && kind !== 'unchanged') {
+        if (active && kind !== 'unchanged') {
           const item = await first(connection, 'SELECT category_id FROM vuscg_training_resource_categories WHERE category_id=? AND active', [program]);
           categoryId = item?.category_id ?? null;
         }
