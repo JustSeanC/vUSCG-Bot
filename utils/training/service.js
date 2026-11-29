@@ -153,7 +153,9 @@ function prepareRecord(pilot, input, submission) {
     throw new TrainingError('Invalid associated PIREP ID for this training source.');
   }
   const attemptHash = hash([data.date, data.outcome, instructor, data.comments, pirepId]);
-  const payloadHash = hash([userId, publicId, data.programId, data.lessonId, attemptHash, discordId, provenance]);
+  if (imported && data.duration != null) throw new TrainingError('Historical tracker records have no verified duration source.');
+  const payloadHash = hash([userId, publicId, data.programId, data.lessonId, attemptHash, discordId, provenance,
+    ...(data.duration == null ? [] : [data.duration])]);
   return { ...data, userId, publicId, instructor, discordId, source, sourceKey, attemptHash, payloadHash, provenance, pirepId };
 }
 
@@ -187,37 +189,69 @@ async function inspectImport(db, record) {
   return match ? { status: 'duplicate', recordId: match.record_id } : { status: 'ready' };
 }
 
-async function createRecord(db, record, { allowRepeat = false } = {}) {
+async function inspectTrackerRecord(db, record, lockedEnrollment) {
+  const existing = await sourceRecord(db, record.sourceKey);
+  if (existing) {
+    return { status: 'existing', recordId: savedReplay(existing, record.payloadHash).recordId };
+  }
+  const enrollment = lockedEnrollment === undefined ? await booking(db, record.userId, record.programId) : lockedEnrollment;
+  if (!enrollment) return { status: 'missing_enrollment' };
+  await getLesson(db, record.programId, record.lessonId);
+  const [attempts] = await db.execute(`SELECT record_id, outcome, instructor_pilot_id, voided_at
+    FROM vuscg_training_records WHERE user_id=? AND program_id=? AND lesson_id=? AND training_date=?
+    ORDER BY record_id LIMIT 2`, [record.userId, record.programId, record.lessonId, record.date]);
+  if (!attempts.length) return { status: 'ready' };
+  const [first] = attempts;
+  const matching = attempts.length === 1 && !first.voided_at && first.outcome === record.outcome &&
+    String(first.instructor_pilot_id) === record.instructor;
+  return { status: matching ? 'duplicate' : 'conflict', recordId: first.record_id };
+}
+
+// Called inside the archive's write transaction. A historical import never creates or changes an enrollment.
+async function writeTrackerRecord(connection, record) {
+  if (record.source !== 'import' || !record.provenance?.snapshotSha256) throw new TrainingError('A reviewed tracker snapshot is required.');
+  return writeRecord(connection, record, { tracker: true });
+}
+
+async function writeRecord(connection, record, { allowRepeat = false, tracker = false }) {
+  // Every writer and void operation for the same pilot/program takes this lock first.
+  const enrollment = await booking(connection, record.userId, record.programId, true);
+  const existing = await sourceRecord(connection, record.sourceKey);
+  if (existing) return savedReplay(existing, record.payloadHash);
+
+  if (tracker) {
+    const inspection = await inspectTrackerRecord(connection, record, enrollment);
+    if (inspection.status !== 'ready') return inspection;
+  } else {
+    checkEnrollment(enrollment);
+  }
+  await getLesson(connection, record.programId, record.lessonId, tracker || record.source === 'pirep');
+  if (record.source === 'pirep') {
+    await acceptedPilot(connection, record.pirepId, { id: record.userId, pilot_id: record.publicId }, true);
+    const duplicate = await first(connection, `SELECT record_id FROM vuscg_training_records
+      WHERE user_id = ? AND program_id = ? AND lesson_id = ? AND pirep_id = ? AND outcome = ?
+        AND active_pirep_evaluation = 1`,
+    [record.userId, record.programId, record.lessonId, record.pirepId, record.outcome]);
+    if (duplicate) throw new TrainingError(`This PIREP already has an active evaluation for that lesson and outcome (${duplicate.record_id}). Use training history to review it.`);
+  } else if (!allowRepeat) {
+    assertDistinct(await matchingAttempt(connection, record));
+  }
+
+  const id = randomUUID();
+  await connection.execute(`INSERT INTO vuscg_training_records
+    (record_id, user_id, public_pilot_id, program_id, lesson_id, outcome, training_date, created_at,
+     instructor_discord_id, instructor_pilot_id, comments, source, source_key, payload_hash, attempt_hash, provenance, pirep_id${record.duration == null ? '' : ', duration_minutes'})
+    VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6), ?, ?, ?, ?, ?, ?, ?, ?, ?${record.duration == null ? '' : ', ?'})`,
+  [id, record.userId, record.publicId, record.programId, record.lessonId, record.outcome, record.date,
+    record.discordId, record.instructor, record.comments, record.source, record.sourceKey, record.payloadHash,
+    record.attemptHash, record.provenance ? JSON.stringify(record.provenance) : null, record.pirepId,
+    ...(record.duration == null ? [] : [record.duration])]);
+  return { recordId: id, created: true, voided: false };
+}
+
+async function createRecord(db, record, options = {}) {
   try {
-    return await transaction(db, async connection => {
-      // Every writer and void operation for the same pilot/program takes this lock first.
-      const enrollment = await booking(connection, record.userId, record.programId, true);
-      const existing = await sourceRecord(connection, record.sourceKey);
-      if (existing) return savedReplay(existing, record.payloadHash);
-
-      checkEnrollment(enrollment);
-      await getLesson(connection, record.programId, record.lessonId, record.source === 'pirep');
-      if (record.source === 'pirep') {
-        await acceptedPilot(connection, record.pirepId, { id: record.userId, pilot_id: record.publicId }, true);
-        const duplicate = await first(connection, `SELECT record_id FROM vuscg_training_records
-          WHERE user_id = ? AND program_id = ? AND lesson_id = ? AND pirep_id = ? AND outcome = ?
-            AND active_pirep_evaluation = 1`,
-        [record.userId, record.programId, record.lessonId, record.pirepId, record.outcome]);
-        if (duplicate) throw new TrainingError(`This PIREP already has an active evaluation for that lesson and outcome (${duplicate.record_id}). Use training history to review it.`);
-      } else if (!allowRepeat) {
-        assertDistinct(await matchingAttempt(connection, record));
-      }
-
-      const id = randomUUID();
-      await connection.execute(`INSERT INTO vuscg_training_records
-        (record_id, user_id, public_pilot_id, program_id, lesson_id, outcome, training_date, created_at,
-         instructor_discord_id, instructor_pilot_id, comments, source, source_key, payload_hash, attempt_hash, provenance, pirep_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, record.userId, record.publicId, record.programId, record.lessonId, record.outcome, record.date,
-        record.discordId, record.instructor, record.comments, record.source, record.sourceKey, record.payloadHash,
-        record.attemptHash, record.provenance ? JSON.stringify(record.provenance) : null, record.pirepId]);
-      return { recordId: id, created: true, voided: false };
-    });
+    return await transaction(db, connection => writeRecord(connection, record, { allowRepeat: options.allowRepeat }));
   } catch (error) {
     if (!(error instanceof TrainingError)) {
       // A lost COMMIT response can leave the row persisted. Recover the receipt without resending announcements.
@@ -330,8 +364,7 @@ async function progress(db, userId, { includeLessonActivity = false } = {}) {
 }
 
 async function history(db, userId, limit, offset) {
-  const [rows] = await db.query(`SELECT r.record_id, r.outcome, r.instructor_pilot_id, r.comments, r.source, r.pirep_id,
-    r.voided_by_pilot_id, r.void_reason, DATE_FORMAT(r.voided_at, '%Y-%m-%d %H:%i') AS voided_at,
+  const [rows] = await db.query(`SELECT r.*, DATE_FORMAT(r.voided_at, '%Y-%m-%d %H:%i') AS voided_at,
     DATE_FORMAT(r.training_date, '%Y-%m-%d') AS training_date,
     p.name AS program_name, l.name AS lesson_name
     FROM vuscg_training_records r JOIN vuscg_training_programs p USING (program_id)
@@ -343,5 +376,5 @@ async function history(db, userId, limit, offset) {
 
 module.exports = {
   first, transaction, findPilot, linkedPilot, linkedDiscordForPilot, getProgram, acceptedPilot, previewEvaluation, setEnrollment, writeEnrollment, prepareRecord, inspectImport,
-  createRecord, getRecord, voidRecord, progress, summarizeProgress, history, enrollment: booking,
+  createRecord, inspectTrackerRecord, writeTrackerRecord, getRecord, voidRecord, progress, summarizeProgress, history, enrollment: booking,
 };

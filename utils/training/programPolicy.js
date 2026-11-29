@@ -18,6 +18,7 @@ function programForQualification(id, scope) {
 // Call with repository-defined SQL aliases. Values come only from the policy above.
 const sqlList = values => values.map(value => "'" + value + "'").join(', ');
 const mappedProgram = column => `${column} IN (${sqlList(approvedPrograms)})`;
+const unscopedQualification = award => `(${award}.program_id = '' AND ${award}.qualification_id NOT IN (${sqlList(specialties)}))`;
 function matchesQualification(program, award) {
   const flight = `${program} IN (${sqlList(flightTracks)})`;
   return `((${flight} AND ${award}.qualification_id = 'mr' AND ${award}.program_id = ${program})
@@ -33,6 +34,6 @@ function enrollmentStatus(row) {
 const statusLabels = { active: 'Active', paused: 'Paused', completed: 'Completed', not_enrolled: 'Not Enrolled' };
 
 module.exports = {
-  isTrack, instructorProgram, qualificationForProgram, programForQualification, mappedProgram, matchesQualification,
+  isTrack, instructorProgram, qualificationForProgram, programForQualification, mappedProgram, matchesQualification, unscopedQualification,
   enrollmentStatus, statusLabels,
 };

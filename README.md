@@ -340,6 +340,8 @@ Instructor Pilots and Command Staff can open **`/pilot manage pilot_id:3275`** f
 
 Matching qualification grants complete RW, FW, or specialty training in the same transaction. Use the completed roster or Enrollment Audit to review graduates and reopen training with an explicit reason. [Enrollment lifecycle and migration 010](docs/training-operations-center.md#enrollment-lifecycle)
 
+Command Staff can privately export annual training evidence from the roster or pilot Administration screen. The offline tracker importer separates approved historical signoffs from qualification claims that still require review. [Audit export, archive and migration 011](docs/training-audit-and-import.md)
+
 See the [P02 training guide](docs/training-p02.md) for enrollments and standalone signoffs, and the [P03 guide](docs/training-p03.md) for PIREP-linked signoffs and staging.
 
 See [P06 enrollment and training resources](docs/training-p06.md) for instructor enrollments, configurable links, Stage Zero, and trainee-rating delivery.

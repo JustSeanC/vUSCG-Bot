@@ -6,9 +6,10 @@ const { instructionGroup, commitInstruction } = require('../utils/training/opera
 const { tryInstructionDelivery, deliverySummary } = require('../utils/training/instructionDelivery');
 const qualifications = require('../utils/training/qualifications');
 const { showDashboard } = require('../utils/training/dashboardDiscord');
+const { durationRecord, correctDuration } = require('../utils/training/duration');
 const { canUse, confirmedActor, saveSignoff } = require('../utils/training/signoff');
 const {
-  TrainingError, OUTCOMES, TEXT_LIMIT, code, text, recordId,
+  TrainingError, OUTCOMES, TEXT_LIMIT, code, text, recordId, durationLabel,
 } = require('../utils/training/validation');
 const {
   noMentions, safe, pilotLabel, checkRate, progressEmbed, historyEmbed, HISTORY_PAGE_SIZE,
@@ -38,6 +39,7 @@ const definition = new SlashCommandBuilder()
     .addStringOption(o => o.setName('comments').setDescription('Private instructor comments').setMaxLength(TEXT_LIMIT))
     .addStringOption(o => o.setName('date').setDescription('Training date YYYY-MM-DD (default today UTC)').setMaxLength(10))
     .addStringOption(o => o.setName('pirep_id').setDescription('Optional accepted PIREP ID for this pilot').setMaxLength(64))
+    .addIntegerOption(o => o.setName('minutes').setDescription('Known training duration in whole minutes').setMinValue(1).setMaxValue(1440))
     .addBooleanOption(o => o.setName('repeat').setDescription('Allow an intentional repeat of an otherwise identical attempt')))
   .addSubcommand(sub => sub.setName('progress').setDescription('View your own training progress').addIntegerOption(pageOption))
   .addSubcommand(sub => sub.setName('pilot').setDescription('Instructor or Command Staff: view a pilot’s progress')
@@ -60,6 +62,10 @@ const definition = new SlashCommandBuilder()
   .addSubcommand(sub => sub.setName('void').setDescription('Command Staff: void a training record and retain its audit history')
     .addStringOption(o => o.setName('record_id').setDescription('Training record UUID').setMinLength(36).setMaxLength(36).setRequired(true))
     .addStringOption(o => o.setName('reason').setDescription('Reason for voiding the record').setMaxLength(TEXT_LIMIT).setRequired(true)))
+  .addSubcommand(sub => sub.setName('duration').setDescription('Command Staff: correct an evaluation’s recorded duration')
+    .addStringOption(o => o.setName('record_id').setDescription('Training record UUID').setMinLength(36).setMaxLength(36).setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Verified evidence or correction reason').setMaxLength(TEXT_LIMIT).setRequired(true))
+    .addIntegerOption(o => o.setName('minutes').setDescription('New training minutes. Omit to mark duration unknown').setMinValue(1).setMaxValue(1440)))
   .addSubcommand(sub => sub.setName('roster').setDescription('Staff: browse enrolled pilots and follow-up indicators')
     .addStringOption(o => o.setName('track').setDescription('Optional training program code').setMaxLength(32))
     .addStringOption(o => o.setName('status').setDescription('Filter enrollment status')
@@ -73,6 +79,7 @@ const definition = new SlashCommandBuilder()
 async function record(ctx, staffPilot, pilotId) {
   const { db, interaction } = ctx;
   const options = interaction.options;
+  const duration = options.getInteger('minutes');
   const preview = await service.previewEvaluation(db, pilotId, {
     programId: options.getString('track'),
     lessonId: options.getString('lesson'),
@@ -80,6 +87,7 @@ async function record(ctx, staffPilot, pilotId) {
     date: options.getString('date'),
     comments: options.getString('comments'),
     pirepId: options.getString('pirep_id'),
+    ...(duration == null ? {} : { duration }),
   });
   return saveSignoff(ctx, staffPilot, { ...preview, repeat: options.getBoolean('repeat') === true });
 }
@@ -189,6 +197,22 @@ async function correct(ctx, staffPilot) {
   });
 }
 
+async function changeDuration(ctx, staffPilot) {
+  const { db, interaction } = ctx;
+  const target = await durationRecord(db, interaction.options.getString('record_id')?.toLowerCase());
+  const duration = interaction.options.getInteger('minutes');
+  const reason = text(interaction.options.getString('reason'), 'Correction reason', true);
+  const summary = new EmbedBuilder().setTitle('Confirm training duration correction').setDescription([
+    `C${target.public_pilot_id} · Record \`${target.record_id}\``,
+    `From ${durationLabel(target.duration_minutes)} to ${durationLabel(duration)}`, `Reason: ${safe(reason)}`,
+  ].join('\n'));
+  const actor = await confirmedActor(ctx, 'duration', summary, staffPilot);
+  if (!actor) return;
+  const changed = await correctDuration(db, actor, { target, duration, reason, requestId: interaction.id });
+  await interaction.editReply({ content: changed ? 'Duration correction recorded in the audit history.' : 'The recorded duration is unchanged.',
+    embeds: [], components: [], allowedMentions: noMentions });
+}
+
 async function execute(ctx) {
   const { interaction, db, roles, hasRole } = ctx;
   const reply = content => interaction.reply({ content, ephemeral: true, allowedMentions: noMentions });
@@ -209,9 +233,10 @@ async function execute(ctx) {
       if (!canUse(action, true, id => member.roles.cache.has(id), roles)) throw new TrainingError('Staff permissions could not be verified.');
       return await inspectDelivery(ctx);
     }
-    if (['record', 'enroll', 'pause', 'materials', 'void'].includes(action)) {
+    if (['record', 'enroll', 'pause', 'materials', 'void', 'duration'].includes(action)) {
       const staffPilot = await service.linkedPilot(db, interaction);
       if (action === 'record') return await record(ctx, staffPilot, pilotId);
+      if (action === 'duration') return await changeDuration(ctx, staffPilot);
       if (action !== 'void') return await sendInstruction(ctx, staffPilot, pilotId, action);
       return await correct(ctx, staffPilot);
     }

@@ -1,5 +1,5 @@
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown } = require('discord.js');
-const { OUTCOMES, TrainingError } = require('./validation');
+const { OUTCOMES, TrainingError, durationLabel } = require('./validation');
 const { reportUrl } = require('../pirepEvidence');
 const { postToTrainingThread } = require('./threads');
 const { statusLabels } = require('./programPolicy');
@@ -127,6 +127,7 @@ function historyEmbed(pilot, rows, page) {
       value: [
         `${OUTCOMES[row.outcome]}${row.voided_at ? ' · VOIDED' : ''} · C${row.instructor_pilot_id} · ${sourceLabel(row.source)}`,
         `ID: \`${row.record_id}\``,
+        `Recorded duration: ${durationLabel(row.duration_minutes)}`,
         ...(row.source === 'pirep' ? [`PIREP: ${pirepReference(row.pirep_id)}`] : []),
       ].join('\n'),
     });

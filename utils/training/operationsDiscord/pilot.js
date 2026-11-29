@@ -7,6 +7,7 @@ const { OUTCOMES, TrainingError } = require('../validation');
 const { safe, pilotLabel, historyEmbed, HISTORY_PAGE_SIZE, pirepReference } = require('../discord');
 const { card, clip, screen, ButtonStyle } = require('./session');
 const work = require('./workflows');
+const { exportForm } = require('./audit');
 
 const commandStaff = state => state.actor.role === 'command_staff';
 const awardLabel = item => safe(item.name) + (item.program_id ? ` · ${safe(item.program_id.toUpperCase())}` : '');
@@ -166,7 +167,8 @@ async function admin(state) {
   view.buttons(['Manage Enrollment', () => work.enrollment(state)], ['Void an Evaluation', () => history(state)],
     ['Qualification Audit', () => awardsPage(state, 0, true)]);
   view.buttons(['Instruction Deliveries', () => work.deliveries(state, () => admin(state))],
-    ['Staff Statistics', () => state.navigation.reports(state, { back: () => admin(state) })]);
+    ['Staff Statistics', () => state.navigation.reports(state, { back: () => admin(state) })],
+    ['Export Training Records', () => exportForm(state, () => admin(state))]);
   return view.show();
 }
 
