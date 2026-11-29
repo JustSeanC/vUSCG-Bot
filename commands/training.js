@@ -1,6 +1,7 @@
 const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const service = require('../utils/training/service');
-const { instruction, isTrack } = require('../utils/training/instructions');
+const { instruction } = require('../utils/training/instructions');
+const { instructorProgram } = require('../utils/training/programPolicy');
 const { instructionGroup, commitInstruction } = require('../utils/training/operations');
 const { tryInstructionDelivery, deliverySummary } = require('../utils/training/instructionDelivery');
 const qualifications = require('../utils/training/qualifications');
@@ -62,7 +63,8 @@ const definition = new SlashCommandBuilder()
   .addSubcommand(sub => sub.setName('roster').setDescription('Staff: browse enrolled pilots and follow-up indicators')
     .addStringOption(o => o.setName('track').setDescription('Optional training program code').setMaxLength(32))
     .addStringOption(o => o.setName('status').setDescription('Filter enrollment status')
-      .addChoices({ name: 'Active', value: 'active' }, { name: 'Paused or unavailable', value: 'paused' }))
+      .addChoices({ name: 'Active', value: 'active' }, { name: 'Paused or unavailable', value: 'paused' },
+        { name: 'Completed', value: 'completed' }))
     .addIntegerOption(pageOption))
   .addSubcommand(sub => dateOptions(sub.setName('stats').setDescription('Staff: view training and qualification statistics')))
   .addSubcommand(sub => dateOptions(sub.setName('instructors').setDescription('Staff: view verified instructor activity'))
@@ -88,8 +90,8 @@ async function sendInstruction(ctx, staffPilot, pilotId, action) {
   const isEnrollment = action !== 'materials';
   const active = action !== 'pause';
   const programId = isEnrollment ? code(options.getString('track'), 'program') : null;
-  if (action === 'enroll' && !isTrack(programId) && !canUse('configure', true, ctx.hasRole, ctx.roles)) {
-    throw new TrainingError('Instructors may enroll pilots in Fixed Wing and Rotary Wing.');
+  if (action === 'enroll' && !instructorProgram(programId) && !canUse('configure', true, ctx.hasRole, ctx.roles)) {
+    throw new TrainingError('Instructors may enroll pilots in Fixed Wing, Rotary Wing and approved specialty programs.');
   }
   const repeat = isEnrollment && options.getBoolean('repeat') === true;
   const note = text(options.getString('note'), 'Instructor note');
@@ -111,7 +113,7 @@ async function sendInstruction(ctx, staffPilot, pilotId, action) {
     `${pilotLabel(pilot)} · ${safe(group.name)} · ${reason}`,
     note && `Instructor note for the private thread: ${safe(note)}`,
   ].filter(Boolean).join('\n'));
-  const reviewAction = action === 'enroll' && !isTrack(programId) ? 'configure' : action;
+  const reviewAction = action === 'enroll' && !instructorProgram(programId) ? 'configure' : action;
   const actor = await confirmedActor(ctx, reviewAction, summary, staffPilot);
   if (!actor) return;
 

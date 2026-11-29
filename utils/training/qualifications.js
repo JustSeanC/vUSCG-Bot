@@ -1,6 +1,8 @@
 const { randomUUID } = require('node:crypto');
 const { first, transaction, findPilot, linkedPilot, linkedDiscordForPilot } = require('./service');
 const { TrainingError, code, trainingDate, text, snowflake } = require('./validation');
+const { completeFromGrant } = require('./enrollmentLifecycle');
+const { programForQualification } = require('./programPolicy');
 
 const instructorAwards = new Set(['mr', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip']);
 
@@ -149,6 +151,8 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
         actor.pilotId, actor.discordId, actor.role, change.reason, id, importId, change.graduateDiscordId]);
       await connection.execute(`UPDATE vuscg_training_qualification_status SET active = ?, last_event_id = ?
         WHERE user_id = ? AND qualification_id = ? AND program_id = ?`, [active, eventId, ...identity]);
+      if (active) await completeFromGrant(connection, { userId: target.id, qualification: change.qualification,
+        program: change.program, qualificationEvent: eventId, actor });
       if (!importId && change.qualification !== 'vip') {
         const targets = ['award'];
         if (change.qualification === 'ip') targets.push('ip_role');
@@ -160,7 +164,8 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
         }
       }
       return { id: eventId, created: true };
-    }, { qualifications: true, vip: change.qualification === 'vip' });
+    }, { qualifications: true, vip: change.qualification === 'vip',
+      lifecycle: change.action === 'grant' && Boolean(programForQualification(change.qualification, change.program)) });
   } catch (error) {
     if (error instanceof TrainingError) throw error;
     const durable = await readReceipt(db, id, change, actor).catch(receiptError => {

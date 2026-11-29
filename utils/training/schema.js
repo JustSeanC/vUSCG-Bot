@@ -13,11 +13,18 @@ const revoke = ['fk_training_revoke_guard', 'revoke_reason_guard'];
 const vipActor = ['fk_training_actor_guard_vip', 'actor_guard_vip'];
 
 // The legacy 8.4 scripts can appear to install on 5.7 while silently dropping CHECK enforcement.
-async function requireTrainingIntegrity(db, { qualifications = false, vip = false } = {}) {
+async function requireTrainingIntegrity(db, { qualifications = false, vip = false, lifecycle = false } = {}) {
   const [[session]] = await db.query(`SELECT VERSION() AS version,
     @@SESSION.foreign_key_checks AS fk_checks,
     FIND_IN_SET('STRICT_TRANS_TABLES', @@SESSION.sql_mode) OR
       FIND_IN_SET('STRICT_ALL_TABLES', @@SESSION.sql_mode) AS strict_mode`);
+  if (lifecycle && (!/^(?:5\.7\.44(?:-|$)|8\.4\.)/.test(session.version) || /MariaDB/i.test(session.version) ||
+      !Number(session.fk_checks) || !Number(session.strict_mode) ||
+      !await hasGuards(db, 'SHOW CREATE TABLE vuscg_training_enrollments', [
+        ['fk_training_enrollment_completion_guard', 'completion_guard'],
+      ]))) {
+    throw new TrainingError('Enrollment completion requires migration 010, strict SQL mode, and foreign-key checks.');
+  }
   if (!/^5\.7\./.test(session.version)) {
     if (vip) {
       const [[guard]] = await db.query(`SELECT ENFORCED FROM information_schema.TABLE_CONSTRAINTS

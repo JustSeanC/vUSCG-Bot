@@ -17,7 +17,7 @@ node --version
 npm run check
 
 versions=(5.7.44 8.4)
-history_counts='SELECT COUNT(*) FROM vuscg_training_records; SELECT COUNT(*) FROM vuscg_training_qualification_events;'
+history_counts='SELECT COUNT(*) FROM vuscg_training_records; SELECT COUNT(*) FROM vuscg_training_qualification_events; SELECT COUNT(*) FROM vuscg_training_enrollment_events;'
 if [[ $# -eq 0 ]]; then
   upgrade_dump=$(mktemp)
 fi
@@ -86,6 +86,15 @@ for version in "${versions[@]}"; do
       exit 1
     fi
     echo 'Restored MySQL 5.7.44 VIP guard rejected an unauthorized revocation on MySQL 8.4'
+    if docker exec "$fixture_id" mysql -D vuscg_training_upgrade_rehearsal -e 'UPDATE vuscg_training_enrollments SET active=TRUE WHERE completion_qualification_event_id IS NOT NULL LIMIT 1' > "$upgrade_dump" 2>&1; then
+      echo 'Logical restore accepted an active and completed enrollment' >&2
+      exit 1
+    fi
+    if ! grep -q 'ERROR 1452 .*fk_training_enrollment_completion_guard' "$upgrade_dump"; then
+      cat "$upgrade_dump" >&2
+      exit 1
+    fi
+    echo 'Restored MySQL 5.7.44 enrollment completion guard rejected an invalid state on MySQL 8.4'
   fi
   cleanup
 done

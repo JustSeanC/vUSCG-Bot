@@ -4,9 +4,9 @@
 
 Instructor Pilots and Command Staff use `/pilot manage pilot_id:3275` with the public phpVMS pilot number. The ephemeral dashboard shows rank when available, verified Discord linkage, enrollment and configured lesson counts, current qualifications, recent training, and follow-up. The six main buttons are **Record Evaluation**, **Qualifications**, **Training Progress**, **Send Materials**, **Manage Enrollment**, and **Training History**. Use **Back**, **Refresh**, or **Close** to navigate.
 
-Open `/pilot roster` for the staff overview. Filter by active enrollment, Rotary Wing, Fixed Wing, other enabled programs, follow-up, pending qualification review, or paused enrollment. Sort by pilot number or last training activity, browse pages, and select a pilot to open the same dashboard. **Find Pilot** accepts an exact public number, with an optional `C`, or a name prefix. If multiple pilots match, select the intended pilot from the results. **Staff Statistics** shows current enrollments and qualification totals. Use **Instructor Activity** and **Change Dates** to browse verified signoff activity over an inclusive UTC date range. Historical signoffs without a verified Discord instructor are reported separately.
+Open `/pilot roster` for the staff overview. The default view shows active training. Choose **Filter or Sort** to see active, paused, completed, follow-up, or pending-review enrollments. Use **Choose Program** to narrow the selected status to a specific program. Sort by pilot number or last training activity, browse pages, and select a pilot to open the same dashboard. **Find Pilot** accepts an exact public number, with an optional `C`, or a name prefix. If multiple pilots match, select the intended pilot from the results. **Staff Statistics** shows current enrollments and qualification totals. Use **Instructor Activity** and **Change Dates** to browse verified signoff activity over an inclusive UTC date range. Historical signoffs without a verified Discord instructor are reported separately.
 
-Roster follow-up means an active enrollment has no effective evaluation or has reached the existing `TRAINING_FOLLOWUP_DAYS` threshold (30 by default). **Pending Qualification Review** means all configured RW or FW lesson slots were passed and the corresponding Mission Rated qualification is unrecorded. Staff still make an explicit qualification decision. Programs with no confirmed curriculum can show configured lesson counts and completed slots. A specialty resource category or qualification can exist without a lesson-based program.
+Roster follow-up means an active enrollment has no effective evaluation or has reached the existing `TRAINING_FOLLOWUP_DAYS` threshold (30 by default). **Pending Qualification Review** means an active enrollment has one or more configured lessons, all have been passed, and the corresponding qualification is unrecorded. Staff still make an explicit qualification decision. Programs with no confirmed curriculum can show configured lesson counts and completed slots. A specialty resource category or qualification can exist without a lesson-based program.
 
 ## Record an evaluation
 
@@ -26,7 +26,7 @@ Open **Qualifications**, choose **Grant Qualification**, and select a qualificat
 | Grant MR, DLQ, HITRON, BLACKJACK, MQ-9 or VIP | Yes | Yes |
 | Grant Instructor Pilot | — | Yes |
 | Revoke a qualification | — | Yes |
-| Start or resume Rotary Wing or Fixed Wing | Yes | Yes |
+| Start, resume, or explicitly reopen RW, FW, DLQ, HITRON, BLACKJACK, MQ-9, or VIP | Yes | Yes |
 | Start or resume another enabled program | — | Yes |
 | Pause enrollment, void an evaluation, or reconcile a delivery | — | Yes |
 | Record evaluations, send materials, or read staff reports | Yes | Yes |
@@ -43,6 +43,20 @@ The qualification screen shows recorded training-system decisions. Existing nati
 **Manage Enrollment** shows each program’s status. Choose a track to enroll, resume, or explicitly send updated instructions to an active trainee. Where the program has an active resource category with the same code, configured materials are captured in the delivery. The existing delivery worker checks the verified recipient and private thread. If it cannot confirm delivery, keep the event ID and inspect the delivery before sending a new request.
 
 After `/activate` succeeds, Command Staff with a verified pilot link see **Optional training enrollment**. Choose and confirm each desired track independently to enroll in both. **No Training Yet** and closing the screen submit no further enrollment. Stage Zero and the private training thread keep their existing activation behavior. Reopen `/pilot manage` or use `/training enroll` if the enrollment prompt expires. A repeated activation with the same verified account and existing private thread reuses it and skips the activation update and registration log.
+
+### Enrollment lifecycle
+
+**Active** enrollments can receive evaluations and appear on the active roster. **Paused** enrollments retain their lessons and history while training is suspended. **Completed** means a qualification completed that specific enrollment. Completed tracks retain all progress and evaluations and appear under the completed roster filter. The dashboard also lists enabled programs in which the pilot is not enrolled.
+
+A confirmed MR grant completes only the matching RW or FW enrollment. A DLQ, HITRON, BLACKJACK, MQ-9, or VIP grant completes that specialty's enrollment if one exists. Live grants can complete paused enrollments for the same program. The grant, completion state, and linked audit entry are committed together. A failure rolls them back together. If no matching enrollment exists, the qualification is granted on its usual terms.
+
+**Manage Enrollment → [program] → Reopen Training** returns a completed enrollment to the active roster. Enter a reason and review the original qualification event before confirming. **Training History → Enrollment Audit** shows completion and reopening together. A qualifying instructor or Command Staff member may reopen an approved program. Material sharing sends only the selected resources. Revoking a qualification removes it from the current qualifications list and leaves the completion record intact. If retraining is appropriate, explicitly reopen it. A reopened enrollment remains open until another authorized lifecycle decision, such as a new qualification grant. Existing lesson credit remains visible.
+
+### Specialty programs
+
+DLQ, HITRON, BLACKJACK, MQ-9, and VIP are enabled programs on a fresh training catalog. An existing disabled program or customized title is preserved. Each uses the active resource category with the same code when one is configured. Start enrollment and send instructions even before lessons are added. Zero configured lessons does not enter the Pending Qualification Review filter. Stage Zero and the separate Instructor Pilot qualification and resource category keep their existing roles.
+
+To add approved lessons, have Command Staff review the program code, stable lesson ID, official lesson name, and display order. A database operator can then apply a reviewed, versioned seed change to `vuscg_training_lessons (program_id, lesson_id, name, sort_order, active)` on staging and later on the authorized database. Use one row per reviewed lesson and preserve IDs with evaluation history. Keep `vuscg_training_programs.curriculum_complete` false until the complete syllabus is approved. The evaluation menu discovers active lessons from this catalog. Use `/training-config` for resource links.
 
 Command Staff can navigate to **Administration** for the enrollment screen, audited evaluation correction, qualification history, instruction deliveries, and staff statistics. Resource management continues in `/training-config`. For uncertain delivery, inspect the private thread and use **Reconcile or Retry** on the saved event. The worker reconciles against the existing message marker before sending again under its recovery rules.
 
@@ -77,7 +91,45 @@ mysql --login-path="$MIGRATION_LOGIN_PATH" --skip-reconnect \
   "$APP_DB" < migrations/mysql57/009_training_vip.sql
 ```
 
-Use `migrations/009_training_vip.sql` on the MySQL 8.4 CHECK-constraint profile. An upgrade that restores the MySQL 5.7 profile onto 8.4 can retain its enforced foreign-key guards. Apply the 5.7 migration before taking that upgrade dump. Check `SHOW CREATE TABLE vuscg_training_qualification_events` for the replacement actor guard and the unchanged revocation-reason guard. Verify the catalog row is `vip` with scope `organization`. Migration 009 can be replayed after an interrupted import on its original profile. Use the cutover tooling from the `vuscg-pirep-production-v1` tag for that historical release. Its pre-009 schema validation expects the original guard.
+Use `migrations/009_training_vip.sql` on the MySQL 8.4 CHECK-constraint profile. An upgrade that restores the MySQL 5.7 profile onto 8.4 can retain its enforced foreign-key guards. Apply the 5.7 migration before taking that upgrade dump. Check `SHOW CREATE TABLE vuscg_training_qualification_events` for the replacement actor guard and the unchanged revocation-reason guard. Verify the catalog row is `vip` with scope `organization`. Migration 009 can be replayed after an interrupted import on its original profile. Use the cutover tooling from the `vuscg-pirep-production-v1` tag only for that historical release.
+
+### Deploy enrollment completion
+
+1. Match the bot checkout to the reviewed `main` commit. Record the currently deployed commit, Discord command definitions, and any existing local configuration and PM2 process. Back up files and the selected database. Pause bot and training writers for the schema change, and allow time for an InnoDB rebuild or metadata lock on the enrollment table.
+2. Confirm migrations through 009 already exist, then apply 010 using the same file on both tested MySQL profiles. Use the existing verified connection and a client that stops on the first error. Migration 010 seeds the approved specialty programs, adds the current completion reference and its consistency guard, and creates the audit history table. Existing active and paused rows retain their state. Repeating the migration preserves existing records.
+
+   ```bash
+   mysql --login-path="$MIGRATION_LOGIN_PATH" --skip-reconnect \
+     --init-command="SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" \
+     "$APP_DB" < migrations/010_training_enrollment_completion.sql
+   ```
+
+3. Verify `SHOW CREATE TABLE vuscg_training_enrollments` contains the completion reference and `fk_training_enrollment_completion_guard`. Check `vuscg_training_enrollment_events` exists and the seven program codes appear in the catalog. Review counts and enrollments against the backup baseline.
+4. On the approved bot host, use Node.js 24, run `npm ci --omit=dev`, and check the registration with `node deploy-commands.js --print`. Update the configured guild with `node deploy-commands.js` and start the reviewed code using the existing process entry. Keep the existing environment and native synchronization flags. The release changes the optional phpVMS trainee worker's stale-queue check. Keep native workers disabled under their existing holds and install the compatible worker before any separately approved enablement.
+5. Check the active and completed roster filters, specialty definitions, and a reviewed control account in the approved integration environment. When ready, run the optional reconciliation below under an approved change reference.
+
+### Reconcile historical graduates
+
+From the approved release checkout, load explicit `DB_HOST`, `DB_PORT` (default 3306), `DB_NAME`, `DB_USER`, and the existing protected database credential. Keep the dry-run report private because it contains pilot and audit identifiers. Start with read-only access and optionally scope the review to a public pilot ID.
+
+```bash
+umask 077
+node scripts/reconcile-training-enrollments.js --pilot-id C3270 > completion-review.json
+# For the full roster, omit --pilot-id and review the entire resulting file.
+```
+
+Inspect `counts.eligible` and the pilot, program, qualification event, and enrollment version on each row. Have Command Staff approve the file for that database, then use the authorized writing account against the same server and schema.
+
+```bash
+node scripts/reconcile-training-enrollments.js --apply completion-review.json \
+  --review-ref "$APPROVED_CHANGE_REFERENCE" > completion-results.json
+```
+
+Apply rechecks each reviewed enrollment under lock. It handles a still-active matching qualification, skips paused or changed rows, and excludes enrollments deliberately reopened for recurrent training. Results show `completed`, `already_recorded`, or `changed` by pilot and program. A changed row yields exit code 2 and requires a fresh dry run before reconsideration. Rows commit independently, so retry a reviewed batch after an interruption to recover its receipts. The run records its approval reference, keeps qualification records, and never queues a native effect.
+
+### Rollback
+
+Stop the new bot, retain migration 010 and its audit records, and restore the prior approved bot and guild command definitions. The previous bot excludes completed rows from active lists but can display them as paused. The database guard still blocks treating them as active. Use the lifecycle-capable release for reopening and audit display. Review any grants recorded during rollback and run a new dry-run reconciliation after redeployment if applicable. Avoid dropping audit tables or restoring a database dump over newer operational records.
 
 For a rollback, stop the new bot, preserve all history and 009 constraints, restore the prior reviewed bot and its guild command definitions. Disable VIP in the qualification catalog if needed before reopening. On MySQL 5.7.44, restore a bot build that understands the replacement guard or backport that guard detection before resuming qualification writes. The v1 PHP sync worker also expects the original guard on 5.7.44. It can stay disabled. The compatible worker in this branch recognizes both versions and keeps the release flags unchanged. Preserve the archive and activation settings of the deployed phpVMS PIREP bridge.
 

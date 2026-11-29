@@ -2,8 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { first, transaction, findPilot, linkedDiscordForPilot, writeEnrollment } = require('./service');
 const { category, snapshot, digest } = require('./materials');
 const { TrainingError, code, text, snowflake, pilotNumber } = require('./validation');
-
-const isTrack = program => program === 'rw' || program === 'fw';
+const { isTrack } = require('./programPolicy');
 
 async function instruction(db, id) {
   return first(db, `SELECT e.*, d.state AS discord_state, d.result AS discord_result,

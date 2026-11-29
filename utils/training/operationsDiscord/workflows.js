@@ -1,7 +1,8 @@
 const training = require('../service');
 const ops = require('../operations');
 const quals = require('../qualifications');
-const { isTrack } = require('../instructions');
+const { isTrack, instructorProgram, enrollmentStatus, statusLabels, programForQualification } = require('../programPolicy');
+const lifecycle = require('../enrollmentLifecycle');
 const { deliverySummary, tryInstructionDelivery } = require('../instructionDelivery');
 const { signoffSummary, persistSignoff } = require('../signoff');
 const { safe, pilotLabel, pirepReference } = require('../discord');
@@ -148,6 +149,8 @@ async function reviewAward(state, item, reason, back) {
     pilotLabel(change.pilot), `${safe(change.name)}${change.program ? ` · ${safe(change.program.toUpperCase())}` : ''} · Effective ${change.date}`,
     `Reviewer: C${state.actor.pilotId}`,
     change.reason && `Reason: ${safe(change.reason)}`,
+    change.action === 'grant' && programForQualification(change.qualification, change.program) &&
+      'The matching enrollment will be completed if one exists.',
     change.qualification === 'vip' ? 'VIP is recorded locally with an audit event.' :
       'Native awards, ratings, roles, and graduation are subject to their separate delivery controls.',
   ].filter(Boolean).join('\n'));
@@ -171,8 +174,7 @@ async function materials(state) {
   });
 }
 
-const enrollmentName = program => !program.enabled ? 'Unavailable' : program.active === null ? 'Not enrolled'
-  : program.active ? 'Active' : 'Paused';
+const enrollmentName = program => statusLabels[program.status ?? enrollmentStatus(program)];
 
 async function enrollment(state, activation = false, notice) {
   const trackList = (await ops.enrollments(state.db, state.pilot.id)).filter(row => !activation || isTrack(row.id));
@@ -195,19 +197,47 @@ async function enrollment(state, activation = false, notice) {
 
 function enrollmentActions(state, program, activation) {
   const back = () => enrollment(state, activation);
-  const embed = card(safe(program.name)).setDescription(`${pilotLabel(state.pilot)}\nEnrollment: **${enrollmentName(program)}**`);
+  const completion = program.completion_qualification_event_id;
+  const embed = card(safe(program.name)).setDescription([
+    pilotLabel(state.pilot), `Enrollment: **${enrollmentName(program)}**`,
+    !program.enabled && 'This program is currently disabled.',
+    completion && `Completion qualification event: \`${completion}\``,
+  ].filter(Boolean).join('\n'));
   const view = screen(state, embed, { back });
-  const allowed = state.actor.role === 'command_staff' || isTrack(program.id);
+  const allowed = state.actor.role === 'command_staff' || instructorProgram(program.id);
   const details = (label, options) => instructionDetails(state, {
     source: 'enrollment', programId: program.id, expectedVersion: program.version ?? null, ...options,
   }, label, () => enrollmentActions(state, program, activation), activation);
-  if (program.enabled && allowed) {
+  if (completion && !activation && program.enabled && allowed) {
+    view.buttons(primary('Reopen Training', {
+      title: 'Reopen completed training', fields: [noteField('Reopening reason', true)],
+      submit: (_event, _value, data) => reviewReopening(state, program, data.note, () => enrollmentActions(state, program, false)),
+    }));
+  }
+  if (!completion && program.enabled && allowed) {
     view.buttons(!program.active && primary(program.active === null ? 'Enroll' : 'Resume', () =>
       details(program.active === null ? 'Start enrollment' : 'Resume enrollment', { active: true })),
     program.active && !activation && ['Send Updated Instructions', () => details('Send updated instructions', { active: true, repeat: true })],
     program.active && !activation && state.actor.role === 'command_staff' &&
       danger('Pause Enrollment', () => details('Pause enrollment', { active: false })));
   }
+  return view.show();
+}
+
+function reviewReopening(state, program, rawReason, back) {
+  const reason = text(rawReason, 'Reopening reason', true);
+  const view = screen(state, card('Confirm recurrent training').setDescription([
+    `${pilotLabel(state.pilot)} · ${safe(program.name)}`,
+    `Original qualification event: \`${program.completion_qualification_event_id}\``,
+    `Reason: ${safe(reason)}`,
+    'Reopening restores active training and retains the prior completion and qualification history.',
+  ].join('\n')), { back });
+  view.buttons(primary('Confirm Reopening', async interaction => {
+    const id = await lifecycle.reopenEnrollment(state.db, { pilot: state.pilot, programId: program.id,
+      qualificationEvent: program.completion_qualification_event_id, expectedVersion: program.version,
+      actor: state.actor, requestId: interaction.id, reason });
+    return state.navigation.manage(state, `Training reopened. Audit event: \`${id}\`.`);
+  }));
   return view.show();
 }
 

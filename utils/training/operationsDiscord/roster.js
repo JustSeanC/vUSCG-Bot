@@ -1,6 +1,7 @@
 const dashboard = require('../dashboard');
 const { buildStats, followupLabels } = require('../dashboardDiscord');
 const operations = require('../operations');
+const { statusLabels } = require('../programPolicy');
 const { safe, pilotLabel } = require('../discord');
 const { card, clip, screen, ButtonStyle } = require('./session');
 const { target, manage, awardLabel, pages } = require('./pilot');
@@ -14,6 +15,7 @@ const filters = [
   { label: 'Needs Follow-up', value: { status: 'active', filter: 'followup' } },
   { label: 'Pending Qualification Review', value: { status: 'active', filter: 'review' } },
   { label: 'Paused', value: { status: 'paused' } },
+  { label: 'Completed', value: { status: 'completed' } },
 ];
 const sorting = [
   { label: 'Pilot ID', value: 'pilot' }, { label: 'Most recent activity', value: 'recent' },
@@ -28,14 +30,15 @@ async function browse(state, notice, refresh = false) {
   const days = dashboard.followupDays();
   const [summary, rows] = await Promise.all([
     refresh || !options.summary ? dashboard.enrollmentStats(state.db, days) : options.summary,
-    dashboard.roster(state.db, { ...options.filter.value, sort: options.sort, days, limit: pageSize + 1, offset: options.page * pageSize }),
+    dashboard.roster(state.db, { ...options.filter.value, ...(options.program ? { program: options.program.id } : {}),
+      sort: options.sort, days, limit: pageSize + 1, offset: options.page * pageSize }),
   ]);
   options.summary = summary;
   const embed = card('vUSCG Training Operations').setDescription([
     `**${n(summary.active_pilots)}** active trainees · **${n(summary.rw)}** RW · **${n(summary.fw)}** FW`,
-    `**${n(summary.no_record) + n(summary.follow_up)}** enrollments need follow-up · **${n(summary.paused)}** paused or unavailable`,
+    `**${n(summary.no_record) + n(summary.follow_up)}** enrollments need follow-up · **${n(summary.paused)}** paused · **${n(summary.completed_enrollments)}** completed`,
     `**${n(summary.pending_review_pilots)}** trainees pending qualification review`,
-    `**${options.filter.label}** · Sorted by ${sorting.find(item => item.value === options.sort).label}`,
+    `**${options.filter.label}**${options.program ? ` · ${safe(options.program.name)}` : ''} · Sorted by ${sorting.find(item => item.value === options.sort).label}`,
   ].join('\n')).setFooter({ text: `Page ${options.page + 1} · Follow-up after ${days} days or no recorded training` });
   if (!rows.length) embed.addFields({ name: 'Roster', value: 'No matching enrollments on this page.' });
   for (const row of rows.slice(0, pageSize)) {
@@ -43,9 +46,9 @@ async function browse(state, notice, refresh = false) {
     embed.addFields({
       name: clip(`${pilotLabel(row)} · ${safe(row.program_name)}`, 256),
       value: clip([
-        `${row.active ? 'Active' : 'Paused or unavailable'} · ${n(row.completed)}/${n(row.configured)} configured lessons passed`,
+        `${statusLabels[row.status] ?? (row.active ? 'Active' : 'Paused')} · ${n(row.completed)}/${n(row.configured)} configured lessons passed`,
         `Latest training: ${row.latest_date || 'None'} · ${followupLabels[row.followup]}`,
-        row.active && row.slots_without_mr && 'Pending qualification review · Configured lessons passed, MR unrecorded',
+        row.review_pending && 'Pending qualification review · Configured lessons passed, qualification unrecorded',
         `Recorded qualifications: ${verified || 'None'}`,
       ].filter(Boolean).join('\n'), 490),
     });
@@ -53,7 +56,7 @@ async function browse(state, notice, refresh = false) {
   const view = screen(state, embed, { notice, refresh: () => browse(state, null, true) });
   view.select('Open a pilot dashboard', rows.slice(0, pageSize).map(row => ({
     label: `C${row.pilot_id} — ${row.name}`, description: row.program_name, value: row,
-  })), (_event, row) => selectPilot(state, row, () => browse(state)));
+  })), (_event, row) => selectPilot(state, row, () => browse(state, null, true)));
   view.buttons(['Filter or Sort', () => settings(state)], ['Find Pilot', searchForm(state, () => browse(state))],
     ['Staff Statistics', () => reports(state, { back: () => browse(state) })]);
   pages(view, options.page, rows.length > pageSize, page => {
@@ -66,11 +69,12 @@ async function browse(state, notice, refresh = false) {
 function settings(state) {
   const { roster } = state;
   const view = screen(state, card('Roster filters and sorting').setDescription(
-    'Pending qualification review means all configured RW/FW lessons were passed and Mission Rated is unrecorded for that track. Staff still review the qualification separately.'),
+    'Pending qualification review means all configured lessons were passed and the corresponding qualification is unrecorded. Staff still review the qualification separately.'),
   { back: () => browse(state) });
   view.select('Filter enrollments', filters.map(filter => ({ label: filter.label, value: filter })), (_event, filter) => {
     roster.filter = filter;
     roster.page = 0;
+    if (filter.value.program || filter.value.filter === 'other') roster.program = null;
     return browse(state);
   });
   view.select('Sort roster', sorting, (_event, sort) => {
@@ -78,6 +82,22 @@ function settings(state) {
     roster.page = 0;
     return browse(state);
   });
+  view.buttons(['Choose Program', () => programs(state)]);
+  return view.show();
+}
+
+async function programs(state, page = 0) {
+  const all = [{ id: null, name: 'All programs' }, ...await operations.programCatalog(state.db)];
+  const size = 20;
+  const view = screen(state, card('Filter roster by program').setDescription(`Page ${page + 1}`), { back: () => settings(state) });
+  view.select('Choose a training program', all.slice(page * size, (page + 1) * size).map(row => ({ label: row.name, value: row })),
+    (_event, program) => {
+      if (state.roster.filter.value.program || state.roster.filter.value.filter === 'other') state.roster.filter = filters[0];
+      state.roster.program = program.id ? program : null;
+      state.roster.page = 0;
+      return browse(state);
+    });
+  pages(view, page, (page + 1) * size < all.length, next => programs(state, next));
   return view.show();
 }
 

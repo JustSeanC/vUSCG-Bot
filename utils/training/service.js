@@ -3,6 +3,7 @@ const { validPirepId } = require('../pirepBridge');
 const { readReport, reportState, PIREP_STATE } = require('../pirepEvidence');
 const { resolvePilot } = require('../pilotStats');
 const { requireTrainingIntegrity } = require('./schema');
+const { enrollmentStatus } = require('./programPolicy');
 const { TrainingError, pilotNumber, code, snowflake, recordId, text, evaluation } = require('./validation');
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -68,12 +69,13 @@ async function getLesson(db, programId, lessonId, lock = false) {
 }
 
 function booking(db, userId, programId, lock = false) {
-  return first(db, `SELECT active, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s.%f') AS version
-    FROM vuscg_training_enrollments WHERE user_id = ? AND program_id = ?${lock ? ' FOR UPDATE' : ''}`,
+  return first(db, `SELECT e.*, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s.%f') AS version
+    FROM vuscg_training_enrollments e WHERE user_id = ? AND program_id = ?${lock ? ' FOR UPDATE' : ''}`,
     [userId, programId]);
 }
 
 function checkEnrollment(enrollment) {
+  if (enrollment?.completion_qualification_event_id) throw new TrainingError('This enrollment is completed. Reopen it in /pilot manage before recording recurrent training.');
   if (!enrollment?.active) throw new TrainingError('This pilot needs an active enrollment in that program. Ask Command Staff to use /training enroll.');
 }
 
@@ -109,6 +111,7 @@ async function writeEnrollment(connection, { userId, programId, active, actor, e
   if (expectedVersion !== undefined && (existing?.version ?? null) !== expectedVersion) {
     throw new TrainingError('The enrollment changed after you opened this form. Review its current status.');
   }
+  if (existing?.completion_qualification_event_id) throw new TrainingError('This enrollment is completed. Use Reopen Training in /pilot manage.');
   if (!existing) {
     if (!active) throw new TrainingError('This pilot has no enrollment in that program to pause.');
     await connection.execute(`INSERT INTO vuscg_training_enrollments
@@ -265,6 +268,8 @@ function summarizeProgress(rows) {
         id: row.program_id,
         name: row.program_name,
         active: Boolean(row.enrolled_active && row.enabled),
+        status: enrollmentStatus({ ...row, active: row.enrolled_active }),
+        completionQualificationEventId: row.completion_qualification_event_id ?? null,
         curriculumComplete: Boolean(row.curriculum_complete),
         lastSignoffDate: row.latest_signoff_date,
         lastInstructor: row.latest_instructor,
@@ -299,7 +304,7 @@ async function progress(db, userId, { includeLessonActivity = false } = {}) {
     SELECT a.record_id FROM vuscg_training_records a WHERE a.user_id=e.user_id AND a.program_id=e.program_id
       AND a.lesson_id=l.lesson_id AND a.voided_at IS NULL
     ORDER BY a.training_date DESC, a.created_at DESC, a.record_id DESC LIMIT 1)` : '';
-  const [rows] = await db.execute(`SELECT e.program_id, e.active AS enrolled_active, p.enabled, p.name AS program_name,
+  const [rows] = await db.execute(`SELECT e.*, e.active AS enrolled_active, p.enabled, p.name AS program_name,
     p.curriculum_complete, l.lesson_id, l.name AS lesson_name,
     ${lessonFields}
     latest.instructor_pilot_id AS latest_instructor, latest.source AS latest_source,

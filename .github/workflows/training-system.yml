@@ -6,6 +6,7 @@ on:
       - main
       - develop/training-system
       - develop/training-operations-center
+      - develop/training-enrollment-completion
   pull_request:
     branches:
       - main

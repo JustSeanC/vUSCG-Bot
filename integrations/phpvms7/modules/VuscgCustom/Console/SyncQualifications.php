@@ -358,6 +358,7 @@ final class SyncQualifications extends Command
         $enrollment = DB::table('vuscg_training_enrollments as e')
             ->join('vuscg_training_programs as p', 'p.program_id', '=', 'e.program_id')
             ->where('e.user_id', $event->user_id)->where('e.program_id', $event->program_id)
+            ->where('e.updated_at', '<=', $event->created_at)
             ->select('e.active', 'p.enabled')->sharedLock()->first();
         $latest = DB::table('vuscg_training_instruction_events')->where([
                 'user_id' => $event->user_id, 'program_id' => $event->program_id,

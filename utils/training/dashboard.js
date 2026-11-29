@@ -1,5 +1,6 @@
 const { first } = require('./service');
 const { TrainingError, trainingDate, code } = require('./validation');
+const { mappedProgram, matchesQualification } = require('./programPolicy');
 
 function followupDays(value = process.env.TRAINING_FOLLOWUP_DAYS) {
   if (value == null || value === '') return 30;
@@ -19,7 +20,7 @@ function dateRange(start, end, today = new Date()) {
 }
 
 function followupStatus(track, days, now = new Date()) {
-  if (!track.active) return 'paused';
+  if (!track.active) return track.status === 'completed' ? 'completed' : 'paused';
   if (!track.lastTrainingDate) return 'no_record';
   const cutoff = new Date(now.getTime() - days * 86400000).toISOString().slice(0, 10);
   return track.lastTrainingDate <= cutoff ? 'follow_up' : 'recent';
@@ -28,15 +29,15 @@ function followupStatus(track, days, now = new Date()) {
 // A correlated latest-row lookup avoids MySQL 8-only CTEs and window functions.
 const metrics = (where = '') => `(
   SELECT s.*, l.instructor_pilot_id, l.source, l.training_date,
-    CASE WHEN NOT s.active THEN 'paused' WHEN l.training_date IS NULL THEN 'no_record'
+    CASE WHEN s.status <> 'active' THEN s.status WHEN l.training_date IS NULL THEN 'no_record'
       WHEN DATEDIFF(UTC_DATE(), l.training_date) >= ? THEN 'follow_up' ELSE 'recent' END AS followup,
-    s.program_id IN ('rw', 'fw') AND s.configured > 0 AND s.configured = s.completed AND NOT EXISTS (
+    s.active AND ${mappedProgram('s.program_id')} AND s.configured > 0 AND s.configured = s.completed AND NOT EXISTS (
       SELECT 1 FROM vuscg_training_qualification_status q
-      WHERE q.user_id = s.user_id AND q.qualification_id = 'mr' AND q.active = TRUE
-        AND q.program_id IN ('', s.program_id)
-    ) AS slots_without_mr
+      WHERE q.user_id = s.user_id AND q.active = TRUE AND ${matchesQualification('s.program_id', 'q')}
+    ) AS review_pending
   FROM (
     SELECT e.user_id, e.program_id, p.name AS program_name, e.active AND p.enabled AS active, u.pilot_id, u.name,
+      ${enrollmentState} AS status,
       COUNT(l.lesson_id) AS configured,
       SUM(EXISTS (SELECT 1 FROM vuscg_training_records r
         WHERE r.user_id = e.user_id AND r.program_id = e.program_id
@@ -45,7 +46,7 @@ const metrics = (where = '') => `(
     JOIN users u ON u.id = e.user_id
     LEFT JOIN vuscg_training_lessons l ON l.program_id = e.program_id AND l.active = TRUE
     ${where}
-    GROUP BY e.user_id, e.program_id, e.active, p.enabled, p.name, u.pilot_id, u.name
+    GROUP BY e.user_id, e.program_id, e.active, e.completion_qualification_event_id, p.enabled, p.name, u.pilot_id, u.name
   ) AS s LEFT JOIN vuscg_training_records l ON l.record_id = (
     SELECT r.record_id FROM vuscg_training_records r
     WHERE r.user_id = s.user_id AND r.program_id = s.program_id AND r.voided_at IS NULL
@@ -53,20 +54,23 @@ const metrics = (where = '') => `(
   )
 )`;
 
+const enrollmentState = `CASE WHEN e.completion_qualification_event_id IS NOT NULL THEN 'completed'
+  WHEN e.active AND p.enabled THEN 'active' ELSE 'paused' END`;
+
 async function roster(db, { program = null, status = 'all', days, limit, offset, filter = null, sort = 'pilot' }) {
   const track = program == null ? null : code(program, 'program');
-  if (!['all', 'active', 'paused'].includes(status)) throw new TrainingError('Select a valid enrollment status.');
+  if (!['all', 'active', 'paused', 'completed'].includes(status)) throw new TrainingError('Select a valid enrollment status.');
   const ordering = { pilot: '', recent: 'm.training_date DESC, ', oldest: 'm.training_date ASC, ' };
   if (!Object.hasOwn(ordering, sort) || ![null, 'other', 'followup', 'review'].includes(filter)) {
     throw new TrainingError('Select a valid roster filter and sort order.');
   }
-  const where = [track && 'e.program_id = ?', status !== 'all' && '(e.active AND p.enabled) = ?',
+  const where = [track && 'e.program_id = ?', status !== 'all' && `${enrollmentState} = ?`,
     filter === 'other' && "p.enabled AND e.program_id NOT IN ('rw', 'fw')"].filter(Boolean);
   const params = [days];
   if (track) params.push(track);
-  if (status !== 'all') params.push(Number(status === 'active'));
+  if (status !== 'all') params.push(status);
   const followup = filter === 'followup' ? "WHERE m.active AND m.followup IN ('follow_up', 'no_record')"
-    : filter === 'review' ? 'WHERE m.active AND m.slots_without_mr' : '';
+    : filter === 'review' ? 'WHERE m.review_pending' : '';
   const [rows] = await db.query(`SELECT m.*, CAST(m.user_id AS CHAR) AS id, DATE_FORMAT(m.training_date, '%Y-%m-%d') AS latest_date,
       (SELECT GROUP_CONCAT(e.program_id ORDER BY e.program_id SEPARATOR ', ') FROM vuscg_training_enrollments e
         JOIN vuscg_training_programs p USING (program_id)
@@ -91,8 +95,9 @@ async function enrollmentStats(db, days) {
         ) AS multi) AS multi,
         SUM(completed) AS completed, SUM(followup = 'no_record') AS no_record,
         SUM(followup = 'follow_up') AS follow_up, SUM(followup = 'recent') AS recent,
-        SUM(followup = 'paused') AS paused, SUM(active AND slots_without_mr) AS slots_without_mr,
-        COUNT(DISTINCT CASE WHEN active AND slots_without_mr THEN user_id END) AS pending_review_pilots
+        SUM(status = 'paused') AS paused, SUM(status = 'completed') AS completed_enrollments,
+        SUM(review_pending) AS pending_review_enrollments,
+        COUNT(DISTINCT CASE WHEN review_pending THEN user_id END) AS pending_review_pilots
       FROM ${metrics()} AS m`, [days]);
 }
 
