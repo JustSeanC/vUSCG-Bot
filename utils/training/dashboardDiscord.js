@@ -2,9 +2,10 @@ const { EmbedBuilder } = require('discord.js');
 const dashboard = require('./dashboard');
 const { safe, pilotLabel, noMentions } = require('./discord');
 const { TrainingError } = require('./validation');
+const { statusLabels } = require('./programPolicy');
 
 const followupLabels = {
-  paused: 'Inactive or paused enrollment', no_record: 'No recorded training',
+  paused: 'Inactive or paused enrollment', completed: 'Training completed', no_record: 'No recorded training',
   follow_up: 'Follow-up suggested', recent: 'Recent training',
 };
 const count = value => Number(value ?? 0);
@@ -17,11 +18,11 @@ function buildRoster(embed, rows, days) {
     embed.addFields({
       name: `${pilotLabel(row)} · ${safe(row.program_id)}`,
       value: bounded([
-        `${row.active ? 'Active' : 'Paused or unavailable'} · ${count(row.completed)}/${count(row.configured)} configured lessons passed`,
+        `${statusLabels[row.status]} · ${count(row.completed)}/${count(row.configured)} configured lessons passed`,
         `Active programs: ${safe(row.active_programs || 'None')}`,
         row.latest_date ? `Latest: ${row.latest_date} · C${row.instructor_pilot_id}${row.source === 'import' ? ' (historical, unverified)' : ''}` : 'Latest: None',
         `Follow-up: ${followupLabels[row.followup]}`,
-        row.slots_without_mr ? 'Configured lessons passed · MR unawarded' : '',
+        row.review_pending ? 'Configured lessons passed · qualification unrecorded' : '',
         `Qualifications: ${awards.join(', ') || 'None'}`,
       ].filter(Boolean).join('\n'), 1000),
     });
@@ -32,12 +33,13 @@ function buildStats(embed, { enrollment, attempts, awards, recent }, days) {
   embed.addFields(
     { name: 'Enrollment and configured progress (current)', value: [
       `${count(enrollment.pilots)} distinct pilots · ${count(enrollment.enrollments)} enrollments`,
+      `${count(enrollment.active_pilots)} active trainees · ${count(enrollment.completed_enrollments)} completed enrollments`,
       `Active RW: ${count(enrollment.rw)} · Active FW: ${count(enrollment.fw)} · Multi-program pilots: ${count(enrollment.multi)}`,
       `Configured lessons passed across enrollments: ${count(enrollment.completed)}`,
     ].join('\n') },
     { name: 'Follow-up (current enrollments)', value: [
       `No training: ${count(enrollment.no_record)} · Recent: ${count(enrollment.recent)} · Follow-up after ${days} days: ${count(enrollment.follow_up)}`,
-      `Paused: ${count(enrollment.paused)} · Active with configured lessons passed and MR unawarded: ${count(enrollment.slots_without_mr)}`,
+      `Paused: ${count(enrollment.paused)} · Pending qualification review: ${count(enrollment.pending_review_enrollments)}`,
     ].join('\n') },
     { name: 'Attempts in date range', value: [
       `${count(attempts.attempts)} attempts by ${count(attempts.trained)} distinct trainees`,

@@ -1,6 +1,8 @@
 const training = require('../service');
 const ops = require('../operations');
 const qualifications = require('../qualifications');
+const lifecycle = require('../enrollmentLifecycle');
+const { statusLabels } = require('../programPolicy');
 const { OUTCOMES, TrainingError } = require('../validation');
 const { safe, pilotLabel, historyEmbed, HISTORY_PAGE_SIZE, pirepReference } = require('../discord');
 const { card, clip, screen, ButtonStyle } = require('./session');
@@ -9,6 +11,7 @@ const work = require('./workflows');
 const commandStaff = state => state.actor.role === 'command_staff';
 const awardLabel = item => safe(item.name) + (item.program_id ? ` · ${safe(item.program_id.toUpperCase())}` : '');
 const trackCount = track => track.completed.length + track.remaining.length;
+const statusName = track => statusLabels[track.status] ?? (track.active ? 'Active' : 'Paused');
 const join = (items, fallback = 'None') => items.filter(Boolean).join('\n') || fallback;
 const pilotHome = state => () => manage(state);
 const action = (label, run) => [label, run, ButtonStyle.Primary];
@@ -28,20 +31,20 @@ async function target(state, expected) {
 async function manage(state, notice) {
   const { db, pilot } = state;
   if (!pilot) return state.navigation.roster(state, notice);
-  const { tracks, awards, rank, discordId, latestEvaluation: last, latestActivity: activity } =
-    await ops.pilotProfile(db, state.actor, pilot);
+  const [profile, programs] = await Promise.all([ops.pilotProfile(db, state.actor, pilot), ops.enrollments(db, pilot.id)]);
+  const { tracks, awards, rank, discordId, latestEvaluation: last, latestActivity: activity } = profile;
   state.discordId = discordId;
   const status = tracks.map(track => {
-    const remaining = track.remaining.slice(0, 2).map(lesson => safe(lesson.name)).join(', ');
-    return `**${safe(track.name)}** · ${track.active ? 'Active' : 'Paused or unavailable'} · ${track.completed.length}/${trackCount(track)} configured passed` +
-      (remaining ? `\nNext incomplete: ${remaining}` : '') +
-      (['no_record', 'follow_up'].includes(track.followup) ? '\nFollow-up suggested' : '') +
-      (track.reviewPending ? '\nPending qualification review' : '');
+    return `**${safe(track.name)}** · ${statusName(track)} · ${track.completed.length}/${trackCount(track)} configured passed` +
+      (['no_record', 'follow_up'].includes(track.followup) ? ' · Follow-up suggested' : '') +
+      (track.reviewPending ? ' · Pending qualification review' : '');
   });
+  const unenrolled = programs.filter(program => program.status === 'not_enrolled').map(program => safe(program.name));
   const pilotIdentity = [rank && `Rank: **${safe(rank)}**`, discordId ? `Verified Discord account: \`${discordId}\`` : 'Verified Discord account: None'].filter(Boolean).join('\n');
   const embed = card(pilotLabel(pilot)).setDescription(clip(pilotIdentity, 1000))
     .addFields(
       { name: 'Training enrollments', value: clip(join(status, 'No enrollments recorded.'), 1024) },
+      { name: 'Not Enrolled', value: clip(unenrolled.join(' · ') || 'None', 1024) },
       { name: 'Recorded qualifications', value: clip(awards.map(awardLabel).join(', ') || 'None', 1024) },
       { name: 'Recent training', value: clip(join([
         `Latest activity: ${activity || 'None'}`,
@@ -72,7 +75,7 @@ async function progress(state, page = 0) {
   const current = chunks[page];
   const embed = card(`Training progress · ${pilotLabel(pilot)}`).setDescription(clip(
     `**Recorded qualifications** · ${awards.map(awardLabel).join(', ') || 'None'}\n\n` +
-    (current ? `**${safe(current.track.name)}** · ${current.track.active ? 'Active' : 'Paused or unavailable'}\n` +
+    (current ? `**${safe(current.track.name)}** · ${statusName(current.track)}\n` +
        `${current.track.completed.length}/${trackCount(current.track)} configured lessons passed` +
        (current.track.curriculumComplete ? '' : '\nCurriculum completeness has not been established.') : 'No enrollments recorded.'), 1200));
   for (const lesson of current?.lessons ?? []) {
@@ -99,12 +102,28 @@ async function history(state, page = 0) {
   const embed = historyEmbed(pilot, rows, page + 1).setColor(0x00548d).setFooter({ text: `Page ${page + 1}` });
   const go = next => history(state, next);
   const view = screen(state, embed, { back: pilotHome(state), refresh: () => go(page) });
+  view.buttons(['Enrollment Audit', () => enrollmentHistory(state, 0, () => go(page))]);
   if (commandStaff(state)) {
     const choices = rows.slice(0, HISTORY_PAGE_SIZE).filter(row => !row.voided_at)
       .map(row => ({ label: `Void · ${row.training_date} · ${row.lesson_name}`, value: row.record_id }));
     view.select('Void an evaluation', choices, (_event, id) => work.voidForm(state, id, () => go(page)));
   }
   pages(view, page, rows.length > HISTORY_PAGE_SIZE, go);
+  return view.show();
+}
+
+async function enrollmentHistory(state, page, back) {
+  const rows = await lifecycle.history(state.db, state.pilot.id, 4, page * 3);
+  const embed = card(`Enrollment audit · ${pilotLabel(state.pilot)}`).setDescription(
+    rows.length ? 'Completion and reopening history' : 'No enrollment lifecycle events on this page.');
+  for (const row of rows.slice(0, 3)) embed.addFields({
+    name: clip(`${safe(row.program_name)} · ${row.action === 'complete' ? 'Completed' : 'Reopened'}`, 256),
+    value: clip(join([`${row.created_at} UTC · ${safe(row.origin)}${row.actor_pilot_id ? ` · C${row.actor_pilot_id}` : ''}`,
+      `Qualification event: \`${row.qualification_event_id}\``, row.reason && `Reason: ${safe(row.reason)}`]), 1024),
+  });
+  const go = next => enrollmentHistory(state, next, back);
+  const view = screen(state, embed.setFooter({ text: `Page ${page + 1}` }), { back, refresh: () => go(page) });
+  pages(view, page, rows.length > 3, go);
   return view.show();
 }
 

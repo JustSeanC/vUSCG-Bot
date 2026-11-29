@@ -2,6 +2,7 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdo
 const { OUTCOMES, TrainingError } = require('./validation');
 const { reportUrl } = require('../pirepEvidence');
 const { postToTrainingThread } = require('./threads');
+const { statusLabels } = require('./programPolicy');
 
 const noMentions = { parse: [], repliedUser: false };
 const safe = value => escapeMarkdown(String(value ?? '')).replace(/@/g, '@\u200b');
@@ -101,7 +102,7 @@ function progressEmbed(pilot, tracks, page, awards = []) {
     : 'None';
   return embed
     .setDescription([
-      `**${safe(track.name)} (${safe(track.id)})** · ${track.active ? 'Active' : 'Inactive'}`,
+      `**${safe(track.name)} (${safe(track.id)})** · ${statusLabels[track.status] ?? (track.active ? 'Active' : 'Paused')}`,
       `${track.completed.length}/${total(track)} configured lessons passed`,
       ['rw', 'fw'].includes(track.id) && !awards.some(award => award.qualification_id === 'mr' && (!award.program_id || award.program_id === track.id))
         ? 'Mission Rated for this track: unawarded' : '',

@@ -338,6 +338,8 @@ On startup (and then every hour), the bot runs rank sync:
 
 Instructor Pilots and Command Staff can open **`/pilot manage pilot_id:3275`** for a pilot’s training operations, or **`/pilot roster`** for the private roster, filters and staff reports. The dashboard also handles audited VIP decisions. [Training Operations Center guide](docs/training-operations-center.md)
 
+Matching qualification grants complete RW, FW, or specialty training in the same transaction. Use the completed roster or Enrollment Audit to review graduates and reopen training with an explicit reason. [Enrollment lifecycle and migration 010](docs/training-operations-center.md#enrollment-lifecycle)
+
 See the [P02 training guide](docs/training-p02.md) for enrollments and standalone signoffs, and the [P03 guide](docs/training-p03.md) for PIREP-linked signoffs and staging.
 
 See [P06 enrollment and training resources](docs/training-p06.md) for instructor enrollments, configurable links, Stage Zero, and trainee-rating delivery.

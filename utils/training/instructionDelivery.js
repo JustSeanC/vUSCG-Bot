@@ -68,12 +68,13 @@ async function persist(connection, id, state, result, { channelId = null, messag
 
 async function stillActive(connection, event) {
   if (!event.program_id) return true;
-  const row = await first(connection, `SELECT en.active, p.enabled,
+  const row = await first(connection, `SELECT en.active, p.enabled, en.updated_at <= requested.created_at AS current_enrollment,
     EXISTS (SELECT 1 FROM vuscg_training_instruction_events newer WHERE newer.user_id=en.user_id
       AND newer.program_id=en.program_id AND newer.kind IN ('start','resume','pause') AND newer.event_seq > ?) AS stale
     FROM vuscg_training_enrollments en JOIN vuscg_training_programs p USING(program_id)
-    WHERE en.user_id=? AND en.program_id=?`, [event.event_seq, event.user_id, event.program_id]);
-  return row?.active && row.enabled && !row.stale;
+    JOIN vuscg_training_instruction_events requested ON requested.event_id=?
+    WHERE en.user_id=? AND en.program_id=?`, [event.event_seq, event.event_id, event.user_id, event.program_id]);
+  return row?.active && row.enabled && row.current_enrollment && !row.stale;
 }
 
 async function findSent(thread, guild, id) {

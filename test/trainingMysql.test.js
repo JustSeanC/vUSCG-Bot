@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const { tickWatcher } = require('../utils/pendingPireps');
 const { requireTrainingIntegrity } = require('../utils/training/schema');
 const assert = require('node:assert/strict');
@@ -22,6 +23,8 @@ const trainingCommand = require('../commands/training');
 const trainingConfig = require('../commands/trainingConfig');
 const activate = require('../commands/activate');
 const operations = require('../utils/training/operations');
+const lifecycle = require('../utils/training/enrollmentLifecycle');
+const reconciliation = require('../utils/training/reconcileEnrollments');
 
 const port = process.env.TRAINING_TEST_MYSQL_PORT;
 const version = process.env.TRAINING_TEST_MYSQL_VERSION;
@@ -411,6 +414,10 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     await db.query(migration);
     await db.query(migration);
     assert.deepEqual((await db.query('SELECT COUNT(*) AS total FROM vuscg_training_records'))[0][0], before);
+    const completionMigration = await sql('migrations/010_training_enrollment_completion.sql');
+    await db.query(completionMigration);
+    await db.query(completionMigration);
+    assert.deepEqual((await db.query('SELECT COUNT(*) AS total FROM vuscg_training_records'))[0][0], before);
     const eventInsert = `INSERT INTO vuscg_training_qualification_events
       (event_id, user_id, public_pilot_id, qualification_id, program_id, action, effective_date,
        reviewer_user_id, reviewer_pilot_id, reviewer_discord_id, reviewer_role, reason, created_at, interaction_id)
@@ -548,21 +555,21 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
   });
 
   await t.test('dashboard paginates enrollments and separates dates, verified instructors, and imported activity', async () => {
-    await training.setEnrollment(db, { userId: pilot.id, programId: 'rw', active: true, actor });
     await training.setEnrollment(db, { userId: '30', programId: 'rw', active: true, actor });
     const firstRows = await dashboard.roster(db, { days: 30, limit: 1, offset: 0 });
     const secondRows = await dashboard.roster(db, { days: 30, limit: 1, offset: 1 });
     assert.equal(firstRows[0].pilot_id, 11);
     assert.equal(firstRows[0].followup, 'no_record');
-    assert.equal(Number(firstRows[0].slots_without_mr), 0);
+    assert.equal(Number(firstRows[0].review_pending), 0);
     assert.equal(secondRows[0].pilot_id, 3250);
     assert.ok(secondRows[0].awards.length > 1);
     assert.deepEqual((await dashboard.roster(db, { program: 'fw', days: 14, status: 'active', limit: 5, offset: 0 }))
-      .map(item => item.program_id), ['fw']);
+      .map(item => item.program_id), []);
     const stats = await dashboard.stats(db, ['2025-11-05', '2025-11-05'], 60);
     assert.equal(stats.enrollment.pilots, 2);
     assert.equal(stats.enrollment.enrollments, 3);
-    assert.equal(stats.enrollment.multi, 1);
+    assert.equal(stats.enrollment.multi, 0);
+    assert.equal(Number(stats.enrollment.completed_enrollments), 2);
     assert.equal(Number(stats.attempts.attempts), 1);
     assert.equal(Number(stats.attempts.imported), 1);
     const counts = await dashboard.instructors(db, ['2025-11-01', '2025-11-30'], 5, 0);
@@ -1045,9 +1052,163 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
       }));
     }
     const review = await dashboard.roster(db, { ...rosterInput, filter: 'review' });
-    assert.ok(review.some(row => row.pilot_id === 6201 && row.slots_without_mr));
+    assert.ok(review.some(row => row.pilot_id === 6201 && row.review_pending));
     assert.deepEqual(await qualifications.activeAwards(db, pending.id), []);
     const [latest] = (await training.progress(db, pending.id, { includeLessonActivity: true })).find(row => row.id === 'rw').completed;
     assert.deepEqual([latest.latest.outcome, latest.latest.instructor], ['passed', staff.pilotId]);
   });
+  await t.test('completion is track-scoped, transactional, and preserves grant and reopening history', async () => {
+    const staff = { ...actor, id: '30', pilotId: '11', role: 'instructor_pilot' };
+    const command = { ...staff, role: 'command_staff' };
+    let sequence = 0;
+    const requestId = () => '26000000000000' + String(++sequence).padStart(4, '0');
+    const auth = (who, id = requestId()) => ({ requestId: id, authorizeActor: async () => who, verifyIdentity: async () => true });
+    const newPilot = async (id, publicId, link) => {
+      await db.execute('INSERT INTO users (id,pilot_id,name) VALUES (?,?,?)', [id, publicId, 'Completion fixture']);
+      await db.execute('INSERT INTO discord_links (discord_id,pilot_id) VALUES (?,?)', [link, publicId]);
+      return training.findPilot(db, publicId);
+    };
+    const target = await newPilot(5101, 5301, '234567890123455301');
+    const second = await newPilot(5102, 5302, '234567890123455302');
+    for (const pilot of [target, second]) {
+      for (const programId of ['rw', 'fw']) await training.setEnrollment(db, { userId: pilot.id, programId, active: true, actor: staff });
+    }
+    const slots = async pilot => Object.fromEntries((await operations.enrollments(db, pilot.id)).map(row => [row.id, row]));
+    const preview = (pilot, qualification, program = '', action = 'grant') =>
+      qualifications.preview(db, { pilotId: pilot.pilot_id, qualification, program, action, reason: 'Reviewed' });
+    const apply = async (pilot, qualification, program, action = 'grant', who = staff) =>
+      qualifications.commitChange(db, await preview(pilot, qualification, program, action), who, auth(who));
+    const initialStats = await dashboard.enrollmentStats(db, 30);
+    const change = await preview(target, 'mr', 'rw');
+    const sharedRequest = auth(staff);
+    const duplicate = await Promise.all([0, 1].map(() => qualifications.commitChange(db, change, staff, sharedRequest)));
+    assert.equal(duplicate[0].id, duplicate[1].id);
+    assert.deepEqual(duplicate.map(row => row.created).sort(), [false, true]);
+    const afterRw = await slots(target);
+    assert.equal(afterRw.rw.status, 'completed');
+    assert.equal(afterRw.fw.status, 'active');
+    assert.equal(afterRw.rw.completion_qualification_event_id, duplicate[0].id);
+    await assert.rejects(db.execute('UPDATE vuscg_training_enrollments SET active=TRUE WHERE user_id=? AND program_id=?',
+      [target.id, 'rw']), { code: 'ER_NO_REFERENCED_ROW_2' });
+    await assert.rejects(training.setEnrollment(db, { userId: target.id, programId: 'rw', active: true, actor: staff }), /Reopen Training/);
+    await assert.rejects(training.previewEvaluation(db, target.pilot_id, { programId: 'rw', lessonId: 'flight-1', outcome: 'passed' }),
+      /enrollment is completed/);
+    const stats = await dashboard.enrollmentStats(db, 30);
+    assert.equal(Number(stats.completed_enrollments), Number(initialStats.completed_enrollments) + 1);
+    assert.equal(Number(stats.rw), Number(initialStats.rw) - 1);
+    assert.equal(Number(stats.fw), Number(initialStats.fw));
+    assert.equal(Number(stats.active_pilots), Number(initialStats.active_pilots));
+    assert.equal(Number(stats.no_record), Number(initialStats.no_record) - 1);
+    const roster = { status: 'completed', program: 'rw', days: 30, limit: 100, offset: 0 };
+    assert.ok((await dashboard.roster(db, roster)).some(row => row.pilot_id === target.pilot_id));
+    assert.ok(!(await dashboard.roster(db, { ...roster, status: 'active', filter: 'followup' })).some(row => row.pilot_id === target.pilot_id));
+    assert.ok(!(await dashboard.roster(db, { ...roster, status: 'paused' })).some(row => row.pilot_id === target.pilot_id));
+    await apply(second, 'mr', 'fw');
+    const afterFw = await slots(second);
+    assert.equal(afterFw.fw.status, 'completed');
+    assert.equal(afterFw.rw.status, 'active');
+
+    for (const program of ['dlq', 'hitron', 'blackjack', 'mq9', 'vip']) {
+      const enrollment = await operations.commitInstruction(db, staff, {
+        source: 'enrollment', pilot: target, programId: program, interactionId: requestId(), guildId: '123456789012348888',
+        traineeDiscordId: '234567890123455301', active: true,
+      });
+      assert.equal(enrollment.rating_state, null);
+      const [track] = (await training.progress(db, target.id)).filter(row => row.id === program);
+      assert.equal(track.completed.length + track.remaining.length, 0);
+      assert.equal(track.status, 'active');
+      if (program === 'dlq') await training.setEnrollment(db, { userId: target.id, programId: program, active: false, actor: command });
+      const receipt = await apply(target, program, '');
+      const status = (await slots(target))[program];
+      assert.equal(status.status, 'completed');
+      assert.equal(status.completion_qualification_event_id, receipt.id);
+    }
+    await apply(second, 'vip', '');
+    assert.equal((await slots(second)).vip.status, 'not_enrolled');
+
+    const failed = await preview(second, 'mr', 'rw');
+    const failedRequest = auth(staff);
+    const interrupt = { execute: db.execute.bind(db), getConnection: async () => {
+      const real = await db.getConnection();
+      return new Proxy(real, { get(resource, key) {
+        if (key === 'execute') return async (query, ...args) => {
+          if (query.startsWith('INSERT INTO vuscg_training_qualification_sync')) throw new Error('fixture failure after completion');
+          return resource.execute(query, ...args);
+        };
+        const value = resource[key];
+        return typeof value === 'function' ? value.bind(resource) : value;
+      } });
+    } };
+    await assert.rejects(qualifications.commitChange(interrupt, failed, staff, failedRequest), /fixture failure after completion/);
+    assert.equal((await slots(second)).rw.status, 'active');
+    assert.equal((await qualifications.activeAwards(db, second.id)).filter(row => row.program_id === 'rw').length, 0);
+    assert.equal((await lifecycle.history(db, second.id, 20, 0)).filter(row => row.program_id === 'rw').length, 0);
+
+    await apply(target, 'mr', 'rw', 'revoke', command);
+    assert.equal((await slots(target)).rw.status, 'completed');
+    assert.ok(!(await qualifications.activeAwards(db, target.id)).some(row => row.program_id === 'rw'));
+    const before = (await slots(target)).dlq;
+    const reopen = { pilot: target, programId: 'dlq', qualificationEvent: before.completion_qualification_event_id,
+      expectedVersion: before.version, actor: staff, reason: 'Recurrent training', requestId: requestId() };
+    await assert.rejects(lifecycle.reopenEnrollment(db, { ...reopen, actor: { ...staff, role: 'member' } }), /permission/);
+    const reopening = await Promise.all([lifecycle.reopenEnrollment(db, reopen), lifecycle.reopenEnrollment(db, reopen)]);
+    assert.equal(reopening[0], reopening[1]);
+    const after = await slots(target);
+    assert.equal(after.dlq.status, 'active');
+    assert.ok((await qualifications.activeAwards(db, target.id)).some(row => row.qualification_id === 'dlq'));
+    const history = (await lifecycle.history(db, target.id, 20, 0)).filter(row => row.program_id === 'dlq');
+    assert.deepEqual(history.map(row => row.action), ['reopen', 'complete']);
+    assert.ok(history.every(row => row.qualification_event_id === before.completion_qualification_event_id));
+    assert.ok(!(await reconciliation.candidates(db, target.pilot_id)).some(row => row.program_id === 'dlq'));
+  });
+
+  await t.test('reviewed historical reconciliation leaves paused, unrelated and changed enrollment rows alone', async () => {
+    const staff = { ...actor, id: '30', pilotId: '11', role: 'instructor_pilot' };
+    const target = { id: '5110', pilot_id: 5310 };
+    await db.execute("INSERT INTO users (id,pilot_id,name) VALUES (5110,5310,'Historical completion fixture')");
+    const eventIds = {
+      fw: '057afddd-4c6f-4a84-9e71-a16125195ab1',
+      vip: '057afddd-4c6f-4a84-9e71-a16125195ab2',
+      hitron: '057afddd-4c6f-4a84-9e71-a16125195ab3',
+    };
+    for (const programId of ['fw', 'rw', 'vip', 'hitron']) {
+      await training.setEnrollment(db, { userId: target.id, programId, active: true, actor: staff });
+    }
+    await training.setEnrollment(db, { userId: target.id, programId: 'hitron', active: false, actor: staff });
+    for (const [i, [program, event]] of Object.entries(eventIds).entries()) {
+      const [qualification, scope] = program === 'fw' ? ['mr', 'fw'] : [program, ''];
+      // Historical grants predate this service and lack a lifecycle record.
+      await db.execute(`INSERT INTO vuscg_training_qualification_events
+        (event_id,user_id,public_pilot_id,qualification_id,program_id,action,effective_date,reviewer_user_id,
+         reviewer_pilot_id,reviewer_discord_id,reviewer_role,reason,created_at,interaction_id)
+        VALUES (?,5110,5310,?,?,'grant','2025-10-01',30,11,?,'instructor_pilot','Legacy decision',UTC_TIMESTAMP(6),?)`,
+      [event, qualification, scope, staff.discordId, '26000000000000100' + i]);
+      await db.execute(`INSERT INTO vuscg_training_qualification_status (user_id,qualification_id,program_id,active,last_event_id)
+        VALUES (5110,?,?,TRUE,?)`, [qualification, scope, event]);
+    }
+    const plan = await reconciliation.candidates(db, 'C5310');
+    assert.deepEqual(plan.map(row => row.program_id), ['fw', 'vip']);
+    const dryRun = JSON.parse(execFileSync(process.execPath, ['scripts/reconcile-training-enrollments.js', '--pilot-id', 'C5310'], {
+      encoding: 'utf8', env: { ...process.env, DB_HOST: options.host, DB_PORT: String(options.port), DB_NAME: options.database,
+        DB_USER: options.user, DB_PASSWORD: options.password },
+    }));
+    assert.equal(dryRun.mode, 'dry-run');
+    assert.equal(dryRun.counts.eligible, 2);
+    assert.deepEqual(dryRun.rows, plan);
+    assert.deepEqual(await lifecycle.history(db, target.id, 10, 0), []);
+    await training.setEnrollment(db, { userId: target.id, programId: 'vip', active: false, actor: staff });
+    const applied = await reconciliation.reconcile(db, plan, 'Approved release 010 fixture');
+    assert.deepEqual(applied.map(row => row.status), ['completed', 'changed']);
+    assert.deepEqual((await reconciliation.reconcile(db, plan, 'Approved release 010 fixture')).map(row => row.status),
+      ['already_recorded', 'changed']);
+    assert.deepEqual(await reconciliation.candidates(db, 5310), []);
+    const set = Object.fromEntries((await operations.enrollments(db, target.id)).map(row => [row.id, row.status]));
+    assert.deepEqual([set.fw, set.rw, set.hitron, set.vip], ['completed', 'active', 'paused', 'paused']);
+    const [audited] = await lifecycle.history(db, target.id, 10, 0);
+    assert.equal(audited.origin, 'reconciliation');
+    assert.equal(audited.qualification_event_id, eventIds.fw);
+    assert.equal(audited.reason, 'Approved release 010 fixture');
+    assert.equal((await qualifications.activeAwards(db, target.id)).length, 3);
+  });
+
 });

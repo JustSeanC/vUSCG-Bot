@@ -1,5 +1,6 @@
 const training = require('./service');
-const { isTrack, saveInstruction, instruction } = require('./instructions');
+const { saveInstruction, instruction } = require('./instructions');
+const { instructorProgram, enrollmentStatus, qualificationForProgram } = require('./programPolicy');
 const { category } = require('./materials');
 const qualifications = require('./qualifications');
 const { followupDays, followupStatus } = require('./dashboard');
@@ -28,12 +29,12 @@ async function commitEvaluation(db, actor, requestId, { pilot, data, repeat = fa
 }
 
 async function enrollments(db, userId) {
-  const [rows] = await db.execute(`SELECT p.program_id AS id, p.name, p.enabled, e.active,
+  const [rows] = await db.execute(`SELECT p.program_id AS id, p.name, p.enabled, e.active, e.completion_qualification_event_id,
     DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s.%f') AS version
     FROM vuscg_training_programs p LEFT JOIN vuscg_training_enrollments e
     ON e.program_id=p.program_id AND e.user_id=?
     WHERE p.enabled OR e.user_id IS NOT NULL ORDER BY p.name, p.program_id`, [userId]);
-  return rows;
+  return rows.map(row => ({ ...row, status: enrollmentStatus(row) }));
 }
 
 async function resourceCategories(db) {
@@ -43,12 +44,17 @@ async function resourceCategories(db) {
   return rows;
 }
 
+async function programCatalog(db) {
+  const [rows] = await db.execute('SELECT program_id AS id, name FROM vuscg_training_programs ORDER BY name, program_id');
+  return rows;
+}
+
 function checkInstruction(actor, input) {
   if (input.source === 'enrollment') {
     code(input.programId, 'program');
     if (input.active !== undefined && typeof input.active !== 'boolean') throw new TrainingError('Select a valid enrollment status.');
     if (input.repeat !== undefined && typeof input.repeat !== 'boolean') throw new TrainingError('Select a valid instruction option.');
-    assertStaff(actor, input.active === false || !isTrack(input.programId));
+    assertStaff(actor, input.active === false || !instructorProgram(input.programId));
   } else if (input.source === 'materials') {
     assertStaff(actor);
   } else {
@@ -131,10 +137,13 @@ async function pilotProfile(db, actor, pilot) {
   ]);
   const days = followupDays();
   return {
-    tracks: tracks.map(track => ({ ...track, followup: followupStatus(track, days),
-      reviewPending: track.active && isTrack(track.id) && track.completed.length > 0 && track.remaining.length === 0 &&
-        !awards.some(item => item.qualification_id === 'mr' && [track.id, ''].includes(item.program_id)),
-    })),
+    tracks: tracks.map(track => {
+      const award = qualificationForProgram(track.id);
+      return { ...track, followup: followupStatus(track, days),
+        reviewPending: track.active && Boolean(award) && track.completed.length > 0 && track.remaining.length === 0 &&
+          !awards.some(item => item.qualification_id === award.id && item.program_id === award.scope),
+      };
+    }),
     awards, rank, discordId,
     latestEvaluation: tracks.filter(track => track.lastSignoffDate)
       .sort((a, b) => b.lastSignoffDate.localeCompare(a.lastSignoffDate))[0],
@@ -143,6 +152,6 @@ async function pilotProfile(db, actor, pilot) {
 }
 
 module.exports = {
-  assertStaff, samePilot, commitEvaluation, enrollments, resourceCategories, instructionGroup,
+  assertStaff, samePilot, commitEvaluation, enrollments, resourceCategories, programCatalog, instructionGroup,
   commitInstruction, pilotInstruction, recentInstructions, correction, commitCorrection, searchPilots, pilotRank, pilotProfile,
 };

@@ -9,6 +9,7 @@ const qualifications = require('../utils/training/qualifications');
 const reports = require('../utils/training/dashboard');
 const ops = require('../utils/training/operations');
 const { TrainingError } = require('../utils/training/validation');
+const lifecycle = require('../utils/training/enrollmentLifecycle');
 
 const guildId = '123456789012344444';
 const roles = { INSTRUCTOR_PILOT_ROLE_ID: 'instructor', COMMAND_STAFF_ROLE_ID: 'command' };
@@ -103,6 +104,7 @@ function setup(t, h) {
     return pilot;
   });
   t.mock.method(service, 'progress', async () => profiles);
+  t.mock.method(ops, 'enrollments', async () => [{ id: 'hitron', name: 'HITRON', status: 'not_enrolled' }]);
   t.mock.method(qualifications, 'activeAwards', async () => [
     { qualification_id: 'hitron', name: 'HITRON', program_id: '', effective_date: '2025-11-04' },
   ]);
@@ -139,7 +141,8 @@ test('pilot dashboard uses the verified staff identity and displayed data; comma
   assert.match(instructor.embed().title, /C3250.*Fixture Pilot/);
   assert.match(instructor.embed().description, /ENS.*[\s\S]*Verified Discord account/);
   assert.match(instructor.embed().fields[0].value, /Rotary Wing.*Active[\s\S]*Fixed Wing.*Paused/);
-  assert.match(instructor.embed().fields[1].value, /HITRON/);
+  assert.match(instructor.embed().fields.find(field => field.name === 'Recorded qualifications').value, /HITRON/);
+  assert.match(instructor.embed().fields.find(field => field.name === 'Not Enrolled').value, /HITRON/);
   assert.equal(instructor.components().some(item => item.label === 'Administration'), false);
 
   const staff = harness('manage', 'command');
@@ -310,7 +313,7 @@ test('activation offers explicit independent enrollment; selecting a track canno
   h.ctx.interaction.deferred = true;
   const rw = { id: 'rw', name: 'Rotary Wing', enabled: 1, active: null, version: null };
   const fw = { id: 'fw', name: 'Fixed Wing', enabled: 1, active: null, version: null };
-  t.mock.method(ops, 'enrollments', async () => [rw, fw]);
+  ops.enrollments.mock.mockImplementation(async () => [rw, fw]);
   t.mock.method(ops, 'instructionGroup', async (_db, _actor, input) => ({ name: input.programId }));
   const enroll = t.mock.method(ops, 'commitInstruction', async (_db, actor, input) => {
     assert.equal(actor.role, 'command_staff');
@@ -334,6 +337,34 @@ test('activation offers explicit independent enrollment; selecting a track canno
   await h.click('Review Request');
   await h.click('Confirm');
   assert.deepEqual(enroll.mock.calls.map(call => call.arguments[2].programId), ['rw', 'fw']);
+});
+
+test('completed training offers an audited reopen instead of resume', async t => {
+  const h = harness('manage');
+  setup(t, h);
+  const eventId = '68dc8158-ab62-403e-8671-ca9a831c169d';
+  const program = { id: 'dlq', name: 'DLQ', enabled: 1, active: 0, status: 'completed',
+    completion_qualification_event_id: eventId, version: '2026-11-28 10:00:00.000001' };
+  ops.enrollments.mock.mockImplementation(async () => [program]);
+  service.progress.mock.mockImplementation(async () => [{ ...profiles[0], id: 'dlq', name: 'DLQ', active: false, status: 'completed' }]);
+  const reopen = t.mock.method(lifecycle, 'reopenEnrollment', async (_db, input) => {
+    assert.equal(input.qualificationEvent, eventId);
+    assert.equal(input.expectedVersion, program.version);
+    assert.equal(input.actor.role, 'instructor_pilot');
+    assert.equal(input.reason, 'Review recurrent skills.');
+    return 'reopening-receipt';
+  });
+  await command.execute(h.ctx);
+  assert.match(h.embed().fields[0].value, /DLQ.*Completed/);
+  await h.click('Manage Enrollment');
+  await h.pick('DLQ');
+  assert.ok(!h.components().some(button => button.label === 'Resume'));
+  await h.click('Reopen Training');
+  await h.submit({ note: 'Review recurrent skills.' });
+  assert.equal(reopen.mock.calls.length, 0);
+  await h.click('Confirm Reopening');
+  assert.equal(reopen.mock.calls.length, 1);
+  assert.match(h.renders.at(-1).content, /reopening-receipt/);
 });
 
 test('materials use database categories and a confirmed event; a remapped recipient blocks delivery', async t => {
