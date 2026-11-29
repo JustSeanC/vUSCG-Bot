@@ -1211,4 +1211,142 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal((await qualifications.activeAwards(db, target.id)).length, 3);
   });
 
+  await t.test('011 archives reviewed tracker rows, preserves completed training and exports authoritative annual evidence', async () => {
+    const { parseSnapshot } = require('../utils/training/trackerSnapshot');
+    const { buildPlan, applyPlan } = require('../utils/training/trackerImport');
+    const { auditScope, readAudit, assemble, exportAudit } = require('../utils/training/auditExport');
+    const { correctDuration, durationRecord } = require('../utils/training/duration');
+    const { unzipSync } = require('fflate');
+    const { csvRows } = require('../utils/training/import');
+    const migration = await sql('migrations/011_training_audit_and_import.sql');
+    const [[before]] = await db.query('SELECT COUNT(*) AS c FROM vuscg_training_records');
+    await db.query(migration);
+    await db.query(migration);
+    assert.deepEqual((await db.query('SELECT COUNT(*) AS c FROM vuscg_training_records'))[0][0], before);
+    await db.query(`INSERT INTO users (id,pilot_id,name) VALUES (7410,7400,'=Fixture Pilot'),(7411,7421,'Fixture Instructor');
+      INSERT INTO discord_links (discord_id,pilot_id) VALUES ('123456789012307400',7400),('123456789012307421',7421);
+      INSERT INTO pireps (id,user_id,state,flight_time) VALUES ('AUDIT-7400',7410,2,121);`);
+    const actor = { id: '7411', pilotId: '7421', discordId: '123456789012307421', role: 'command_staff' };
+    const pilot = await training.findPilot(db, 7400);
+    for (const programId of ['rw', 'fw']) await training.setEnrollment(db, { userId: pilot.id, programId, active: true, actor });
+    const make = (sequence, programId, lessonId, date, duration, pirepId = null) =>
+      training.prepareRecord(pilot, { programId, lessonId, date, duration, pirepId, outcome: 'passed' }, {
+        source: pirepId ? 'pirep' : 'manual', interactionId: '280000000000000' + sequence, actor,
+      });
+    await training.createRecord(db, make('001','fw','flight-1','2026-01-01',90,'AUDIT-7400'));
+    const voidable = await training.createRecord(db, make('002','fw','flight-3','2026-02-01',120));
+    await training.voidRecord(db, { id: voidable.recordId, reason: 'Fixture correction', interactionId: '280000000000000003', actor });
+    const mutable = await training.createRecord(db, make('004','rw','flight-1','2026-06-30',null));
+    const target = await durationRecord(db, mutable.recordId);
+    const correction = { target, duration: 45, reason: 'Verified training log', requestId: '280000000000000005' };
+    await assert.rejects(correctDuration(db, { ...actor, role: 'instructor_pilot' }, correction), /Only Command Staff/);
+    assert.equal(await correctDuration(db, actor, correction), true);
+    assert.equal(await correctDuration(db, actor, correction), false);
+    await assert.rejects(correctDuration(db, actor, { ...correction, requestId: '280000000000000098' }), /record changed/);
+    await training.createRecord(db, make('006','rw','flight-2','2026-07-01',200));
+    await training.createRecord(db, make('007','rw','flight-3','2026-06-30',null));
+    const grant = await qualifications.preview(db, { pilotId: 7400, qualification: 'mr', program: 'fw', action: 'grant', date: '2026-03-01' });
+    const completion = await qualifications.commitChange(db, grant, actor, {
+      requestId: '280000000000000009', authorizeActor: async () => actor, verifyIdentity: async () => true,
+    });
+
+    const headers = ['PILOT ID','PILOT','TRACK','ACTIVE', ...Array.from({ length: 9 }, (_, i) => ['FLIGHT ' + (i + 1), '']).flat(),
+      'MR','IP','DLQ','HITRON','BLACKJACK','MQ9'];
+    const primary = Array(28).fill('');
+    ['7400','Synthetic','FW','YES','2026-01-01','C7421','2025-12-31','C03','2026-02-01','C7421','2026-01-12','','bad date','C7421','2025-12-30','C7421'].forEach((v, i) => { primary[i] = v; });
+    primary[22] = 'YES';
+    primary[24] = 'YES';
+    const csv = Buffer.from([headers.join(','), primary.join(','), '7400,Synthetic,RW/FW,YES,2026-02-01,C03',
+      '9997,Unresolved,RW,YES,2026-02-01,C9992', '7400,Synthetic,FW,YES,,,,,,,,,,,,,,,2025-12-31,C7421',
+      '7400,Synthetic,RW,YES,2026-03-01,C03', '7400,Synthetic,RW,YES,,C7421'].join('\n'));
+    const snapshot = await parseSnapshot(csv, 'csv');
+    const mappings = {
+      'LOG:2:flight-2': { instructor: 'C7421', evidence: 'Verified roster archive' },
+      'LOG:2:mr': { program: 'fw', date: '2026-03-01', evidence: 'Verified review' },
+      'LOG:2:dlq': { date: '2026-02-01', evidence: 'Evidence for a staff qualification review' },
+    };
+    const plan = await buildPlan(db, snapshot, 'fixture-tracker-2026', mappings);
+    const lookup = Object.fromEntries(plan.rows.map(item => [item.sourceId, item]));
+    assert.equal(lookup['LOG:2:flight-1'].status, 'duplicate');
+    assert.equal(lookup['LOG:2:flight-2'].status, 'ready');
+    assert.equal(lookup['LOG:2:flight-3'].status, 'conflict');
+    assert.equal(lookup['LOG:2:flight-4'].status, 'missing_instructor');
+    assert.equal(lookup['LOG:2:flight-5'].status, 'invalid_date');
+    assert.equal(lookup['LOG:3:flight-1'].status, 'ambiguous_track');
+    assert.equal(lookup['LOG:4:flight-1'].status, 'unresolved_pilot');
+    assert.equal(lookup['LOG:6:flight-1'].status, 'unresolved_instructor');
+    assert.equal(lookup['LOG:7:flight-1'].status, 'missing_date');
+    assert.equal(lookup['LOG:2:mr'].status, 'already_qualified');
+    assert.equal(lookup['LOG:2:dlq'].status, 'claim_ready');
+    const selected = Object.fromEntries(['LOG:2:flight-2','LOG:2:dlq'].map(id => [id, lookup[id].approval]));
+    const approval = { dataset: plan.dataset, snapshot_sha256: snapshot.sha256, review_ref: 'Approved fixture migration', selected };
+    await assert.rejects(applyPlan(db, plan, csv, { ...approval, snapshot_sha256: 'wrong' }), /exact frozen/);
+    const dbInterrupted = { getConnection: async () => {
+      const connection = await db.getConnection();
+      return new Proxy(connection, { get(target, name) {
+        if (name === 'execute') return async (query, values) => {
+          if (query.startsWith('INSERT INTO vuscg_training_tracker_review') && values[1] === 'LOG:2:flight-2') {
+            throw new Error('Simulated write failure after the signoff insert');
+          }
+          return target.execute(query, values);
+        };
+        const value = target[name];
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+    } };
+    const stopped = await applyPlan(dbInterrupted, plan, csv, approval);
+    assert.equal(stopped.stopped.sourceId, 'LOG:2:flight-2');
+    const restart = await buildPlan(db, snapshot, 'fixture-tracker-2026', mappings);
+    assert.equal(restart.rows.find(row => row.sourceId === 'LOG:2:flight-2').status, 'ready');
+    const applied = await applyPlan(db, restart, csv, approval);
+    assert.deepEqual([applied.counts.imported, applied.counts.staged, applied.counts.awaiting_explicit_approval], [1,1,2]);
+    const repeated = await applyPlan(db, await buildPlan(db, snapshot, 'fixture-tracker-2026', mappings), csv, approval);
+    assert.equal(repeated.counts.imported ?? 0, 0);
+    const [[archive]] = await db.query('SELECT source_bytes FROM vuscg_training_tracker_snapshots');
+    assert.deepEqual(archive.source_bytes, csv);
+    const active = (await qualifications.activeAwards(db, pilot.id)).map(row => row.qualification_id);
+    assert.deepEqual(active, ['mr']);
+    const fw = (await operations.enrollments(db, pilot.id)).find(row => row.id === 'fw');
+    assert.equal(fw.status, 'completed');
+    assert.equal(fw.completion_qualification_event_id, completion.id);
+    const imported = await training.history(db, pilot.id, 30, 0);
+    assert.equal(imported.filter(row => row.source === 'import').length, 1);
+    assert.equal(imported.find(row => row.source === 'import').duration_minutes, null);
+
+    const scope = auditScope({ pilot: 'C7400', period: '2026-01-01..2026-06-30' });
+    const data = await readAudit(db, scope);
+    const files = assemble(data, scope, actor, 'audit-fixture', 'Fixture Instructor');
+    assert.deepEqual(files.counts.recorded_minutes, 135);
+    assert.equal(files.counts.period_signoffs, 4);
+    assert.equal(files.counts.signoffs, 5);
+    assert.equal(files.counts.summary, 2);
+    assert.ok(data.signoffs.some(row => row.pirep_minutes === 121 && row.duration_minutes === 90 && row.accepted_pirep === 'AUDIT-7400'));
+    assert.ok(data.signoffs.some(row => row.voided_at && row.duration_minutes === 120));
+    assert.ok(data.signoffs.some(row => row.training_date === '2025-12-31' && row.source === 'import' && row.instructor_name === 'Fixture Instructor'));
+    assert.ok(data.archived.some(row => row.status === 'missing_instructor'));
+    let sent;
+    const id = await exportAudit(db, actor, '280000000000000010', scope, async result => { sent = result; });
+    assert.equal(sent.id, id);
+    const zip = unzipSync(sent.zip);
+    assert.equal(Object.keys(zip).length, 5);
+    const signoffRows = csvRows(Buffer.from(zip['02-Detailed Training Signoffs.csv']).toString().replace(/^\uFEFF/, ''));
+    assert.equal(signoffRows.length, sent.counts.signoffs + 1);
+    assert.equal(signoffRows[1][0], "'=Fixture Pilot");
+    assert.ok(signoffRows.some(row => row.includes('Prior qualification evidence')));
+    assert.ok(signoffRows.some(row => row.includes('2 h 01 min') && row.includes('1 h 30 min')));
+    const [[auditEntry]] = await db.execute('SELECT status, counts FROM vuscg_training_audit_exports WHERE export_id=?', [id]);
+    assert.equal(auditEntry.status, 'delivered');
+    assert.equal(auditEntry.counts.recorded_minutes, 135);
+    await assert.rejects(exportAudit(db, actor, '280000000000000010', scope, async () => assert.fail('Duplicate export')), /already processed/);
+    const completed = await readAudit(db, auditScope({ pilot: '7400', period: '2026', program: 'fw', status: 'completed' }));
+    assert.deepEqual(completed.enrollments.map(row => row.program_id), ['fw']);
+    await assert.rejects(db.execute('UPDATE vuscg_training_records SET duration_minutes=2000 WHERE record_id=?',
+      [mutable.recordId]), { code: 'ER_NO_REFERENCED_ROW_2' });
+    const latest = await durationRecord(db, mutable.recordId);
+    await correctDuration(db, actor, { target: latest, duration: null, reason: 'No supporting duration evidence', requestId: '280000000000000011' });
+    const [[{ corrections }]] = await db.execute('SELECT COUNT(*) AS corrections FROM vuscg_training_duration_changes WHERE record_id=?', [mutable.recordId]);
+    assert.equal(corrections, 2);
+    assert.equal((await durationRecord(db, mutable.recordId)).duration_minutes, null);
+  });
+
 });

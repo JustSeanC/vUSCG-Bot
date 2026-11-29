@@ -17,7 +17,13 @@ node --version
 npm run check
 
 versions=(5.7.44 8.4)
-history_counts='SELECT COUNT(*) FROM vuscg_training_records; SELECT COUNT(*) FROM vuscg_training_qualification_events; SELECT COUNT(*) FROM vuscg_training_enrollment_events;'
+history_counts='SELECT COUNT(*) FROM vuscg_training_records;
+SELECT COUNT(*) FROM vuscg_training_qualification_events;
+SELECT COUNT(*) FROM vuscg_training_enrollment_events;
+SELECT COUNT(*) FROM vuscg_training_duration_changes;
+SELECT COUNT(*) FROM vuscg_training_tracker_review;
+SELECT COUNT(*) FROM vuscg_training_audit_exports;
+SELECT COUNT(*), SUM(BINARY SHA2(source_bytes,256) = BINARY sha256) FROM vuscg_training_tracker_snapshots;'
 if [[ $# -eq 0 ]]; then
   upgrade_dump=$(mktemp)
 fi
@@ -58,7 +64,7 @@ for version in "${versions[@]}"; do
     docker exec -i "$fixture_id" mysql vuscg_training_upgrade_rehearsal < "$upgrade_dump"
     restored_counts=$(docker exec "$fixture_id" mysql -Ns -D vuscg_training_upgrade_rehearsal -e "$history_counts")
     if [[ $restored_counts != "$original_counts" ]]; then
-      echo 'Logical restore changed training or qualification history counts' >&2
+      echo 'Logical restore changed training history counts or snapshot digests' >&2
       exit 1
     fi
     invalid_source="UPDATE vuscg_training_records SET source='import', instructor_discord_id='123456789012345678' LIMIT 1"
@@ -95,6 +101,15 @@ for version in "${versions[@]}"; do
       exit 1
     fi
     echo 'Restored MySQL 5.7.44 enrollment completion guard rejected an invalid state on MySQL 8.4'
+    if docker exec "$fixture_id" mysql -D vuscg_training_upgrade_rehearsal -e 'UPDATE vuscg_training_records SET duration_minutes=2000 LIMIT 1' > "$upgrade_dump" 2>&1; then
+      echo 'Logical restore accepted an invalid recorded duration' >&2
+      exit 1
+    fi
+    if ! grep -q 'ERROR 1452 .*fk_training_duration_guard' "$upgrade_dump"; then
+      cat "$upgrade_dump" >&2
+      exit 1
+    fi
+    echo 'Restored MySQL 5.7.44 audit history, snapshot digest, and duration guard verified on MySQL 8.4'
   fi
   cleanup
 done

@@ -1,6 +1,7 @@
 const dashboard = require('../dashboard');
 const { buildStats, followupLabels } = require('../dashboardDiscord');
 const operations = require('../operations');
+const { exportForm } = require('./audit');
 const { statusLabels } = require('../programPolicy');
 const { safe, pilotLabel } = require('../discord');
 const { card, clip, screen, ButtonStyle } = require('./session');
@@ -58,7 +59,8 @@ async function browse(state, notice, refresh = false) {
     label: `C${row.pilot_id} — ${row.name}`, description: row.program_name, value: row,
   })), (_event, row) => selectPilot(state, row, () => browse(state, null, true)));
   view.buttons(['Filter or Sort', () => settings(state)], ['Find Pilot', searchForm(state, () => browse(state))],
-    ['Staff Statistics', () => reports(state, { back: () => browse(state) })]);
+    ['Staff Statistics', () => reports(state, { back: () => browse(state) })],
+    state.actor.role === 'command_staff' && ['Export Training Records', () => exportForm(state, () => browse(state))]);
   pages(view, options.page, rows.length > pageSize, page => {
     options.page = page;
     return browse(state);

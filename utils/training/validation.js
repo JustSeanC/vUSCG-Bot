@@ -47,17 +47,32 @@ function recordId(value) {
   return value;
 }
 
-function evaluation({ programId, lessonId, outcome, date, comments }) {
+function durationMinutes(value) {
+  if (value == null || value === '') return null;
+  if (!/^\d{1,4}$/.test(String(value)) || Number(value) < 1 || Number(value) > 1440) {
+    throw new TrainingError('Use a recorded duration from 1 to 1440 whole minutes.');
+  }
+  return Number(value);
+}
+
+function durationLabel(value) {
+  return value == null ? 'Not recorded' : `${Math.floor(value / 60)} h ${String(value % 60).padStart(2, '0')} min`;
+}
+
+function evaluation({ programId, lessonId, outcome, date, comments, duration }) {
   if (!Object.hasOwn(OUTCOMES, outcome)) throw new TrainingError('Select a valid evaluation outcome.');
+  const minutes = durationMinutes(duration);
   return {
     programId: code(programId, 'program'),
     lessonId: code(lessonId, 'lesson'),
     outcome,
     date: trainingDate(date ?? new Date().toISOString().slice(0, 10)),
     comments: text(comments, 'Comments'),
+    ...(minutes != null ? { duration: minutes } : {}),
   };
 }
 
 module.exports = {
   TrainingError, OUTCOMES, TEXT_LIMIT, pilotNumber, code, trainingDate, text, snowflake, recordId, evaluation,
+  durationMinutes, durationLabel,
 };

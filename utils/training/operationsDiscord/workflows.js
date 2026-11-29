@@ -54,7 +54,8 @@ function outcome(state, track, lesson, pirepId) {
 }
 
 function evaluationDetails(state, track, lesson, result, pirepId) {
-  const fields = [plain('date', 'Training date YYYY-MM-DD', 10), noteField('Private instructor comments')];
+  const fields = [plain('date', 'Training date YYYY-MM-DD', 10), noteField('Private instructor comments'),
+    plain('duration', 'Recorded training minutes', 4)];
   if (!pirepId) fields.push(plain('pirep', 'Optional accepted PIREP ID', 64));
   const review = details => reviewEvaluation(state, track, lesson, result, pirepId, details);
   const embed = card('Evaluation details').setDescription([
@@ -72,6 +73,7 @@ async function reviewEvaluation(state, track, lesson, result, pinnedPirep, detai
   const preview = await training.previewEvaluation(state.db, state.pilot.pilot_id, {
     programId: track.id, lessonId: lesson.id, outcome: result, date: details.date || null,
     comments: details.note, pirepId: pinnedPirep || details.pirep || null,
+    ...(details.duration ? { duration: details.duration } : {}),
   });
   if (preview.pilot.id !== state.pilot.id) throw new TrainingError('The evaluation is for a different pilot.');
   const input = { ...preview, repeat };

@@ -1,13 +1,13 @@
 const { EmbedBuilder } = require('discord.js');
 const service = require('./service');
 const { commitEvaluation } = require('./operations');
-const { OUTCOMES, TrainingError } = require('./validation');
+const { OUTCOMES, TrainingError, durationLabel } = require('./validation');
 const { noMentions, safe, pilotLabel, confirm, postTrainingUpdate, pirepReference } = require('./discord');
 
 function canUse(action, targeted, hasRole, roles) {
   const command = Boolean(roles.COMMAND_STAFF_ROLE_ID && hasRole(roles.COMMAND_STAFF_ROLE_ID));
   const instructor = Boolean(roles.INSTRUCTOR_PILOT_ROLE_ID && hasRole(roles.INSTRUCTOR_PILOT_ROLE_ID));
-  if (['void', 'pause', 'configure'].includes(action)) return command;
+  if (['void', 'duration', 'pause', 'configure'].includes(action)) return command;
   if (['record', 'pilot', 'roster', 'stats', 'instructors', 'enroll', 'materials', 'delivery'].includes(action) || (action === 'history' && targeted)) return command || instructor;
   return action === 'progress' || action === 'history';
 }
@@ -41,6 +41,7 @@ function signoffSummary(staffPilot, { pilot, lesson, data, repeat = false }) {
     `${safe(lesson.program_name)} · ${safe(lesson.name)} (${data.lessonId})`,
     `${OUTCOMES[data.outcome]} · ${data.date} · Instructor C${staffPilot.pilotId ?? staffPilot.pilot_id}`,
     data.pirepId ? `PIREP: ${pirepReference(data.pirepId)}` : '',
+    `Recorded training duration: ${durationLabel(data.duration)}`,
     data.comments ? `Comments: ${safe(data.comments)}` : '',
     repeat ? 'An identical attempt may be saved as an intentional repeat.' : '',
   ].filter(Boolean).join('\n'));

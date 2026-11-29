@@ -1,5 +1,7 @@
 # vUSCG Training Operations Center
 
+For annual records, duration corrections, and the reviewed legacy tracker import, see the [training audit and import guide](training-audit-and-import.md).
+
 ## Open the dashboard
 
 Instructor Pilots and Command Staff use `/pilot manage pilot_id:3275` with the public phpVMS pilot number. The ephemeral dashboard shows rank when available, verified Discord linkage, enrollment and configured lesson counts, current qualifications, recent training, and follow-up. The six main buttons are **Record Evaluation**, **Qualifications**, **Training Progress**, **Send Materials**, **Manage Enrollment**, and **Training History**. Use **Back**, **Refresh**, or **Close** to navigate.

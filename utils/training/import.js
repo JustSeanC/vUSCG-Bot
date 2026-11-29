@@ -189,4 +189,4 @@ function summarize(apply, dataset, reports, stopped) {
   return { mode: apply ? 'apply' : 'dry-run', dataset, counts, ...(stopped && { stopped }), rows: reports };
 }
 
-module.exports = { parseInput, importRows, sourceIdentifier };
+module.exports = { csvRows, parseInput, importRows, sourceIdentifier };

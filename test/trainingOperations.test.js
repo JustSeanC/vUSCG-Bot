@@ -397,3 +397,40 @@ test('materials use database categories and a confirmed event; a remapped recipi
   assert.equal(save.mock.calls.length, 1);
   assert.match(h.renders.at(-1).content, /verified Discord account/);
 });
+
+test('audit delivery is private and rechecks Command Staff permission immediately before upload', async t => {
+  const audit = require('../utils/training/auditExport');
+  const h = harness('manage', 'command');
+  setup(t, h);
+  let demote = false;
+  const generated = t.mock.method(audit, 'exportAudit', async (_db, actor, _id, scope, deliver) => {
+    assert.equal(actor.role, 'command_staff');
+    assert.deepEqual(scope, { start: '2026-01-01', end: '2026-12-31', pilot: '3250', program: 'fw', status: 'completed' });
+    if (demote) h.role('instructor');
+    await deliver({ id: 'test-export', zip: Buffer.from('fixture') });
+  });
+  const choose = async () => {
+    await h.click('Export Training Records');
+    await h.click('Choose Report Scope');
+    await h.submit({ period: '2026', pilot: 'C3250', program: 'fw', status: 'completed' });
+  };
+  await command.execute(h.ctx);
+  await h.click('Administration');
+  await choose();
+  const protectedButton = h.button('Generate Private Export');
+  await h.trigger({ ...protectedButton, user: { id: 'another-user' } });
+  assert.equal(generated.mock.calls.length, 0);
+  const sent = [];
+  protectedButton.followUp = async payload => sent.push(payload);
+  await h.trigger(protectedButton);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].ephemeral, true);
+  assert.equal(sent[0].files[0].name, 'vuscg-training-audit-test-export.zip');
+  await choose();
+  demote = true;
+  const changedButton = h.button('Generate Private Export');
+  changedButton.followUp = async payload => sent.push(payload);
+  await h.trigger(changedButton);
+  assert.equal(sent.length, 1);
+  assert.match(h.renders.at(-1).content, /permissions/);
+});
