@@ -6,6 +6,7 @@ use App\Models\Award;
 use App\Models\Typerating;
 use App\Models\User;
 use App\Models\UserAward;
+use Closure;
 use DomainException;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Relations\MorphToMany;
@@ -14,6 +15,7 @@ use Illuminate\Support\Facades\DB;
 use Modules\VuscgCustom\Services\NativeSyncDatabase;
 use Modules\VuscgCustom\Services\QualificationNativePlan as Plan;
 use Modules\VuscgCustom\Services\TraineeRatingPlan;
+use ReflectionMethod;
 use Throwable;
 
 final class SyncQualifications extends Command
@@ -91,17 +93,18 @@ final class SyncQualifications extends Command
                     } elseif ($job->target === 'award') {
                         $result = $this->syncAward($user, $mapping, $marker, $desired);
                     } else {
+                        $invalidateCache = $this->roleCacheInvalidator($user);
                         $result = $this->syncRole($user, $mapping, $marker, $desired);
                         // Leave the job due until cache invalidation succeeds after the native commit.
                         $this->appendAttempt($queue, $result, $nativeId);
-                        return [$user, $result];
+                        return [$invalidateCache, $result];
                     }
                     $this->record($queue, $result, $nativeId, false);
                     return null;
                 });
                 if ($roleCache !== null) {
-                    [$user, $result] = $roleCache;
-                    $user->flushLaratrustCache();
+                    [$invalidateCache, $result] = $roleCache;
+                    $invalidateCache();
                     DB::transaction(function () use ($job, $result, $nativeId): void {
                         $queue = $this->queue($job)->lockForUpdate()->first();
                         if ($this->due($queue)) {
@@ -223,11 +226,24 @@ final class SyncQualifications extends Command
         });
     }
 
+    private function roleCacheInvalidator(User $user): Closure
+    {
+        foreach (['flushLaratrustCache', 'flushCache'] as $name) {
+            if (!method_exists($user, $name)) {
+                continue;
+            }
+            $method = new ReflectionMethod($user, $name);
+            if ($method->isPublic() && !$method->isStatic() && $method->getNumberOfRequiredParameters() === 0) {
+                return Closure::fromCallable([$user, $name]);
+            }
+        }
+        throw new DomainException('unsupported_role_relation');
+    }
+
     private function syncRole(User $user, array $mapping, string $marker, bool $active): string
     {
         $roles = $user->roles();
-        if (config('laratrust.teams.enabled', false) || !method_exists($user, 'flushLaratrustCache')
-            || !$roles instanceof MorphToMany || $roles->getTable() !== 'role_user'
+        if (config('laratrust.teams.enabled', false) || !$roles instanceof MorphToMany || $roles->getTable() !== 'role_user'
             || $roles->getRelated()->getTable() !== 'roles' || $roles->getRelated()->getConnection() !== DB::connection()
             || $roles->getForeignPivotKeyName() !== 'user_id' || $roles->getRelatedPivotKeyName() !== 'role_id') {
             throw new DomainException('unsupported_role_relation');

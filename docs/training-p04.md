@@ -37,6 +37,39 @@ The PHP worker processes due award, role, and type-rating jobs, preserves native
 
 View job state and last result in `/qualification history`. For detailed recovery, inspect `vuscg_training_qualification_sync` and `vuscg_training_qualification_sync_attempts` by event ID. Clear causes such as bad mappings, missing Discord links, hierarchy, or downtime; failed jobs become due again after 15 minutes. Distinguish native grant results from `preserved_existing` and `superseded`. Review any revoked association that was manual. The Discord worker retries partial role/nickname updates idempotently. If the announcement was interrupted after send started, verify the private thread before resetting that graduation job’s announcement checkpoint and rescheduling it. Never reissue the qualification solely to repair delivery.
 
+### Laratrust cache compatibility hotfix
+
+The qualification worker prefers a public instance method `flushLaratrustCache()` and supports Laratrust 8.2.2 through its public `flushCache()` method. Either method must be callable without required arguments. When neither API is compatible, the worker records `unsupported_role_relation` and leaves the native assignment untouched. The same code can indicate a mismatch in the verified native relation, pivot, connection, or teams configuration.
+
+Cache invalidation runs after the native transaction commits. A cache failure leaves the job on its normal retry schedule. On retry, an already-present manual role is preserved without adding an ownership marker. An already-delivered award stays complete. Existing due jobs recover through cron once the worker file is updated. The repository hotfix supersedes the temporary production hotfix applied on December 5, 2026.
+
+For this hotfix, replace only the existing worker using the approved Crew Center checkout and service operator. The paths below are installation-specific. Keep the backup outside the served tree and preserve the installed environment, dependency versions, and cron settings.
+
+```sh
+(
+    set -eu
+    worker=modules/VuscgCustom/Console/SyncQualifications.php
+    installed="$WEB_ROOT/$worker"
+    cp -p "$installed" "$PRIVATE_BACKUP_DIR/SyncQualifications.php"
+    candidate=$(mktemp "${installed}.XXXXXX")
+    trap 'rm -f -- "$candidate"' EXIT
+    cp -p "$installed" "$candidate"
+    cat "$RELEASE_CHECKOUT/integrations/phpvms7/$worker" > "$candidate"
+    php -l "$candidate"
+    mv -f -- "$candidate" "$installed"
+    cd "$WEB_ROOT"
+    php artisan list --raw | grep '^vuscg:sync-qualifications'
+)
+```
+
+The next scheduled Artisan process loads the updated file. This change requires zero migrations, global cache clears, configuration cache rebuilds, or website or bot restarts. Verify the next due IP delivery completes, the existing manual role remains unclaimed, and the pilot's native permissions work in a fresh web session. If rollback is needed, restore the backed-up worker and lint it. Retain queue history and committed native assignments.
+
+The focused fixture runs the real worker and Eloquent morph relation with a disposable MySQL database. It uses model stand-ins for the Laratrust cache APIs and checks that a separate connection sees the committed pivot before invalidation. Run it with an isolated Illuminate 10.48 vendor tree and the existing PHP MySQL fixture image.
+
+```sh
+bash integrations/phpvms7/tests/run-qualification-role-cache.sh "$ILLUMINATE_VENDOR" vuscg-php-mysql:local 5.7.44
+```
+
 ## Staff views and imports
 
 `/training roster` shows one row per enrollment, with track/status filters and numbered pages. `/training stats` distinguishes unique pilots from enrollments and groups effective evaluations by outcome. `/training instructors` groups authenticated Discord signoffs by the recorded reviewer C-number, sorted by identifier, with unique trainees, RW/FW breakdown and outcomes. Historical training attempts appear in a separate total and cannot count as verified Discord evaluations. Date filters apply to training dates, both endpoints inclusive in UTC, with a 30-day default. Enrollment, effective lesson progress and current qualification totals are snapshots. Voided attempts are omitted from dashboard calculations. Qualification totals distinguish awards from distinct holders. Personal progress shows recorded qualifications independently of configured lesson completion.
