@@ -1,3 +1,4 @@
+const { logFailure } = require('./interactionResponses');
 const { createHmac, randomBytes, createHash } = require('node:crypto');
 const fetch = require('node-fetch');
 
@@ -96,7 +97,7 @@ async function sendCommandNotice(client, channelId, interactionId, content) {
     const message = content.length > 1950 ? content.slice(0, 1949) + '…' : content;
     await channel.send({ content: message, nonce, enforceNonce: true, allowedMentions: { parse: [] } });
   } catch (error) {
-    console.warn('Could not post a confirmed flight command notice:', error.code || error.name);
+    logFailure('Could not post a confirmed flight command notice:', error);
   }
 }
 

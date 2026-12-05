@@ -1,19 +1,17 @@
-const { escapeMarkdown } = require('discord.js');
+const { escapeMarkdown, MessageFlags } = require('discord.js');
 const { createFlightCommandBridge, commandFailure, sendCommandNotice } = require('../utils/flightCommandBridge');
+const { acknowledge, privateReply, verifyStaff } = require('../utils/interactionResponses');
 
 module.exports = {
   name: 'moveaircraft',
 
   async execute({ interaction, roles, client, flightBridge = createFlightCommandBridge() }) {
     if (!roles.COMMAND_STAFF_ROLE_ID || !roles.INSTRUCTOR_PILOT_ROLE_ID) {
-      return interaction.reply({ content: '❌ The staff roles are not configured.', ephemeral: true });
+      return privateReply(interaction, '❌ The staff roles are not configured.');
     }
 
-    await interaction.deferReply({ ephemeral: true });
-    const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true }).catch(() => null);
-    if (!member || ![roles.COMMAND_STAFF_ROLE_ID, roles.INSTRUCTOR_PILOT_ROLE_ID].some(id => member.roles.cache.has(id))) {
-      return interaction.editReply({ content: '❌ You do not have permission to use this command.' });
-    }
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
+    if (!await verifyStaff(interaction, [roles.COMMAND_STAFF_ROLE_ID, roles.INSTRUCTOR_PILOT_ROLE_ID])) return;
     const registration = interaction.options.getString('registration', true).trim().toUpperCase();
     const airport = interaction.options.getString('airport', true).trim().toUpperCase();
     const reason = interaction.options.getString('reason')?.trim() || 'No reason provided';
@@ -29,12 +27,15 @@ module.exports = {
     if (result.code !== 'committed') return interaction.editReply({ content: commandFailure(result) });
     const { from, to, status_before, status_after } = result.outcome;
     const displayReason = escapeMarkdown(reason);
-    await sendCommandNotice(client, '1397078967244161224', interaction.id,
-      `<@${interaction.user.id}> moved **${registration}** from **${from ?? 'UNKNOWN'}** to **${to}** for **${displayReason}**`);
-    return interaction.editReply({
-      content: `✅ Updated **${registration}**: **${from ?? 'UNKNOWN'}** → **${to}**` +
-        (status ? `\n✅ Status: **${status_before}** → **${status_after}**` : '') + `\n📝 Reason: ${displayReason}`,
-      allowedMentions: { parse: [] },
-    });
+    try {
+      return await interaction.editReply({
+        content: `✅ Updated **${registration}**: **${from ?? 'UNKNOWN'}** → **${to}**` +
+          (status ? `\n✅ Status: **${status_before}** → **${status_after}**` : '') + `\n📝 Reason: ${displayReason}`,
+        allowedMentions: { parse: [] },
+      });
+    } finally {
+      await sendCommandNotice(client, '1397078967244161224', interaction.id,
+        `<@${interaction.user.id}> moved **${registration}** from **${from ?? 'UNKNOWN'}** to **${to}** for **${displayReason}**`);
+    }
   },
 };

@@ -1,4 +1,5 @@
-const { EmbedBuilder } = require('discord.js');
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags, EmbedBuilder } = require('discord.js');
 const config = require('../config/cgasStations');
 const { loadTour, matchStations } = require('../utils/cgas');
 const { resolveCommandPilot, fetchVisitsByCodes } = require('../utils/pilotStats');
@@ -7,12 +8,12 @@ const PAGE_SIZE = 8;
 const date = v => v ? `<t:${Math.floor(new Date(v).getTime() / 1000)}:d>` : '—';
 
 module.exports = { name: 'mycgas', async execute({ interaction, db, hasRole, roles }) {
-  await interaction.deferReply({ ephemeral: true });
+  await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
   const tour = loadTour(config);
   if (!tour.valid) return interaction.editReply(`ℹ️ The CGAS tour is not configured safely: ${tour.errors.join('; ')}.`);
   let pilot;
   try { pilot = await resolveCommandPilot(db, interaction, hasRole, roles); }
-  catch (error) { console.error('CGAS pilot lookup failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
+  catch (error) { logFailure('CGAS pilot lookup failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
   if (pilot.error === 'conflicting_targets') return interaction.editReply('❌ Choose either `user` or `pilot_id`, not both.');
   if (pilot.error === 'forbidden_target') return interaction.editReply('❌ Only Command Staff and Instructor Pilots may view another pilot.');
   if (pilot.error === 'target_unlinked') return interaction.editReply(`❌ **${pilot.targetName}** is not linked to a phpVMS pilot.`);
@@ -21,7 +22,7 @@ module.exports = { name: 'mycgas', async execute({ interaction, db, hasRole, rol
   const codes = [...new Set(tour.stations.flatMap(s => s.airportCodes))];
   let visits;
   try { visits = await fetchVisitsByCodes(db, pilot.id, codes); }
-  catch (error) { console.error('CGAS progress query failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
+  catch (error) { logFailure('CGAS progress query failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
   const results = matchStations(tour.stations, visits);
   const completed = results.filter(s => s.visited).length;
   const pages = Math.ceil(results.length / PAGE_SIZE);

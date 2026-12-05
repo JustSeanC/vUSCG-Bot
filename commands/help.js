@@ -1,9 +1,10 @@
-const { EmbedBuilder } = require('discord.js');
+const { acknowledge } = require('../utils/interactionResponses');
+const { MessageFlags, EmbedBuilder } = require('discord.js');
 const metadata = require('./metadata');
 const { canView, accessLabel } = metadata;
 
 module.exports = { name: 'help', async execute({ interaction, hasRole, roles }) {
-  await interaction.deferReply({ ephemeral: true });
+  await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
   const groups = {};
   for (const [name, item] of Object.entries(metadata)) {
     if (typeof item !== 'object' || !item.category || !canView(item.access, hasRole, roles)) continue;

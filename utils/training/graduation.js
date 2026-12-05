@@ -1,3 +1,4 @@
+const { logFailure } = require('../interactionResponses');
 const { PermissionFlagsBits } = require('discord.js');
 const { createHash } = require('node:crypto');
 const { formatRankNickname } = require('../../rankSync');
@@ -151,7 +152,7 @@ async function runGraduations(client, db, guildId) {
 function startGraduationWorker(client, db, guildId) {
   if (process.env.TRAINING_GRADUATION_ENABLED !== 'true' || !guildId || guildId !== process.env.GUILD_ID) return;
   const tick = () => runGraduations(client, db, guildId)
-    .catch(error => console.warn('MR graduation sync could not run:', error.code || error.name));
+    .catch(error => logFailure('MR graduation sync could not run:', error));
   void tick();
   setInterval(tick, 60_000);
 }

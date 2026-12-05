@@ -19,6 +19,8 @@ const cgasConfig = require('./config/cgasStations');
 const { startCgasTourChecker } = require('./utils/cgasTourChecker');
 
 const commands = require('./commands');
+const { dispatcher } = require('./utils/dispatchInteraction');
+const { logFailure } = require('./utils/interactionResponses');
 
 
 // ---------- Load Geo Bounds ----------
@@ -70,7 +72,7 @@ function loadApiUsage() {
     const data = fs.readFileSync('./api_usage.json', 'utf8');
     return JSON.parse(data);
   } catch (err) {
-    console.error('⚠️ Could not load API usage file:', err);
+    logFailure('Could not load API usage file', err);
     return { date: "", count: 0 };
   }
 }
@@ -79,7 +81,7 @@ function saveApiUsage(data) {
   try {
     fs.writeFileSync('./api_usage.json', JSON.stringify(data, null, 2));
   } catch (err) {
-    console.error('⚠️ Could not save API usage file:', err);
+    logFailure('Could not save API usage file', err);
   }
 }
 
@@ -102,7 +104,7 @@ async function logApiUsageIfNeeded(discordClient) {
       const channel = await discordClient.channels.fetch('1219417224352235591'); // API warning channel
       await channel.send('⚠️ **Warning: IsItWater API usage has exceeded 90 calls today. Approaching limit (100/day).**');
     } catch (err) {
-      console.error('⚠️ Could not send API usage alert to Discord channel:', err);
+      logFailure('Could not send API usage alert', err);
     }
   }
 }
@@ -156,11 +158,11 @@ async function checkIfWaterSmart(baseLat, baseLon, checkLat, checkLon) {
       console.log(`🌊 IsItWater: (${checkLat}, ${checkLon}) = ${data.water ? 'WATER' : 'LAND'}`);
       return data.water;
     } else {
-      console.warn('⚠️ Unexpected IsItWater API response:', data);
+      console.warn('Unexpected IsItWater response shape');
       return false;
     }
   } catch (error) {
-    console.error('❌ IsItWater API error:', error);
+    logFailure('IsItWater request failed', error);
     return false;
   }
 }
@@ -202,128 +204,29 @@ client.once('ready', () => {
   });
 
   const runRankSync = () => syncRanks(client, db, process.env.GUILD_ID)
-    .catch(error => console.error('Rank sync failed:', error.code || error.name));
+    .catch(error => logFailure('Rank sync failed', error));
   void runRankSync();
   setInterval(runRankSync, 60 * 60 * 1000);
 });
 
 
 // ---------- Command Dispatcher ----------
-client.on('interactionCreate', async interaction => {
-  if (interaction.customId?.startsWith(pilotOpsPrefix)) {
-    try {
-      await handlePilotOps({ interaction, db, roles: {
-        COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
-        INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,
-      } });
-    } catch (error) {
-      console.warn('Training Operations interaction closed:', error.code || error.name);
-    }
-    return;
-  }
-  if (interaction.isButton() && interaction.customId.startsWith('pirep-training:')) {
-    try {
-      await handlePirepTraining({
-        interaction, db,
-        roles: {
-          COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
-          INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,
-        },
-      });
-    } catch (error) {
-      console.warn('PIREP training interaction closed:', error.code || error.name);
-    }
-    return;
-  }
-  // Handle PIREP approve/deny buttons.
-  if (interaction.isButton() && String(interaction.customId || '').startsWith('pirep:')) {
-    if (!interaction.inGuild() || !process.env.GUILD_ID || interaction.guildId !== process.env.GUILD_ID) {
-      return interaction.reply({ content: 'PIREP review is available only in the configured vUSCG server.', ephemeral: true });
-    }
-
-    try {
-      await handlePirepButton({
-        interaction, db,
-        roles: {
-          COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
-          INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,
-        },
-      });
-    } catch (error) {
-      console.warn('PIREP review interaction failed:', error.code || error.name);
-    }
-    return;
-  }
-  if (!interaction.isChatInputCommand()) return;
-
-  // Block DMs (prevents interaction.guild being null)
-  if (!interaction.inGuild()) {
-    return interaction.reply({
-      content: '❌ This command can only be used inside the Discord server.',
-      ephemeral: true,
-    });
-  }
-
-  if (['manualpirep', 'moveaircraft'].includes(interaction.commandName) &&
-      (!process.env.GUILD_ID || interaction.guildId !== process.env.GUILD_ID)) {
-    return interaction.reply({ content: 'This command is available only in the configured vUSCG server.', ephemeral: true });
-  }
-
-  const COMMAND_STAFF_ROLE_ID = process.env.COMMAND_STAFF_ROLE_ID;
-  const INSTRUCTOR_PILOT_ROLE_ID = process.env.INSTRUCTOR_PILOT_ROLE_ID;
-
-  const staff =
-    interaction.member ??
-    (await interaction.guild.members.fetch(interaction.user.id));
-
-  const hasRole = (roleId) => !!roleId && staff.roles.cache.has(roleId);
-
-  const handler = commands?.[interaction.commandName];
-
-  if (!handler || typeof handler.execute !== 'function') {
-    return interaction.reply({
-      content: `❌ No handler registered for /${interaction.commandName}.`,
-      ephemeral: true,
-    });
-  }
-
-  const ctx = {
-    interaction,
-    client,
-    db,
-    geoBounds,
-    flavorTexts,
-    staff,
-    hasRole,
-    roles: {
-      COMMAND_STAFF_ROLE_ID,
-      INSTRUCTOR_PILOT_ROLE_ID,
-    },
-    helpers: {
-      sleep,
-      checkIfWaterSmart,
-      isPointInAnyPolygon,
-      logApiUsageIfNeeded,
-    },
-  };
-
-  try {
-    await handler.execute(ctx);
-  } catch (err) {
-    console.error(`❌ Unhandled error in /${interaction.commandName}:`, err);
-
-    if (interaction.deferred || interaction.replied) {
-      try { await interaction.editReply({ content: '❌ Command failed unexpectedly.' }); } catch {}
-    } else {
-      try {
-        await interaction.reply({
-          content: '❌ Command failed unexpectedly.',
-          ephemeral: true,
-        });
-      } catch {}
-    }
-  }
-});
+client.on('interactionCreate', dispatcher({
+  commands, guildId: process.env.GUILD_ID, pilotOpsPrefix, handlePilotOps, handlePirepTraining, handlePirepButton,
+  roles: {
+    COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
+    INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,
+  },
+  context: {
+    client, db, geoBounds, flavorTexts,
+    helpers: { sleep, checkIfWaterSmart, isPointInAnyPolygon, logApiUsageIfNeeded },
+  },
+}));
+client.on('error', error => logFailure('Discord client error', error));
 
 // ---------- Login ----------
-client.login(process.env.DISCORD_TOKEN);
+client.login(process.env.DISCORD_TOKEN).catch(error => {
+  logFailure('Discord login failed', error);
+  client.destroy();
+  process.exitCode = 1;
+});

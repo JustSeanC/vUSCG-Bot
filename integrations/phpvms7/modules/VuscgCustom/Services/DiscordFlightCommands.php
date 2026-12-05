@@ -41,6 +41,8 @@ final class DiscordFlightCommands
         $common = ['request_id', 'discord_id', 'registration'];
         $fields = $operation === 'move' ? ['airport', 'status', 'reason']
             : ['dep', 'arr', 'minutes', 'route', 'notes', 'distance', 'relocate'];
+        $administrative = $operation === 'manual' && array_key_exists('pilot_number', $input);
+        if ($administrative) $fields[] = 'pilot_number';
         $expected = array_merge($common, $fields);
         if (count($input) !== count($expected) || array_diff($expected, array_keys($input))
             || !self::matches($input['request_id'], '/\A[0-9]{17,20}\z/')
@@ -59,6 +61,8 @@ final class DiscordFlightCommands
         return self::matches($input['dep'], $airport) && self::matches($input['arr'], $airport)
             && is_int($input['minutes']) && $input['minutes'] >= 1 && $input['minutes'] <= 2000
             && is_bool($input['relocate']) && self::optionalText($input['route']) && self::optionalText($input['notes'])
+            && (!$administrative || (is_int($input['pilot_number']) && $input['pilot_number'] >= 1
+                && $input['pilot_number'] <= 4294967295 && $input['relocate'] === false))
             && ($input['distance'] === null || ((is_int($input['distance']) || is_float($input['distance']))
                 && is_finite((float) $input['distance']) && $input['distance'] >= 0 && $input['distance'] <= 5000));
     }
@@ -69,7 +73,9 @@ final class DiscordFlightCommands
         if (!LifecycleTables::innoDb($db, $db->getDatabaseName(), [self::RECEIPTS, 'discord_links', 'vuscg_pirep_review_nonces'])) {
             throw new DomainException('policy');
         }
-        $actor = $this->actor($db, $input['discord_id'], $operation === 'move');
+        $administrative = $operation === 'manual' && isset($input['pilot_number']);
+        $rolePolicy = $operation === 'move' ? 'relocator_role_ids' : ($administrative ? 'manual_admin_role_ids' : null);
+        $actor = $this->actor($db, $input['discord_id'], $rolePolicy);
         $actorId = (int) $actor->id;
         $receipt = $this->receipt($db, $operation, $input['request_id']);
         $prior = $this->outcome($receipt, $actorId, $digest);
@@ -79,7 +85,7 @@ final class DiscordFlightCommands
         $tailId = (int) $aircraft->id;
         if ($operation === 'move') {
             return $this->authority->moveAircraft($tailId, function () use ($db, $input, $digest, $receipt, $actorId, $tailId): array {
-                $this->requireSameActor($db, $input['discord_id'], true, $actorId);
+                $this->requireSameActor($db, $input['discord_id'], 'relocator_role_ids', $actorId);
                 $prior = $this->outcome($receipt, $actorId, $digest);
                 if ($prior !== null) return $prior;
                 $tail = $this->aircraft($input['registration'], $tailId);
@@ -100,16 +106,20 @@ final class DiscordFlightCommands
 
         $key = substr(hash('sha256', 'discord-manual:'.$input['request_id']), 0, 32);
         $key = substr($key, 0, 8).'-'.substr($key, 8, 4).'-'.substr($key, 12, 4).'-'.substr($key, 16, 4).'-'.substr($key, 20);
-        $this->authority->manual($actorId, $actorId, $tailId, $key, $digest, function () use ($db, $input, $digest, $receipt, $actorId, $tailId): Pirep {
-            $pilot = $this->requireSameActor($db, $input['discord_id'], false, $actorId);
+        $pilotId = $administrative ? (int) $this->pilot($input['pilot_number'])->id : $actorId;
+        $this->authority->manual($actorId, $pilotId, $tailId, $key, $digest,
+            function () use ($db, $input, $digest, $receipt, $actorId, $tailId, $pilotId, $rolePolicy, $administrative): Pirep {
+            $actor = $this->requireSameActor($db, $input['discord_id'], $rolePolicy, $actorId);
+            $pilot = $administrative ? $this->pilot($input['pilot_number'], $pilotId) : $actor;
             $tail = $this->aircraft($input['registration'], $tailId);
-            return $this->file($db, $pilot, $tail, $input, $digest, $receipt);
+            return $this->file($db, $pilot, $tail, $input, $digest, $receipt, $actorId, $administrative);
         });
 
         return $this->outcome($receipt, $actorId, $digest) ?? throw new DomainException('conflict');
     }
 
-    private function file(Connection $db, User $pilot, Aircraft $tail, array $input, string $digest, Builder $receipt): Pirep
+    private function file(Connection $db, User $pilot, Aircraft $tail, array $input, string $digest, Builder $receipt,
+        int $actorId, bool $administrative): Pirep
     {
         $number = (string) config('vuscg_discord_flight.manual_flight_number');
         if (!preg_match('/\A[0-9]{1,4}\z/', $number) || setting('pireps.disable_manual', false)
@@ -122,8 +132,8 @@ final class DiscordFlightCommands
         if ($tail->status !== AircraftStatus::ACTIVE || !$this->users->aircraftAllowed($pilot, $tail->id)) {
             throw new DomainException('aircraft');
         }
-        if ((setting('pilots.only_flights_from_current', false) && $pilot->curr_airport_id !== $dep->id)
-            || (setting('pireps.only_aircraft_at_dpt_airport', false) && $tail->airport_id !== $dep->id)) {
+        if (!$administrative && ((setting('pilots.only_flights_from_current', false) && $pilot->curr_airport_id !== $dep->id)
+            || (setting('pireps.only_aircraft_at_dpt_airport', false) && $tail->airport_id !== $dep->id))) {
             throw new DomainException('airport');
         }
         $distance = $input['distance'] === null ? $this->distance($dep, $arr) : round((float) $input['distance'], 2);
@@ -141,7 +151,7 @@ final class DiscordFlightCommands
 
         $pirep = $this->pireps->create($pirep);
         $db->table(self::RECEIPTS)->insert([
-            'operation' => 'manual', 'request_id' => $input['request_id'], 'user_id' => $pilot->id,
+            'operation' => 'manual', 'request_id' => $input['request_id'], 'user_id' => $actorId,
             'digest' => $digest, 'pirep_id' => $pirep->id, 'relocate' => (int) $input['relocate'],
         ]);
         $manualReview = TrainingReview::needsManual($db, (int) $pilot->id, $pirep->id, false);
@@ -175,7 +185,7 @@ final class DiscordFlightCommands
         return !$applied ? 'held' : ($before === $pirep->arr_airport_id ? 'unchanged' : 'moved');
     }
 
-    private function actor(Connection $db, string $discord, bool $staff, bool $lock = false): User
+    private function actor(Connection $db, string $discord, ?string $rolePolicy, bool $lock = false): User
     {
         $links = $db->table('discord_links')->useWritePdo()->where('discord_id', $discord)
             ->when($lock, fn ($query) => $query->sharedLock())->limit(2)->get(['pilot_id']);
@@ -183,13 +193,9 @@ final class DiscordFlightCommands
             ->when($lock, fn ($query) => $query->sharedLock())->limit(2)->get(['discord_id'])->count() !== 1) {
             throw new DomainException('identity');
         }
-        $users = User::query()->useWritePdo()->where('pilot_id', $links[0]->pilot_id)->limit(2)->get();
-        $actor = $users->first();
-        if ($users->count() !== 1 || !NativePilotPolicy::allowsState((int) $actor->state, $actor->email_verified_at !== null)) {
-            throw new DomainException('identity');
-        }
-        if ($staff) {
-            $roles = array_map('trim', explode(',', (string) config('vuscg_discord_flight.relocator_role_ids')));
+        $actor = $this->pilot((int) $links[0]->pilot_id, lock: $lock && $rolePolicy !== null);
+        if ($rolePolicy !== null) {
+            $roles = array_map('trim', explode(',', (string) config('vuscg_discord_flight.'.$rolePolicy)));
             if (!$roles || array_filter($roles, fn ($id) => !self::matches($id, '/\A[1-9][0-9]{0,9}\z/'))
                 || $actor->roles()->useWritePdo()->whereIn('roles.id', $roles)
                     ->when($lock, fn ($query) => $query->sharedLock())->limit(1)->get(['roles.id'])->isEmpty()) {
@@ -199,12 +205,25 @@ final class DiscordFlightCommands
         return $actor;
     }
 
-    private function requireSameActor(Connection $db, string $discord, bool $staff, int $id): User
+    private function requireSameActor(Connection $db, string $discord, ?string $rolePolicy, int $id): User
     {
-        $actor = $this->actor($db, $discord, $staff, true);
+        $actor = $this->actor($db, $discord, $rolePolicy, true);
         if ((int) $actor->id !== $id) throw new DomainException('identity');
 
         return $actor;
+    }
+
+    private function pilot(int $number, ?int $expected = null, bool $lock = false): User
+    {
+        $rows = User::query()->useWritePdo()->where('pilot_id', $number)
+            ->when($lock, fn ($query) => $query->sharedLock())->limit(2)->get();
+        $pilot = $rows->first();
+        if ($rows->count() !== 1 || ($expected !== null && (int) $pilot->id !== $expected)
+            || !NativePilotPolicy::allowsState((int) $pilot->state, $pilot->email_verified_at !== null)) {
+            throw new DomainException('identity');
+        }
+
+        return $pilot;
     }
 
     private function aircraft(string $registration, ?int $expected = null): Aircraft

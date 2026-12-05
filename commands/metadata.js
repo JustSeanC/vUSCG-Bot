@@ -10,7 +10,7 @@ module.exports = {
   help: { category: 'Personal Activity', description: 'Show commands available to you.', usage: '/help', access: 'member' },
   location: { category: 'Flight Operations', description: 'Find aircraft by registration, type, or airport.', usage: '/location search:C6052', access: 'member' },
   mission: { category: 'Flight Operations', description: 'Generate a mission and available aircraft.', usage: '/mission type:SAR aircraft:H60', access: 'member' },
-  manualpirep: { category: 'Flight Operations', description: 'File a manual PIREP for your own account.', usage: '/manualpirep registration:C6052 dep:KPIE arr:KEYW time:1:30', access: 'member' },
+  manualpirep: { category: 'Flight Operations', description: 'File a manual PIREP. Authorized Command Staff can specify a pilot ID.', usage: '/manualpirep registration:C6052 dep:KPIE arr:KEYW time:1:30', access: 'member' },
   activate: { category: 'Staff Tools', description: 'Activate a member and open a training thread.', usage: '/activate pilot_id:1234 user:@member', access: 'command' },
   moveaircraft: { category: 'Staff Tools', description: 'Administratively move an aircraft.', usage: '/moveaircraft registration:C6052 airport:KPIE reason:Ferry', access: 'staffOrInstructor' },
   activity90: { category: 'Staff Tools', description: 'Force-run the submitted-PIREP 90-day report.', usage: '/activity90', access: 'command' },

@@ -1,3 +1,4 @@
+const { MessageFlags } = require('discord.js');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -44,7 +45,7 @@ function harness(sub, initialRole = 'instructor', target = pilot.pilot_id) {
   };
   const root = {
     ...base, message, id: snowflake(), customId: 'pirep-training:' + pirep,
-    deferReply: async ({ ephemeral }) => { assert.ok(ephemeral); root.deferred = true; },
+    deferReply: async ({ flags }) => { assert.equal(flags, MessageFlags.Ephemeral); root.deferred = true; },
     options: { getSubcommand: () => sub, getInteger: () => target },
     editReply: async payload => {
       assert.ok((payload.components ?? []).length <= 5);
@@ -217,7 +218,8 @@ test('PIREP Record Training shares guided evaluation and locks the submitted rep
   assert.match(h.embed().description, /Private comments/);
   assert.ok(!h.components().some(item => item.label === 'Mark Intentional Repeat'));
   const confirm = h.button('Save Evaluation');
-  await Promise.all([h.trigger(confirm), h.trigger(confirm)]);
+  const secondClick = h.button('Save Evaluation');
+  await Promise.all([h.trigger(confirm), h.trigger(secondClick)]);
   assert.equal(writes.mock.calls.length, 1);
   assert.match(h.embed().description, /Saved training record/);
   await h.click('View Training Progress');
@@ -228,7 +230,7 @@ test('invalid PIREP messages and an acceptance change at commit fail safely', as
   const h = harness('manage');
   setup(t, h);
   h.message.embeds[0].footer.text = 'PIREP: Wrong';
-  await handlePirepTraining(h.ctx);
+  await handlePirepTraining({ ...h.ctx, interaction: { ...h.ctx.interaction, id: snowflake() } });
   assert.match(h.replies.at(-1).content, /matching PIREP/);
   h.message.embeds[0].footer.text = `PIREP: ${pirep}`;
   t.mock.method(service, 'reviewablePilot', async () => pilot);
@@ -424,7 +426,7 @@ test('audit delivery is private and rechecks Command Staff permission immediatel
   protectedButton.followUp = async payload => sent.push(payload);
   await h.trigger(protectedButton);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].ephemeral, true);
+  assert.equal(sent[0].flags, MessageFlags.Ephemeral);
   assert.equal(sent[0].files[0].name, 'vuscg-training-audit-test-export.zip');
   await choose();
   demote = true;

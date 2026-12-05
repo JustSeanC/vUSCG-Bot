@@ -1,3 +1,4 @@
+const { logFailure } = require('../interactionResponses');
 const { requireTrainingIntegrity } = require('./schema');
 const { createHash } = require('node:crypto');
 const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
@@ -161,7 +162,7 @@ function startInstructionWorker(client, db, guildId) {
         for (const row of rows) await tryInstructionDelivery(db, guild, row.event_id);
       }
     } catch (error) {
-      console.warn('Training instruction delivery failed:', error.code || error.name);
+      logFailure('Training instruction delivery failed:', error);
     } finally {
       running = false;
     }

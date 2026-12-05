@@ -1,3 +1,4 @@
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
 const { EmbedBuilder } = require('discord.js');
 
 module.exports = {
@@ -12,8 +13,8 @@ module.exports = {
     const baseAirport = interaction.options.getString('base');
     const missionDuration = interaction.options.getString('duration') || 'medium';
 
+    await acknowledge(interaction, 'deferReply');
     try {
-      await interaction.deferReply();
 
       console.log('--- MISSION START ---');
 
@@ -176,7 +177,7 @@ module.exports = {
       console.log('--- MISSION END ---');
 
     } catch (err) {
-      console.error('❌ Full error during mission generation:', err);
+      logFailure('❌ Full error during mission generation:', err);
       await interaction.editReply({ content: '❌ An error occurred while generating the mission.' });
     }
   },

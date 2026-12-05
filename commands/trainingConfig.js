@@ -1,4 +1,5 @@
-const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags, EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const { linkedPilot } = require('../utils/training/service');
 const { canUse, confirmedActor } = require('../utils/training/signoff');
 const { category, listResources, prepareResource, changeResource } = require('../utils/training/materials');
@@ -26,7 +27,7 @@ const definition = new SlashCommandBuilder().setName('training-config').setDescr
 
 async function execute(ctx) {
   const { interaction, db, roles, hasRole } = ctx;
-  const reply = content => interaction.reply({ content, ephemeral: true, allowedMentions: noMentions });
+  const reply = content => acknowledge(interaction, 'reply', { content, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
   if (!interaction.inGuild() || interaction.guildId !== process.env.GUILD_ID) return reply('Use this command inside the configured vUSCG server.');
   const options = interaction.options;
   const command = options.getSubcommand();
@@ -34,7 +35,7 @@ async function execute(ctx) {
   if (!canUse(action, true, hasRole, roles)) return reply('You do not have permission to use this training configuration action.');
   try {
     checkRate(interaction.user.id);
-    await interaction.deferReply({ ephemeral: true });
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     const staff = await linkedPilot(db, interaction);
     if (command === 'links') {
       const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
@@ -77,7 +78,7 @@ async function execute(ctx) {
     const saved = await changeResource(db, { action: change, prepared, actor, interactionId: interaction.id });
     await interaction.editReply({ content: `Saved training configuration. ID: \`${saved.resource_id ?? saved.category_id}\`.`, allowedMentions: noMentions });
   } catch (error) {
-    if (!(error instanceof TrainingError)) console.warn('Training configuration failed:', error.code || error.name);
+    if (!(error instanceof TrainingError)) logFailure('Training configuration failed:', error);
     await interaction.editReply({ content: error instanceof TrainingError ? error.message : 'Training configuration is unavailable. Verify migration 008 and try again.',
       components: [], embeds: [], allowedMentions: noMentions });
   }

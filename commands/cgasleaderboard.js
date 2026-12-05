@@ -1,4 +1,5 @@
-const { EmbedBuilder } = require('discord.js');
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags, EmbedBuilder } = require('discord.js');
 const config = require('../config/cgasStations');
 const { loadTour, matchStations } = require('../utils/cgas');
 const { isStaff, ACCEPTED_PIREP_STATE } = require('../utils/pilotStats');
@@ -31,13 +32,13 @@ module.exports = {
   name: 'cgasleaderboard',
   fetchCgasLeaderboard,
   async execute({ interaction, db, hasRole, roles }) {
-    await interaction.deferReply({ ephemeral: true });
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     if (!isStaff(hasRole, roles)) return interaction.editReply('❌ Only Command Staff and Instructor Pilots may view the CGAS leaderboard.');
     const tour = loadTour(config);
     if (!tour.valid) return interaction.editReply(`ℹ️ The CGAS tour is not configured safely: ${tour.errors.join('; ')}.`);
     let pilots;
     try { pilots = await fetchCgasLeaderboard(db, tour); }
-    catch (error) { console.error('CGAS leaderboard query failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
+    catch (error) { logFailure('CGAS leaderboard query failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
     if (!pilots.length) return interaction.editReply('ℹ️ No active pilots were found.');
     const pageCount = Math.ceil(pilots.length / PAGE_SIZE);
     return sendEphemeralPages(interaction, { pageCount, id: `cgasleaderboard:${interaction.id}`, render: async page => {

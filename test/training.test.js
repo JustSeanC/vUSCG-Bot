@@ -1,3 +1,4 @@
+const { MessageFlags } = require('discord.js');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ChannelType, Collection } = require('discord.js');
@@ -128,7 +129,7 @@ test('wrong guild and unauthorized cross-pilot commands never touch storage', ()
     await command.execute(ctx);
     assert.equal(log.length, 1);
     assert.equal(log[0][0], 'reply');
-    assert.equal(log[0][1].ephemeral, true);
+    assert.equal(log[0][1].flags, MessageFlags.Ephemeral);
   }
 }));
 
@@ -146,7 +147,7 @@ test('self progress uses the linked account, even with an injected pilot ID', t 
   await command.execute(ctx);
   assert.match(log.at(-1)[1].embeds[0].data.title, /C3250/);
   assert.match(log.at(-1)[1].embeds[0].data.fields[0].value, /HITRON/);
-  assert.equal(log[0][1].ephemeral, true);
+  assert.equal(log[0][1].flags, MessageFlags.Ephemeral);
 }));
 
 test('expiry, cancellation, and role revocation cannot save a record', t => withGuild(async () => {

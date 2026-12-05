@@ -1,4 +1,5 @@
-const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags, EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const service = require('../utils/training/service');
 const { instruction } = require('../utils/training/instructions');
 const { instructorProgram } = require('../utils/training/programPolicy');
@@ -215,7 +216,7 @@ async function changeDuration(ctx, staffPilot) {
 
 async function execute(ctx) {
   const { interaction, db, roles, hasRole } = ctx;
-  const reply = content => interaction.reply({ content, ephemeral: true, allowedMentions: noMentions });
+  const reply = content => acknowledge(interaction, 'reply', { content, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
   if (!interaction.inGuild() || !process.env.GUILD_ID || interaction.guildId !== process.env.GUILD_ID) {
     return reply('Training commands are available only inside the configured vUSCG server.');
   }
@@ -226,7 +227,7 @@ async function execute(ctx) {
 
   try {
     checkRate(interaction.user.id);
-    await interaction.deferReply({ ephemeral: true });
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     if (['roster', 'stats', 'instructors'].includes(action)) return await showDashboard(ctx, action);
     if (action === 'delivery') {
       const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
@@ -253,7 +254,7 @@ async function execute(ctx) {
     const content = error instanceof TrainingError ? error.message
       : error.code === 'ER_NO_SUCH_TABLE' ? 'Training storage is unavailable. Ask Command Staff to check the database migration.'
       : 'Training could not complete. Check training history or enrollment status before retrying a change.';
-    if (!(error instanceof TrainingError)) console.warn('Training command failed:', error.code || error.name);
+    if (!(error instanceof TrainingError)) logFailure('Training command failed:', error);
     if (!interaction.deferred && !interaction.replied) return reply(content);
     await interaction.editReply({ content, embeds: [], components: [], allowedMentions: noMentions });
   }

@@ -1,3 +1,4 @@
+const { MessageFlags } = require('discord.js');
 const audit = require('../auditExport');
 const { staffActor } = require('../signoff');
 const { assertStaff } = require('../operations');
@@ -44,7 +45,7 @@ function review(state, scope, back) {
         throw new TrainingError('The complete ZIP exceeds this Discord upload limit. Narrow the scope.');
       }
       await interaction.followUp({ content: `Training audit \`${id}\` · private download`,
-        files: [{ attachment: zip, name: 'vuscg-training-audit-' + id + '.zip' }], ephemeral: true, allowedMentions: noMentions });
+        files: [{ attachment: zip, name: 'vuscg-training-audit-' + id + '.zip' }], flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
     });
     return back();
   }, ButtonStyle.Primary]);

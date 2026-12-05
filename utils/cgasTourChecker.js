@@ -1,3 +1,4 @@
+const { logFailure, failureCategory } = require('./interactionResponses');
 const crypto = require('crypto');
 const { EmbedBuilder } = require('discord.js');
 const { completionFromVisits } = require('./cgas');
@@ -189,7 +190,7 @@ async function reconcileSending(db, channel) {
   try { messages = await channel.messages.fetch({ limit: 100 }); }
   catch (error) {
     await db.query(`UPDATE bot_cgas_completions SET announcement_status = 'uncertain', announcement_last_error = ?
-      WHERE announcement_status = 'sending'`, [`Could not reconcile Discord history: ${error.message}`]);
+      WHERE announcement_status = 'sending'`, ['Could not reconcile Discord history: ' + JSON.stringify(failureCategory(error))]);
     return;
   }
   for (const job of jobs) {
@@ -206,7 +207,7 @@ async function deliverAnnouncements(db, client, settings, stationCount) {
   if (!settings.channelId) { console.error('CGAS_TOUR_CHANNEL_ID is not configured; announcements remain pending.'); return; }
   let channel;
   try { channel = await client.channels.fetch(settings.channelId); }
-  catch (error) { console.error(`Cannot access CGAS tour channel ${settings.channelId}; announcements remain pending:`, error); return; }
+  catch (error) { logFailure('Cannot access CGAS tour channel; announcements remain pending', error); return; }
   if (!channel?.isTextBased()) { console.error(`CGAS tour channel ${settings.channelId} is not text based; announcements remain pending.`); return; }
   await reconcileSending(db, channel);
   const [jobs] = await db.query(`SELECT * FROM bot_cgas_completions WHERE announcement_status='pending'
@@ -229,9 +230,9 @@ async function deliverAnnouncements(db, client, settings, stationCount) {
       const definite = Boolean(error.status || error.code === 50013 || error.code === 10003);
       if (definite) await db.query(`UPDATE bot_cgas_completions SET announcement_status='pending', announcement_last_error=?,
         announcement_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=? AND announcement_status='sending'`,
-      [String(error.message).slice(0, 2000), waitMinutes(job.announcement_attempts), job.id]);
+      [JSON.stringify(failureCategory(error)), waitMinutes(job.announcement_attempts), job.id]);
       else await db.query(`UPDATE bot_cgas_completions SET announcement_status='uncertain', announcement_last_error=?
-        WHERE id=? AND announcement_status='sending'`, [`Ambiguous Discord send: ${String(error.message).slice(0, 1900)}`, job.id]);
+        WHERE id=? AND announcement_status='sending'`, ['Ambiguous Discord send: ' + JSON.stringify(failureCategory(error)), job.id]);
     }
   }
 }
@@ -249,7 +250,7 @@ async function awardRoles(db, client, settings) {
     } catch (error) {
       await db.query(`UPDATE bot_cgas_completions SET role_status='failed', role_attempts=role_attempts+1, role_last_error=?,
         role_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=?`,
-      [String(error.message).slice(0, 2000), waitMinutes(job.role_attempts), job.id]);
+      [JSON.stringify(failureCategory(error)), waitMinutes(job.role_attempts), job.id]);
     }
   }
 }
@@ -287,7 +288,7 @@ async function awardPhpVmsAwards(db, settings) {
     } catch (error) {
       await db.query(`UPDATE bot_cgas_completions SET award_status='failed', award_attempts=award_attempts+1,
         award_last_error=?, award_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=?`,
-      [String(error.message).slice(0, 2000), waitMinutes(job.award_attempts), job.id]);
+      [JSON.stringify(failureCategory(error)), waitMinutes(job.award_attempts), job.id]);
     }
   }
 }
@@ -318,7 +319,7 @@ function startCgasTourChecker(options) {
   const tick = async () => {
     if (running) return;
     running = true;
-    try { await runChecker(options); } catch (error) { console.error('CGAS tour checker failed:', error); }
+    try { await runChecker(options); } catch (error) { logFailure('CGAS tour checker failed:', error); }
     finally { running = false; }
   };
   void tick();

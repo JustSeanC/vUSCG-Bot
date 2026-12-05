@@ -1,3 +1,4 @@
+const { acknowledge } = require('../interactionResponses');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown } = require('discord.js');
 const { OUTCOMES, TrainingError, durationLabel } = require('./validation');
 const { reportUrl } = require('../pirepEvidence');
@@ -60,7 +61,7 @@ async function confirm(interaction, summary, label = 'Confirm') {
     await interaction.editReply({ content: 'Confirmation expired. No training change was submitted.', embeds: [], components: [] });
     return false;
   }
-  await click.deferUpdate();
+  await acknowledge(click, 'deferUpdate');
   const accepted = click.customId === acceptId;
   await interaction.editReply({
     content: accepted ? 'Saving training change…' : 'Cancelled. No training change was submitted.',

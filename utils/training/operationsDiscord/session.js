@@ -1,5 +1,6 @@
+const { acknowledge, logFailure, privateReply } = require('../../interactionResponses');
 const { randomUUID } = require('node:crypto');
-const {
+const { MessageFlags,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder,
   StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } = require('discord.js');
@@ -19,7 +20,6 @@ function clip(value, limit) {
 }
 
 const card = title => new EmbedBuilder().setColor(0x00548d).setTitle(clip(title, 256));
-const privateReply = (interaction, content) => interaction.reply({ content, ephemeral: true, allowedMentions: noMentions });
 const currentGuild = interaction => interaction.inGuild() && process.env.GUILD_ID && interaction.guildId === process.env.GUILD_ID;
 
 function session(ctx, actor, recover, mode) {
@@ -89,7 +89,7 @@ function showForm(state, interaction, form) {
     .addComponents(form.fields.map(({ id: name, label, max, required = false, paragraph = false }) =>
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId(name).setLabel(label)
         .setStyle(paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(required).setMaxLength(max))));
-  return interaction.showModal(modal);
+  return acknowledge(interaction, 'showModal', modal);
 }
 
 function matches(interaction, kind) {
@@ -100,7 +100,7 @@ function matches(interaction, kind) {
 
 function report(error) {
   if (error instanceof TrainingError) return error.message;
-  console.warn('Training Operations failed:', error.code || error.name);
+  logFailure('Training Operations failed:', error);
   return 'Training Operations could not finish that request. Check the current record or delivery status before retrying.';
 }
 
@@ -110,7 +110,7 @@ async function open(ctx, entry, recover, { mode, content } = {}) {
     if (!interaction.deferred && !interaction.replied) await privateReply(interaction, 'Training is available only in the configured vUSCG server.');
     return;
   }
-  if (!interaction.deferred && !interaction.replied) await interaction.deferReply({ ephemeral: true });
+  if (!interaction.deferred && !interaction.replied) await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
   let state;
   try {
     const actor = await staffActor(ctx, 'pilot');
@@ -148,7 +148,7 @@ async function handle(ctx) {
       await showForm(state, interaction, route.form);
       return;
     }
-    await interaction.deferUpdate();
+    await acknowledge(interaction, 'deferUpdate');
     let actor;
     try {
       actor = await staffActor(ctx, 'pilot', state.actor);
@@ -163,15 +163,12 @@ async function handle(ctx) {
     const fields = route.fields && Object.fromEntries(route.fields.map(({ id }) => [id, interaction.fields.getTextInputValue(id).trim()]));
     await route.run(interaction, choice?.value, fields);
   } catch (error) {
+    if (!interaction.deferred && !interaction.replied) throw error;
     const notice = report(error);
-    if (interaction.deferred || interaction.replied) {
-      try {
-        await state.recover(state, notice);
-      } catch {
-        await close(state, notice);
-      }
-    } else {
-      await privateReply(interaction, notice);
+    try {
+      await state.recover(state, notice);
+    } catch {
+      await close(state, notice);
     }
   } finally {
     state.busy = false;

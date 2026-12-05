@@ -1,3 +1,4 @@
+const { acknowledge, logFailure, runInteraction } = require('./interactionResponses');
 const fs = require('fs');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 
@@ -16,7 +17,7 @@ function saveCache(cache) {
   try {
     fs.writeFileSync(CACHE_PATH, JSON.stringify(cache, null, 2));
   } catch (e) {
-    console.warn('⚠️ Could not save 90-day activity cache:', e?.message ?? e);
+    logFailure('⚠️ Could not save 90-day activity cache:', e);
   }
 }
 
@@ -146,11 +147,11 @@ async function sendPaginatedEmbeds(channel, embeds) {
   const msg = await channel.send({ embeds: [embeds[page]], components: [buildRow()] });
   const collector = msg.createMessageComponentCollector({ time: 24 * 60 * 60 * 1000 });
 
-  collector.on('collect', async i => {
+  collector.on('collect', i => runInteraction(i, 'Activity report pagination failed', async () => {
     if (i.customId === 'activity90:next' && page < embeds.length - 1) page++;
     if (i.customId === 'activity90:prev' && page > 0) page--;
-    await i.update({ embeds: [embeds[page]], components: [buildRow()] });
-  });
+    await acknowledge(i, 'update', { embeds: [embeds[page]], components: [buildRow()] });
+  }));
 
   collector.on('end', async () => {
     try { await msg.edit({ components: [] }); } catch {}
@@ -308,7 +309,7 @@ function startActivity90DayReporter({
 
       await runActivity90DayReport({ client, db, channelId });
     } catch (e) {
-      console.warn('⚠️ 90-day activity reporter tick failed:', e?.message ?? e);
+      logFailure('⚠️ 90-day activity reporter tick failed:', e);
     }
   };
 
@@ -322,7 +323,7 @@ function startActivity90DayReporter({
         }
       })
       .catch(e => {
-        console.warn('⚠️ [Activity90] Startup check failed:', e?.message ?? e);
+        logFailure('⚠️ [Activity90] Startup check failed:', e);
       });
   }
 

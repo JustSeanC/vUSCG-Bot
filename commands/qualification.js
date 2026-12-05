@@ -1,4 +1,5 @@
-const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags, EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const training = require('../utils/training/service');
 const qualifications = require('../utils/training/qualifications');
 const { canUse } = require('../utils/training/signoff');
@@ -63,14 +64,14 @@ async function showAwards(ctx, action) {
 
 async function execute(ctx) {
   const { interaction, db, roles, hasRole } = ctx;
-  const reply = content => interaction.reply({ content, ephemeral: true, allowedMentions: noMentions });
+  const reply = content => acknowledge(interaction, 'reply', { content, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
   if (!interaction.inGuild() || !process.env.GUILD_ID || interaction.guildId !== process.env.GUILD_ID) {
     return reply('Qualifications are available only in the configured vUSCG server.');
   }
   if (!canUse('pilot', true, hasRole, roles)) return reply('You do not have permission to manage or view staff qualifications.');
   try {
     checkRate(interaction.user.id);
-    await interaction.deferReply({ ephemeral: true });
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     const options = interaction.options;
     const action = options.getSubcommand();
     if (action === 'list' || action === 'history') return await showAwards(ctx, action);
@@ -101,7 +102,7 @@ async function execute(ctx) {
     const message = error instanceof TrainingError ? error.message
       : error.code === 'ER_NO_SUCH_TABLE' ? 'Qualification storage is unavailable. Check migration 006.'
       : 'The qualification request could not complete. Check qualification history before retrying.';
-    if (!(error instanceof TrainingError)) console.warn('Qualification command failed:', error.code || error.name);
+    if (!(error instanceof TrainingError)) logFailure('Qualification command failed:', error);
     if (!interaction.deferred) return reply(message);
     await interaction.editReply({ content: message, embeds: [], components: [], allowedMentions: noMentions });
   }

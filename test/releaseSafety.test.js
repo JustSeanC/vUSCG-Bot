@@ -90,7 +90,7 @@ test('offline registration preserves existing commands and fails on REST rejecti
       }
       assert.ok(!names.includes('promote'));
       assert.ok(!names.includes('jumpseat'));
-      if (${reject}) throw Object.assign(new Error('private request body'), { code: 'STAGING_FAILURE' });
+      if (${reject}) throw Object.assign(new Error('private request body'), { code: 50013 });
     };
     require('./deploy-commands');
   `], { cwd: require('node:path').join(__dirname, '..'), encoding: 'utf8' });
@@ -100,6 +100,6 @@ test('offline registration preserves existing commands and fails on REST rejecti
   assert.match(good.stdout, /Slash commands registered/);
   const denied = run(true);
   assert.equal(denied.status, 1);
-  assert.match(denied.stderr, /STAGING_FAILURE/);
+  assert.match(denied.stderr, /50013/);
   assert.doesNotMatch(denied.stderr, /private request body/);
 });

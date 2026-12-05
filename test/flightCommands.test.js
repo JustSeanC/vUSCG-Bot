@@ -2,7 +2,10 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
 const { Response } = require('node-fetch');
+const { MessageFlags } = require('discord.js');
 const { createFlightCommandBridge } = require('../utils/flightCommandBridge');
+const { dispatcher } = require('../utils/dispatchInteraction');
+const { acknowledge, runInteraction } = require('../utils/interactionResponses');
 const manual = require('../commands/manualpirep');
 const move = require('../commands/moveaircraft');
 
@@ -39,14 +42,16 @@ function context(values, result, isStaff = true) {
   return {
     calls, roles: { COMMAND_STAFF_ROLE_ID: 'command', INSTRUCTOR_PILOT_ROLE_ID: 'instructor' },
     interaction: {
-      id: requestId, user: { id: pilotId },
+      id: requestId, user: { id: pilotId }, guildId: 'test-guild',
+      inGuild: () => true, isButton: () => false, isChatInputCommand: () => true,
       options: {
         getString: key => values[key] ?? null, getNumber: key => values[key] ?? null,
-        getBoolean: key => values[key] ?? null,
+        getBoolean: key => values[key] ?? null, getInteger: key => values[key] ?? null,
       },
       guild: { members: { fetch: async ({ force }) => {
         assert.equal(force, true);
-        return { roles: { cache: new Set(isStaff ? ['instructor'] : []) } };
+        assert.equal(calls[0][0], 'defer');
+        return { roles: { cache: new Set(isStaff === true ? ['instructor'] : isStaff || []) } };
       } } },
       reply: async message => calls.push(['reply', message]),
       deferReply: async message => calls.push(['defer', message]),
@@ -72,9 +77,32 @@ test('manual filing parses each supported format and uses the authenticated Disc
     assert.equal(body.discord_id, pilotId);
     assert.equal(body.relocate, false);
     assert.equal(body.distance, 0);
-    assert.match(ctx.calls.at(-1)[1].content, /actual.*\n[\s\S]*Pending review[\s\S]*Not applied/);
+    assert.equal(body.pilot_number, undefined);
+    assert.equal(ctx.calls[0][1].flags, MessageFlags.Ephemeral);
+    assert.match(ctx.calls.find(([type]) => type === 'edit')[1].content, /actual.*\n[\s\S]*Pending review[\s\S]*Not applied/);
     assert.deepEqual(ctx.calls.find(([type]) => type === 'notice')[1].allowedMentions, { parse: [] });
   }
+});
+
+test('staff filing keeps same-airport endpoints and leaves relocation disabled', async () => {
+  const input = { time: '40', registration: 'c42', dep: 'kpie', arr: 'kpie', pilot: 4201,
+    route: 'SENSITIVE ROUTE', notes: 'SENSITIVE NOTES' };
+  const result = { code: 'committed', outcome: {
+    pirep_id: 'fixture', pilot_number: '4201', state: 2, credited: true,
+    distance: 0, aircraft_status: 'A', pilot_movement: 'declined', aircraft_movement: 'declined',
+  } };
+  const admin = context(input, result, ['command']);
+  await manual.execute(admin);
+  const [, body] = admin.calls.find(([type]) => type === 'manual');
+  assert.deepEqual([body.discord_id, body.pilot_number, body.dep, body.arr, body.relocate],
+    [pilotId, 4201, 'KPIE', 'KPIE', false]);
+  assert.doesNotMatch(admin.calls.at(-1)[1].content, /SENSITIVE/);
+  const instructor = context(input, result);
+  await manual.execute(instructor);
+  assert.deepEqual(instructor.calls.map(([type]) => type), ['defer', 'edit']);
+  const relocate = context({ ...input, relocate: true }, result, ['command']);
+  await manual.execute(relocate);
+  assert.deepEqual(relocate.calls.map(([type]) => type), ['reply']);
 });
 
 test('move requires fresh staff roles and only notifies after committed response', async () => {
@@ -89,6 +117,80 @@ test('move requires fresh staff roles and only notifies after committed response
     from: 'KPIE', to: 'KTPA', status_before: 'A', status_after: 'M',
   } });
   await move.execute(committed);
-  assert.deepEqual(committed.calls.map(([type]) => type), ['defer', 'move', 'notice', 'edit']);
-  assert.match(committed.calls.at(-1)[1].content, /\*\*A\*\* → \*\*M\*\*/);
+  assert.deepEqual(committed.calls.map(([type]) => type), ['defer', 'move', 'edit', 'notice']);
+  assert.match(committed.calls[2][1].content, /\*\*A\*\* → \*\*M\*\*/);
+});
+
+test('move acknowledges a missing gateway member before staff lookup and deduplicates the interaction', async () => {
+  const ctx = context({ registration: 'C42', airport: 'KTPA' }, { code: 'uncertain' });
+  ctx.interaction.commandName = 'moveaircraft';
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const fetchMember = ctx.interaction.guild.members.fetch;
+  ctx.interaction.guild.members.fetch = async options => {
+    const member = await fetchMember(options);
+    await waiting;
+    return member;
+  };
+  const dispatch = dispatcher({ commands: { moveaircraft: move }, roles: ctx.roles,
+    guildId: ctx.interaction.guildId, context: ctx, pilotOpsPrefix: 'pilot-ops:' });
+  const run = dispatch(ctx.interaction);
+  await dispatch({ ...ctx.interaction });
+  assert.deepEqual(ctx.calls.map(([type]) => type), ['defer']);
+  release();
+  await run;
+  assert.deepEqual(ctx.calls.map(([type]) => type), ['defer', 'move', 'edit']);
+});
+
+test('a failed live Discord role check gives a safe retry instruction without writing', async () => {
+  const ctx = context({ registration: 'C42', airport: 'KTPA' }, {});
+  ctx.interaction.guild.members.fetch = async () => { throw Object.assign(new Error('synthetic-token'), { status: 503 }); };
+  await move.execute(ctx);
+  assert.deepEqual(ctx.calls.map(([type]) => type), ['defer', 'edit']);
+  assert.match(ctx.calls.at(-1)[1].content, /Try again when Discord is available/);
+});
+
+test('ambiguous or expired initial acknowledgments cannot produce a second response or leak request details', async () => {
+  for (const code of [10062, 40060, 'ECONNRESET']) {
+    const secret = 'synthetic-interaction-token';
+    const errors = [];
+    let attempts = 0;
+    const interaction = {
+      reply: async () => assert.fail('No second initial response'),
+      deferReply: async () => {
+        attempts++;
+        throw Object.assign(new Error(secret), { code, status: 400, url: '/interactions/' + secret,
+          requestBody: { headers: { Authorization: secret } } });
+      },
+    };
+    await runInteraction(interaction, 'Fixture command', () => acknowledge(interaction, 'deferReply'),
+      { warn: (...args) => errors.push(args) });
+    assert.equal(attempts, 1);
+    assert.deepEqual(errors, [['Fixture command', { code, status: 400, response: 'deferReply', acknowledged: false }]]);
+    assert.doesNotMatch(JSON.stringify(errors), /synthetic-interaction-token|Authorization|requestBody/i);
+  }
+});
+
+test('component failures keep shared messages intact and modal openers acknowledge only once', async () => {
+  const log = { warn() {} };
+  const prompts = [];
+  const button = {
+    deferUpdate: async () => {},
+    editReply: async () => assert.fail('Shared message must remain intact'),
+    followUp: async body => prompts.push(body),
+  };
+  await runInteraction(button, 'Fixture button', async () => {
+    await acknowledge(button, 'deferUpdate');
+    throw new Error('Synthetic service failure');
+  }, log);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].flags, MessageFlags.Ephemeral);
+
+  let opened = 0;
+  const modalButton = { showModal: async () => { opened++; }, reply: async () => assert.fail('Modal already shown') };
+  await runInteraction(modalButton, 'Fixture modal', async () => {
+    await acknowledge(modalButton, 'showModal', {});
+    await acknowledge(modalButton, 'reply', {});
+  }, log);
+  assert.equal(opened, 1);
 });

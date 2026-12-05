@@ -1,3 +1,4 @@
+const { logFailure } = require('../interactionResponses');
 const { randomUUID } = require('node:crypto');
 const { zipSync } = require('fflate');
 const { first } = require('./service');
@@ -333,7 +334,7 @@ async function exportAudit(db, actor, request, scope, deliver) {
       [JSON.stringify(counts), id]);
     await deliver({ id, zip, counts });
     await db.execute(`UPDATE vuscg_training_audit_exports SET status='delivered',updated_at=UTC_TIMESTAMP(6) WHERE export_id=?`, [id])
-      .catch(error => console.warn('Training audit delivery status could not be saved:', error.code || error.name));
+      .catch(error => logFailure('Training audit delivery status could not be saved:', error));
     return id;
   } catch (error) {
     await db.execute(`UPDATE vuscg_training_audit_exports SET status='failed',updated_at=UTC_TIMESTAMP(6) WHERE export_id=?`, [id]).catch(() => {});

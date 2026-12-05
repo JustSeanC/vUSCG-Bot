@@ -1,3 +1,4 @@
+const { acknowledge, privateReply, runInteraction, logFailure } = require('../utils/interactionResponses');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
 
 function statusSortWeight(codeRaw) {
@@ -73,13 +74,13 @@ async function handlePagination(interaction, dataRows, title, formatRow) {
 
   const collector = message.createMessageComponentCollector({ time: 5 * 60 * 1000 });
 
-  collector.on('collect', async i => {
+  collector.on('collect', i => runInteraction(i, 'Aircraft locations pagination failed', async () => {
     if (i.user.id !== interaction.user.id) {
-      return i.reply({ content: '❌ Only the original requester can use these buttons.', ephemeral: true });
+      return privateReply(i, 'Only the original requester can use these buttons.');
     }
 
-    if (i.customId === 'next') page++;
-    else if (i.customId === 'prev') page--;
+    if (i.customId === 'next' && page < Math.floor((dataRows.length - 1) / pageSize)) page++;
+    else if (i.customId === 'prev' && page > 0) page--;
 
     const newRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -94,11 +95,11 @@ async function handlePagination(interaction, dataRows, title, formatRow) {
         .setDisabled(page >= Math.floor((dataRows.length - 1) / pageSize))
     );
 
-    await i.update({
+    await acknowledge(i, 'update', {
       embeds: [generateEmbed(page)],
       components: [newRow],
     });
-  });
+  }));
 
   collector.on('end', async () => {
     try {
@@ -117,8 +118,8 @@ module.exports = {
 
     const input = interaction.options.getString('search').toUpperCase();
 
+    await acknowledge(interaction, 'deferReply');
     try {
-      await interaction.deferReply();
 
       // 1) Registration lookup (exact match)
       const [regRows] = await db.query(
@@ -259,7 +260,7 @@ module.exports = {
       });
 
     } catch (err) {
-      console.error('❌ Error fetching location info:', err);
+      logFailure('❌ Error fetching location info:', err);
       await interaction.editReply({
         content: '❌ An error occurred while fetching location info.',
       });

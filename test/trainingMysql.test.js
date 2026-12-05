@@ -13,7 +13,7 @@ const qualifications = require('../utils/training/qualifications');
 const dashboard = require('../utils/training/dashboard');
 const { importQualifications } = require('../scripts/import-qualifications');
 const { promoteRank, runGraduations } = require('../utils/training/graduation');
-const { Collection, ChannelType } = require('discord.js');
+const { Collection, ChannelType, MessageFlags } = require('discord.js');
 const { parseInput, importRows } = require('../utils/training/import');
 
 const { saveInstruction, instruction } = require('../utils/training/instructions');
@@ -843,7 +843,7 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
           getSubcommand: () => action, getString: key => values[key] ?? null,
           getBoolean: key => values[key] ?? null, getInteger: key => values[key] ?? null, getUser: key => values[key],
         },
-        deferReply: async ({ ephemeral }) => { assert.equal(ephemeral, true); interaction.deferred = true; },
+        deferReply: async ({ flags }) => { assert.equal(flags, MessageFlags.Ephemeral); interaction.deferred = true; },
         reply: async payload => { log.push(payload); },
         editReply: async payload => {
           log.push(payload);
@@ -1262,7 +1262,8 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     primary[24] = 'YES';
     const csv = Buffer.from([headers.join(','), primary.join(','), '7400,Synthetic,RW/FW,YES,2026-02-01,C03',
       '9997,Unresolved,RW,YES,2026-02-01,C9992', '7400,Synthetic,FW,YES,,,,,,,,,,,,,,,2025-12-31,C7421',
-      '7400,Synthetic,RW,YES,2026-03-01,C03', '7400,Synthetic,RW,YES,,C7421'].join('\n'));
+      '7400,Synthetic,RW,YES,2026-03-01,C03', '7400,Synthetic,RW,YES,,C7421',
+      'invalid,Synthetic trainee without a resolved pilot or program'].join('\n'));
     const snapshot = await parseSnapshot(csv, 'csv');
     const mappings = {
       'LOG:2:flight-2': { instructor: 'C7421', evidence: 'Verified roster archive' },
@@ -1280,6 +1281,8 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal(lookup['LOG:4:flight-1'].status, 'unresolved_pilot');
     assert.equal(lookup['LOG:6:flight-1'].status, 'unresolved_instructor');
     assert.equal(lookup['LOG:7:flight-1'].status, 'missing_date');
+    assert.equal(lookup['LOG:8'].status, 'invalid_pilot_id');
+    assert.equal(lookup['LOG:8'].program, undefined);
     assert.equal(lookup['LOG:2:mr'].status, 'already_qualified');
     assert.equal(lookup['LOG:2:dlq'].status, 'claim_ready');
     const selected = Object.fromEntries(['LOG:2:flight-2','LOG:2:dlq'].map(id => [id, lookup[id].approval]));
@@ -1303,7 +1306,14 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     const restart = await buildPlan(db, snapshot, 'fixture-tracker-2026', mappings);
     assert.equal(restart.rows.find(row => row.sourceId === 'LOG:2:flight-2').status, 'ready');
     const applied = await applyPlan(db, restart, csv, approval);
+    assert.equal(applied.stopped, undefined);
     assert.deepEqual([applied.counts.imported, applied.counts.staged, applied.counts.awaiting_explicit_approval], [1,1,2]);
+    const [unresolved] = await db.query(`SELECT status,public_pilot_id,program_id FROM vuscg_training_tracker_review
+      WHERE dataset=? AND source_id IN ('LOG:3:flight-1','LOG:8') ORDER BY source_id`, [plan.dataset]);
+    assert.deepEqual(unresolved, [
+      { status: 'ambiguous_track', public_pilot_id: 7400, program_id: null },
+      { status: 'invalid_pilot_id', public_pilot_id: null, program_id: null },
+    ]);
     const repeated = await applyPlan(db, await buildPlan(db, snapshot, 'fixture-tracker-2026', mappings), csv, approval);
     assert.equal(repeated.counts.imported ?? 0, 0);
     const [[archive]] = await db.query('SELECT source_bytes FROM vuscg_training_tracker_snapshots');

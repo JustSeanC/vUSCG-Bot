@@ -1,3 +1,5 @@
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags } = require('discord.js');
 const { first, linkedPilot } = require('../utils/training/service');
 const { TrainingError } = require('../utils/training/validation');
 const { saveInstruction } = require('../utils/training/instructions');
@@ -12,16 +14,16 @@ module.exports = {
     const { interaction, db, hasRole, roles } = ctx;
 
     if (!roles.COMMAND_STAFF_ROLE_ID) {
-      return interaction.reply({
+      return acknowledge(interaction, 'reply', {
         content: '❌ Bot misconfiguration: COMMAND_STAFF_ROLE_ID is missing in .env',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     if (!hasRole(roles.COMMAND_STAFF_ROLE_ID)) {
-      return interaction.reply({
+      return acknowledge(interaction, 'reply', {
         content: '❌ You do not have permission to use this command.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -45,7 +47,7 @@ module.exports = {
         await thread.members.add(userId);
         return true;
       } catch (e) {
-        console.warn(`⚠️ Could not add ${userId} to thread ${thread.id}:`, e?.message ?? e);
+        logFailure('Could not add member to the activation thread', e);
         return false;
       }
     };
@@ -103,11 +105,11 @@ const logActivationToRegistrationChannel = async ({
     await registrationChannel.send({ content });
     return 'posted new activation message (original registration post not found)';
   } catch (err) {
-    console.warn('⚠️ Could not log activation to registration channel:', err?.message ?? err);
-    return `failed (${err?.message ?? 'unknown error'})`;
+    logFailure('⚠️ Could not log activation to registration channel:', err);
+    return 'failed';
   }
 };
-    await interaction.deferReply({ ephemeral: true });
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
 
     let connection;
     const locks = [];
@@ -190,19 +192,19 @@ const logActivationToRegistrationChannel = async ({
         try {
           await member.setNickname(nickname);
         } catch (e) {
-          console.warn('⚠️ Nickname set failed:', e?.message ?? e);
+          logFailure('⚠️ Nickname set failed:', e);
         }
 
         try {
           await member.roles.add(CADET_ROLE_ID);
         } catch (e) {
-          console.warn('⚠️ Adding Cadet role failed:', e?.message ?? e);
+          logFailure('⚠️ Adding Cadet role failed:', e);
         }
 
         try {
           await member.roles.remove(GUEST_ROLE_ID);
         } catch (e) {
-          console.warn('⚠️ Removing Guest role failed:', e?.message ?? e);
+          logFailure('⚠️ Removing Guest role failed:', e);
         }
 
         await db.query(
@@ -222,7 +224,7 @@ const logActivationToRegistrationChannel = async ({
             actor: stageActor, interactionId: interaction.id, guildId: interaction.guildId,
           });
         } catch (error) {
-          console.warn('Stage Zero instructions could not be saved:', error.code || error.name);
+          logFailure('Stage Zero instructions could not be saved:', error);
           stageNotice = 'Stage Zero instructions were not queued. Verify migration 008 and the Stage Zero category, then retry activation.';
         }
       }
@@ -280,7 +282,7 @@ await interaction.editReply({ content: activationStatus });
 await activationEnrollment(ctx, { id: rows[0].id, pilot_id: pilotId, discordId: targetUser.id }, activationStatus);
 
     } catch (err) {
-      if (!(err instanceof TrainingError)) console.warn('Activation failed:', err.code || err.name);
+      if (!(err instanceof TrainingError)) logFailure('Activation failed:', err);
       return interaction.editReply({
         content: err instanceof TrainingError ? err.message : 'Activation did not finish. Review the pilot link and private thread before retrying.',
       });

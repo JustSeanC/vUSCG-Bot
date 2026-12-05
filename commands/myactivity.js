@@ -1,4 +1,5 @@
-const { EmbedBuilder } = require('discord.js');
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags, EmbedBuilder } = require('discord.js');
 const config = require('../config/cgasStations');
 const { loadTour, matchStations } = require('../utils/cgas');
 const { resolveCommandPilot, fetchActivity, fetchLifetimeStats, fetchVisitsByCodes, activityStatus, formatMinutes } = require('../utils/pilotStats');
@@ -8,10 +9,10 @@ const unix = date => Math.floor(date.getTime() / 1000);
 module.exports = {
   name: 'myactivity',
   async execute({ interaction, db, hasRole, roles }) {
-    await interaction.deferReply({ ephemeral: true });
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     let pilot;
     try { pilot = await resolveCommandPilot(db, interaction, hasRole, roles); }
-    catch (error) { console.error('Activity pilot lookup failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
+    catch (error) { logFailure('Activity pilot lookup failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
     if (pilot.error === 'conflicting_targets') return interaction.editReply('❌ Choose either `user` or `pilot_id`, not both.');
     if (pilot.error === 'forbidden_target') return interaction.editReply('❌ Only Command Staff and Instructor Pilots may view another pilot.');
     if (pilot.error === 'target_unlinked') return interaction.editReply(`❌ **${pilot.targetName}** is not linked to a phpVMS pilot.`);
@@ -23,7 +24,7 @@ module.exports = {
     try { values = await Promise.all([
       fetchActivity(db, pilot.id), fetchLifetimeStats(db, pilot.id),
       fetchVisitsByCodes(db, pilot.id, tour.valid ? [...new Set(tour.stations.flatMap(s => s.airportCodes))] : []),
-    ]); } catch (error) { console.error('Activity statistics query failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
+    ]); } catch (error) { logFailure('Activity statistics query failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
     const [lastSubmitted, stats, stationVisits] = values;
     const activity = activityStatus(lastSubmitted);
     const completed = tour.valid ? matchStations(tour.stations, stationVisits).filter(s => s.visited).length : 0;

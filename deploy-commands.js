@@ -1,4 +1,5 @@
 const { REST, Routes, SlashCommandBuilder } = require('discord.js');
+const { logFailure } = require('./utils/interactionResponses');
 require('dotenv').config();
 
 const commands = [
@@ -128,7 +129,7 @@ new SlashCommandBuilder()
 // Manual PIREP command
   new SlashCommandBuilder()
   .setName('manualpirep')
-  .setDescription('Create a manual PIREP for yourself (requires a linked Crew Center account)')
+  .setDescription('File a manual PIREP for yourself or, for authorized staff, for another pilot')
   .addStringOption(o => o.setName('registration').setDescription('Aircraft registration (e.g., C6052)').setRequired(true))
   .addStringOption(o => o.setName('dep').setDescription('Departure ICAO').setRequired(true))
   .addStringOption(o => o.setName('arr').setDescription('Arrival ICAO').setRequired(true))
@@ -137,7 +138,9 @@ new SlashCommandBuilder()
   .addNumberOption(o => o.setName('distance_nm').setDescription('Optional distance in NM (overrides auto-calculated distance)').setRequired(false))
 
   .addStringOption(o => o.setName('notes').setDescription('Optional notes').setRequired(false))
-  .addBooleanOption(o => o.setName('relocate').setDescription('Allow native arrival relocation on acceptance? (default true)').setRequired(false))
+  .addBooleanOption(o => o.setName('relocate').setDescription('Allow arrival relocation for self-filing (default yes); unavailable for staff filing'))
+  .addIntegerOption(o => o.setName('pilot').setDescription('Staff filing only: numeric part of the target pilot ID')
+    .setMinValue(1).setMaxValue(4294967295))
   .toJSON(),
 
   new SlashCommandBuilder()
@@ -181,7 +184,7 @@ if (process.argv.includes('--print')) {
       );
       console.log('✅ Slash commands registered.');
     } catch (error) {
-      console.error('❌ Failed to register commands:', error.code || error.name);
+      logFailure('Failed to register commands', error);
       process.exitCode = 1;
     }
   })();

@@ -1,3 +1,5 @@
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags } = require('discord.js');
 module.exports = {
   name: 'forceranksync',
 
@@ -5,14 +7,14 @@ module.exports = {
     const { interaction, db, hasRole, roles } = ctx;
 
     if (!hasRole(roles.COMMAND_STAFF_ROLE_ID)) {
-      return interaction.reply({
+      return acknowledge(interaction, 'reply', {
         content: '❌ You do not have permission to use this command.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
+    await acknowledge(interaction, 'deferReply');
     try {
-      await interaction.deferReply();
 
       const [ranks] = await db.query(
         'SELECT id, hours FROM ranks WHERE id IN (14, 15, 16, 17) ORDER BY hours ASC'
@@ -52,7 +54,7 @@ module.exports = {
       });
 
     } catch (err) {
-      console.error('❌ Error in forceranksync:', err);
+      logFailure('❌ Error in forceranksync:', err);
       await interaction.editReply({
         content: '❌ An error occurred during force rank sync.',
       });

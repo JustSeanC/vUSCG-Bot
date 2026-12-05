@@ -131,7 +131,7 @@ async function saveReview(connection, dataset, row, reference) {
       program_id=IF(status IN ('imported','staged'),program_id,VALUES(program_id)),
       training_date=IF(status IN ('imported','staged'),training_date,VALUES(training_date)),
       status=IF(status IN ('imported','staged'),status,VALUES(status))`,
-  [dataset, row.sourceId, row.pilot, row.program, row.date ?? null, row.kind, row.status, evidence, row.resultId ?? null]);
+  [dataset, row.sourceId, row.pilot ?? null, row.program ?? null, row.date ?? null, row.kind, row.status, evidence, row.resultId ?? null]);
 }
 
 async function applyRow(connection, row, dataset) {

@@ -1,5 +1,6 @@
 // rankSync.js
 // Keeps Discord roles and nicknames in sync with phpVMS rank_id values.
+const { logFailure } = require('./utils/interactionResponses');
 
 // Map phpVMS rank_id → Discord role ID
 const rankRoles = {
@@ -103,7 +104,7 @@ async function syncRanks(client, db, guildId) {
       }
 
     } catch (err) {
-      console.error(`❌ Error syncing pilot ${pilot.pilot_id}:`, err.message);
+      logFailure('Could not synchronize a pilot rank', err);
     }
   }
 

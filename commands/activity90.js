@@ -1,3 +1,5 @@
+const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { MessageFlags } = require('discord.js');
 module.exports = {
   name: 'activity90',
 
@@ -5,15 +7,15 @@ module.exports = {
     const { interaction, db, client, hasRole, roles } = ctx;
 
     if (!hasRole(roles.COMMAND_STAFF_ROLE_ID)) {
-      return interaction.reply({
+      return acknowledge(interaction, 'reply', {
         content: '❌ You do not have permission to use this command.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     const showFullList = interaction.options.getBoolean('show_full_list') ?? true;
 
-    await interaction.deferReply({ ephemeral: true });
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
 
     try {
       const { runActivity90DayReport } = require('../utils/activity90Day');
@@ -33,7 +35,7 @@ module.exports = {
         `✅ 90-day activity report posted. Active: **${result.activeCount}**, Added: **${result.added}**, Removed: **${result.removed}**.`
       );
     } catch (err) {
-      console.error('❌ Error running /activity90:', err);
+      logFailure('❌ Error running /activity90:', err);
       return interaction.editReply('❌ Failed to run 90-day activity report.');
     }
   },

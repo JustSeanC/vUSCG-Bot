@@ -1,4 +1,5 @@
-const { SlashCommandBuilder } = require('discord.js');
+const { acknowledge } = require('../utils/interactionResponses');
+const { MessageFlags, SlashCommandBuilder } = require('discord.js');
 const { openPilotOps } = require('../utils/training/operationsDiscord');
 const { TrainingError } = require('../utils/training/validation');
 const { noMentions } = require('../utils/training/discord');
@@ -15,7 +16,7 @@ async function execute(ctx) {
     return await openPilotOps(ctx);
   } catch (error) {
     if (!(error instanceof TrainingError)) throw error;
-    return ctx.interaction.reply({ content: error.message, ephemeral: true, allowedMentions: noMentions });
+    return acknowledge(ctx.interaction, 'reply', { content: error.message, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
   }
 }
 

@@ -1,3 +1,4 @@
+const { MessageFlags } = require('discord.js');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadTour, completionFromVisits } = require('../utils/cgas');
@@ -196,7 +197,7 @@ test('pagination controls remain owned by the requesting staff member', async ()
   await sendEphemeralPages(interaction, { pageCount: 2, id: 'pages', render: async () => ({ content: 'page' }) });
   let reply;
   await collect({ user: { id: 'pilot-being-viewed' }, reply: async value => { reply = value; } });
-  assert.equal(reply.ephemeral, true);
+  assert.equal(reply.flags, MessageFlags.Ephemeral);
   assert.match(reply.content, /Only the requester/);
 });
 

@@ -1,9 +1,10 @@
+const { acknowledge, logFailure } = require('./interactionResponses');
 const fs = require('fs');
 const { createHash } = require('node:crypto');
 const { createPirepBridge, validPirepId, validReviewRevision } = require('./pirepBridge');
 const { PIREP_STATE, reportUrl, readReport, reportState } = require('./pirepEvidence');
 const { postToTrainingThread } = require('./training/threads');
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { MessageFlags, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 
 const CACHE_PATH = './pending_pireps_cache.json';
 
@@ -20,7 +21,7 @@ function saveCache(obj) {
     fs.writeFileSync(CACHE_PATH + '.tmp', JSON.stringify(obj, null, 2));
     fs.renameSync(CACHE_PATH + '.tmp', CACHE_PATH);
   } catch (e) {
-    console.warn('⚠️ Could not write pending PIREP cache:', e?.message ?? e);
+    logFailure('⚠️ Could not write pending PIREP cache:', e);
   }
 }
 
@@ -188,7 +189,7 @@ async function reconcileCache({ client, db, cache, pirepBaseUrl }) {
     } catch (error) {
       // A retry after a transient error or restart edits the same message.
       if ([10003, 10008].includes(error.code)) delete cache[id];
-      else console.warn('Could not reconcile a PIREP review:', error.code || error.name);
+      else logFailure('Could not reconcile a PIREP review:', error);
     }
   }
 }
@@ -218,7 +219,7 @@ async function tickWatcher(opts) {
       });
     } catch (error) {
       // A send with an uncertain result must not also post to the fallback channel.
-      console.warn('Could not post a PIREP review in its training thread:', error.code || error.name);
+      logFailure('Could not post a PIREP review in its training thread:', error);
       continue;
     }
     if (!message && fallbackChannelId) {
@@ -241,7 +242,7 @@ function startPendingPirepWatcher(opts) {
     try {
       await tickWatcher(opts);
     } catch (error) {
-      console.warn('Pending PIREP watcher tick failed:', error.code || error.name);
+      logFailure('Pending PIREP watcher tick failed:', error);
     } finally {
       running = false;
     }
@@ -252,7 +253,7 @@ function startPendingPirepWatcher(opts) {
 
 async function handlePirepButton(ctx) {
   const { interaction, db, roles, bridge = createPirepBridge() } = ctx;
-  const reply = content => interaction.reply({ content, ephemeral: true });
+  const reply = content => acknowledge(interaction, 'reply', { content, flags: MessageFlags.Ephemeral });
   const [prefix, control, pirepId, token, ...extra] = String(interaction.customId || '').split(':');
   const footer = interaction.message.embeds?.[0]?.footer?.text;
   const legacy = token === undefined && ['approve', 'reject'].includes(control);
@@ -267,12 +268,12 @@ async function handlePirepButton(ctx) {
     return reply('❌ This review button is unavailable or does not match its PIREP.');
   }
 
-  await interaction.deferUpdate();
+  await acknowledge(interaction, 'deferUpdate');
   const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true }).catch(() => null);
   if (!member || ![roles.INSTRUCTOR_PILOT_ROLE_ID, roles.COMMAND_STAFF_ROLE_ID].some(id => id && member.roles.cache.has(id))) {
-    return interaction.followUp({ content: '❌ Your permission to review PIREPs could not be verified.', ephemeral: true });
+    return interaction.followUp({ content: '❌ Your permission to review PIREPs could not be verified.', flags: MessageFlags.Ephemeral });
   }
-  const notify = content => interaction.followUp({ content, ephemeral: true });
+  const notify = content => interaction.followUp({ content, flags: MessageFlags.Ephemeral });
   const refresh = async (expectedRevision, notice) => {
     const [record] = await fetchPendingPireps(db, pirepId);
     const url = reportUrl(pirepId);
@@ -327,7 +328,7 @@ async function handlePirepButton(ctx) {
     }[result.code] ?? 'The bridge is unavailable or the outcome could not be confirmed.';
     return interaction.followUp({
       content: `❌ ${explanation} Check the PIREP in the native phpVMS admin interface before taking action.`,
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
   }
 
@@ -342,7 +343,7 @@ async function handlePirepButton(ctx) {
   } catch {
     return interaction.followUp({
       content: `phpVMS reported ${pirepStateLabel(result.state)}. The review message will reconcile once the persisted state can be shown.`,
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
   }
 }

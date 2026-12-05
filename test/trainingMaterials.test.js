@@ -1,3 +1,4 @@
+const { MessageFlags } = require('discord.js');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { prepareResource, httpsUrl } = require('../utils/training/materials');
@@ -45,7 +46,7 @@ test('configuration command rejects an instructor write before any data access',
     if (saved === undefined) delete process.env.GUILD_ID;
     else process.env.GUILD_ID = saved;
   }
-  assert.equal(responses[0].ephemeral, true);
+  assert.equal(responses[0].flags, MessageFlags.Ephemeral);
   assert.match(responses[0].content, /permission/);
 });
 
