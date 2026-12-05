@@ -84,11 +84,12 @@ test('offline registration preserves existing commands and fails on REST rejecti
     process.env.GUILD_ID = '100000000000000002';
     REST.prototype.put = async (_, request) => {
       const names = request.body.map(command => command.name);
-      for (const name of ['activate','manualpirep','mission','jumpseat','location','myactivity','myairports',
+      for (const name of ['activate','manualpirep','mission','location','myactivity','myairports',
         'mycgas','cgasleaderboard','moveaircraft','activity90','forceranksync','help','training','training-config','qualification']) {
         assert.ok(names.includes(name), name);
       }
       assert.ok(!names.includes('promote'));
+      assert.ok(!names.includes('jumpseat'));
       if (${reject}) throw Object.assign(new Error('private request body'), { code: 'STAGING_FAILURE' });
     };
     require('./deploy-commands');

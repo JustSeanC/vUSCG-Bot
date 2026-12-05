@@ -264,6 +264,11 @@ client.on('interactionCreate', async interaction => {
     });
   }
 
+  if (['manualpirep', 'moveaircraft'].includes(interaction.commandName) &&
+      (!process.env.GUILD_ID || interaction.guildId !== process.env.GUILD_ID)) {
+    return interaction.reply({ content: 'This command is available only in the configured vUSCG server.', ephemeral: true });
+  }
+
   const COMMAND_STAFF_ROLE_ID = process.env.COMMAND_STAFF_ROLE_ID;
   const INSTRUCTOR_PILOT_ROLE_ID = process.env.INSTRUCTOR_PILOT_ROLE_ID;
 

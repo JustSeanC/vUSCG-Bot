@@ -225,68 +225,15 @@ Use `/qualification grant pilot_id:3250 qualification:mr program:rw` or `program
 
 ---
 
-### `/moveaircraft` — Command Staff OR Instructor Pilots
-**Purpose:** Move an aircraft’s **current** location in phpVMS and log it.
+### `/moveaircraft` — Command Staff or Instructor Pilots
 
-**What it does:**
-- Validates the aircraft exists (`aircraft.registration`).
-- Validates the destination airport exists (`airports.icao`).
-- Updates phpVMS:
-  - `aircraft.airport_id` → new airport
-- Logs to ferry list channel:
-  - `USER moved REG from OLD to NEW for REASON`
+Move an unoccupied aircraft through Crew Center's native writer. Provide the aircraft registration, destination airport and reason. Optionally set the aircraft status. The bot posts the committed move to the ferry list channel.
 
-**Options:**
-- `registration` (string)
-- `airport` (string ICAO)
-- `reason` (optional string)
-- `status` (optional) *(if enabled in your code)*
+### `/manualpirep` — Linked pilots
 
----
+File a manual report directly from Discord. Give the aircraft registration, departure and arrival airports, and flight time in formats such as `90`, `90m`, `1.5`, `1.5h`, or `1:30`. Route, notes, distance override and relocation are optional. Crew Center verifies the account link and determines acceptance, credit and movement. A pending report earns credit only after native acceptance.
 
-### `/jumpseat` — Anyone
-**Purpose:** Let a member change their phpVMS “current airport.”
-
-**What it does:**
-- Resolves pilot ID from nickname (`C####`) (or `discord_links` if enabled).
-- Validates destination airport exists (`airports.icao`).
-- Updates phpVMS:
-  - `users.curr_airport_id` → destination
-
-**Options:**
-- `airport` (string ICAO)
-
----
-
-### `/manualpirep` — Anyone (approval based on role)
-**Purpose:** Create a PIREP directly in phpVMS from Discord.
-
-**Approval rules:**
-- If member has **Pilot role** (`ROLEID`) → **auto-approved**
-- If member has **Trainee role** (`ROLEID`) → **pending approval**
-
-**What it does:**
-- Validates:
-  - aircraft exists
-  - departure/arrival airports exist
-- Flight time input supports multiple formats *(if enabled in your code)*:
-  - `1.25` hours → 75 minutes
-  - `1:30` → 90 minutes
-  - `90` → 90 minutes
-- Distance:
-  - can be auto-calculated from airport lat/lon when available
-  - can be overridden by user input
-- Inserts into phpVMS `pireps` with UTC timestamps.
-- Optionally relocates:
-  - `users.curr_airport_id` → arrival
-  - `aircraft.airport_id` → arrival *(usually skipped for retired/scrapped)*
-- Sends:
-  - an ephemeral confirmation to the user
-  - a flight summary post to a log channel
-
-The old manual-report destination was a hard-coded channel (`1219417084652556348`) and the repository does not establish that channel's human-readable identity. Set `MANUAL_PIREP_CHANNEL_ID` to the confirmed destination. Set `CGAS_TOUR_CHANNEL_ID` separately to the confirmed **Mission Notices** channel; the values may be the same after staff confirms that identity.
-
----
+[Operations Center flight command installation and rollout](docs/discord-flight-command-compatibility.md)
 
 ## Background Processes
 

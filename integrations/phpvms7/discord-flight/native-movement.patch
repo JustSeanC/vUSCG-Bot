@@ -1,0 +1,70 @@
+diff --git a/app/Services/PirepService.php b/app/Services/PirepService.php
+--- a/app/Services/PirepService.php
++++ b/app/Services/PirepService.php
+@@ -7,6 +7,7 @@
+ use Modules\OperationsCenter\Legacy\LegacyAuthority;
+ use Modules\OperationsCenter\Completion\ArrivalEvidence;
+ use Modules\OperationsCenter\Movement\MovementGuard;
++use Modules\VuscgCustom\Services\DiscordFlightMovement;
+ use App\Contracts\Service;
+ use App\Events\PirepAccepted;
+ use App\Events\PirepCancelled;
+@@ -55,6 +56,7 @@
+ class PirepService extends Service
+ {
+     public const VUSCG_REVIEW_PROTOCOL = 1;
++    public const VUSCG_DISCORD_FLIGHT_PROTOCOL = 1;
+
+     public function __construct(
+         private readonly AirportRepository $airportRepo,
+@@ -873,17 +875,22 @@
+
+         Log::info('PIREP '.$pirep->id.' state change to ACCEPTED');
+
+-        $fuel_remain = $pirep->block_fuel->internal() - $pirep->fuel_used->internal();
+-        $fuel_on_board = Fuel::make($fuel_remain, config('phpvms.internal_units.fuel'));
++        // Discord manual filing has no fuel measurements. Preserve the native tank state.
++        $fuel_on_board = null;
++        if ($pirep->source_name !== 'Discord Manual' ||
++            ($pirep->getRawOriginal('block_fuel') !== null && $pirep->getRawOriginal('fuel_used') !== null)) {
++            $fuel_remain = $pirep->block_fuel->internal() - $pirep->fuel_used->internal();
++            $fuel_on_board = Fuel::make($fuel_remain, config('phpvms.internal_units.fuel'));
++        }
+
+         // Update the aircraft
+         $pirep->aircraft->flight_time = $pirep->aircraft->flight_time + $pirep->flight_time;
+-        if (MovementGuard::allows($pirep->getConnection(), $pirep->id, 'aircraft', (int) $pirep->aircraft_id,
++        if (DiscordFlightMovement::allows($pirep, 'aircraft', (int) $pirep->aircraft_id,
+             $pirep->aircraft->airport_id, $pirep->arr_airport_id, 'accept:'.self::reviewRevision($pirep))) {
+             $pirep->aircraft->airport_id = $pirep->arr_airport_id;
+             $pirep->aircraft->landing_time = $pirep->updated_at;
+-            if ($pirep->source_name !== 'Operations Center' ||
+-                ($pirep->getRawOriginal('block_fuel') !== null && $pirep->getRawOriginal('fuel_used') !== null)) {
++            if ($fuel_on_board !== null && ($pirep->source_name !== 'Operations Center' ||
++                ($pirep->getRawOriginal('block_fuel') !== null && $pirep->getRawOriginal('fuel_used') !== null))) {
+                 $pirep->aircraft->fuel_onboard = $fuel_on_board;
+             }
+         }
+@@ -944,7 +951,7 @@
+     private function setPilotStateUnderLock(User $pilot, Pirep $pirep): void
+     {
+         $previous_airport = $pilot->curr_airport_id;
+-        if (!MovementGuard::allows($pirep->getConnection(), $pirep->id, 'pilot', (int) $pilot->id,
++        if (!DiscordFlightMovement::allows($pirep, 'pilot', (int) $pilot->id,
+             $previous_airport, $pirep->arr_airport_id, 'accept:'.self::reviewRevision($pirep))) {
+             // The native pilot's credit and rank changes still commit.
+             $this->persistLocked($pilot);
+@@ -1072,11 +1079,11 @@
+         }
+
+         // Retained legacy early diversion uses the same authority as native acceptance.
+-        if (MovementGuard::allows($pirep->getConnection(), $pirep->id, 'aircraft', (int) $aircraft->id,
++        if (DiscordFlightMovement::allows($pirep, 'aircraft', (int) $aircraft->id,
+             $aircraft->airport_id, $diversion_airport->id, 'early-diversion')) {
+             $aircraft->update(['airport_id' => $diversion_airport->id]);
+         }
+-        if (MovementGuard::allows($pirep->getConnection(), $pirep->id, 'pilot', (int) $user->id,
++        if (DiscordFlightMovement::allows($pirep, 'pilot', (int) $user->id,
+             $user->curr_airport_id, $diversion_airport->id, 'early-diversion')) {
+             $user->update(['curr_airport_id' => $diversion_airport->id]);
+         }

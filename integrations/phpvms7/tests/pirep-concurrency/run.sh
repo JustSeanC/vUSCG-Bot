@@ -7,6 +7,8 @@ vendor=$(realpath "${2:?Provide an isolated Composer vendor directory with Illum
 image=${3:-vuscg-php-mysql:local}
 version=${4:-5.7.44}
 case "$version" in 5.7.44|8.4) ;; *) exit 1 ;; esac
+fixture=${6:-ConcurrencyFixture.php}
+case "$fixture" in ConcurrencyFixture.php|DiscordFlightFixture.php) ;; *) exit 1 ;; esac
 
 network=$(docker network create --internal "vuscg-pirep-fixture-$$")
 server=
@@ -35,4 +37,4 @@ if [[ -n ${5:-} ]]; then
 fi
 docker run --rm --network "$network" "${reference[@]}" -v "$repo:/repo:ro" -v "$site:/candidate:ro" -v "$vendor:/vendor:ro" \
   -e PIREP_FIXTURE_AUTOLOAD=/vendor/autoload.php -e PIREP_FIXTURE_SITE=/candidate \
-  "$image" php /repo/integrations/phpvms7/tests/pirep-concurrency/ConcurrencyFixture.php
+  "$image" php "/repo/integrations/phpvms7/tests/pirep-concurrency/$fixture"

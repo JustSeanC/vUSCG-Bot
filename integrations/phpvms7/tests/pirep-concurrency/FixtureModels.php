@@ -23,8 +23,8 @@ namespace App\Models\Enums {
     class PirepStatus { public const ARRIVED = 'ARR', CANCELLED = 'CNL', PAUSED = 'PAU'; }
     class PirepSource { public const ACARS = 1, MANUAL = 0; }
     class AcarsType { public const ROUTE = 1; }
-    class AircraftStatus { public const ACTIVE = 'A'; }
-    class UserState { public const DELETED = 99; }
+    class AircraftStatus { public const ACTIVE = 'A', RETIRED = 'R', SCRAPPED = 'C', WRITTEN_OFF = 'W'; }
+    class UserState { public const ACTIVE = 1, ON_LEAVE = 2, DELETED = 99; }
 }
 
 namespace App\Models {
@@ -42,8 +42,10 @@ namespace App\Models {
         public $timestamps = true;
         public static $cancel_states = [2, 3, 4, 6];
         protected $casts = ['block_on_time' => 'datetime', 'submitted_at' => 'datetime'];
+        protected static function booted(): void { static::creating(function ($report): void { $report->id ??= bin2hex(random_bytes(12)); }); }
         public function aircraft() { return $this->belongsTo(Aircraft::class); }
         public function user() { return $this->belongsTo(User::class); }
+        public function setDistanceAttribute($value) { $this->attributes['distance'] = $value?->amount; }
         public function getFlightAttribute() { return null; }
         public function getSimbriefAttribute() { return null; }
         public function getBlockFuelAttribute($value) { return new \App\Support\Units\Fuel($value); }
@@ -51,6 +53,7 @@ namespace App\Models {
         public function getReadOnlyAttribute() { return in_array($this->state, self::$cancel_states, true); }
     }
     class User extends Record {
+        public function roles() { return $this->belongsToMany(Role::class, 'role_user'); }
         public function rank() { return $this->belongsTo(Rank::class); }
         public function notify($message) {
             if (DB::transactionLevel() !== 0) {
@@ -59,6 +62,10 @@ namespace App\Models {
             DB::table('fixture_external')->insert(['kind' => $message->kind, 'pirep_id' => $message->pirep->getKey()]);
         }
     }
+    class Role extends Record {}
+    class Airline extends Record {}
+    class Airport extends Record { public $incrementing = false; protected $keyType = 'string'; }
+    class PirepField extends Record {}
     class Rank extends Record {
         protected $casts = ['auto_promote' => 'boolean'];
     }
@@ -84,6 +91,7 @@ namespace App\Models {
 }
 
 namespace App\Support\Units {
+    class Distance { public function __construct(public float $amount, string $unit) {} }
     class Fuel {
         public function __construct(private int $amount) {}
         public static function make($amount, $unit): self { return new self($amount); }

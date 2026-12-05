@@ -48,7 +48,7 @@ const commands = [
 
 new SlashCommandBuilder()
   .setName('moveaircraft')
-  .setDescription('Move an aircraft to a new current location (command staff only)')
+  .setDescription('Move an aircraft to a new current location (Command Staff or Instructor Pilot)')
   .addStringOption(option =>
     option.setName('registration')
       .setDescription('Aircraft registration (e.g., C6052)')
@@ -125,19 +125,10 @@ new SlashCommandBuilder()
   .toJSON(),
 
 // Jumpseat command
-new SlashCommandBuilder()
-  .setName('jumpseat')
-  .setDescription('Jumpseat yourself to another airport (updates your current location)')
-  .addStringOption(option =>
-    option.setName('airport')
-      .setDescription('Destination ICAO (must exist in phpVMS airports table)')
-      .setRequired(true)
-  )
-  .toJSON(),
 // Manual PIREP command
   new SlashCommandBuilder()
   .setName('manualpirep')
-  .setDescription('Create a manual PIREP for yourself (uses your linked Pilot ID / nickname)')
+  .setDescription('Create a manual PIREP for yourself (requires a linked Crew Center account)')
   .addStringOption(o => o.setName('registration').setDescription('Aircraft registration (e.g., C6052)').setRequired(true))
   .addStringOption(o => o.setName('dep').setDescription('Departure ICAO').setRequired(true))
   .addStringOption(o => o.setName('arr').setDescription('Arrival ICAO').setRequired(true))
@@ -146,7 +137,7 @@ new SlashCommandBuilder()
   .addNumberOption(o => o.setName('distance_nm').setDescription('Optional distance in NM (overrides auto-calculated distance)').setRequired(false))
 
   .addStringOption(o => o.setName('notes').setDescription('Optional notes').setRequired(false))
-  .addBooleanOption(o => o.setName('relocate').setDescription('Move pilot + aircraft to ARR after filing? (default true)').setRequired(false))
+  .addBooleanOption(o => o.setName('relocate').setDescription('Allow native arrival relocation on acceptance? (default true)').setRequired(false))
   .toJSON(),
 
   new SlashCommandBuilder()

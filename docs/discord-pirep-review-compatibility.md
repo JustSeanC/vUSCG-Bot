@@ -69,12 +69,4 @@ done
 
 The native-source fixture exercises signed approval and rejection, duplicates, Crew Center races, stale edits, HMAC/replay, lock timeouts, native counters, finance, awards, rollback and after-commit notifications on disposable MySQL. The optional pinned Operations Center policy exercises initial enrollment and linked-training holds. These fixtures use synthetic models, data and external delivery. They do not certify installed SmartCARS, P16 movements, additional installed listeners, Discord delivery or the production Training Manager configuration. The available repaired service matched the P12 baseline checksum, and the service-only P12–P16 patch sequence was checked. The complete installed native patch set was unavailable, including the DisposableBasic `Pirep_Filed.php` input needed for the full P14 apply check. Verify the entire installed chain, including P19B.1, before official enablement.
 
-Three existing commands still bypass the shared native writer and remain a separate release blocker. Under the P15 grant boundary their native SQL should be denied. Verify those denials and keep the workflows unavailable in Discord until each has a supported replacement. Keep native review and supported filings and staff movement available through Crew Center.
-
-| Command | Incompatible write | Required approved route |
-| --- | --- | --- |
-| [`/manualpirep`](../commands/manualpirep.js) | Inserts into `pireps` and can write pilot and aircraft locations | Native locked manual filing with scoped disposition and movement |
-| [`/moveaircraft`](../commands/moveaircraft.js) | Updates aircraft airport and optionally status directly | Native staff relocation with occupancy and movement checks |
-| [`/jumpseat`](../commands/jumpseat.js) | Writes the pilot's airport directly | Native pilot relocation with participant locking and movement tracking |
-
-The compatibility update leaves production decisions and official Operations Center flight capabilities at their existing gate settings.
+The follow-up flight command compatibility release replaces direct Discord writes for manual filing and aircraft relocation, and retires the Discord jumpseat command. Verify the coordinated release and removal of the bot's native write grants before enabling official Operations Center flight capabilities. [Flight command deployment handoff](discord-flight-command-compatibility.md)

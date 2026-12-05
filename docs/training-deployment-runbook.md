@@ -107,7 +107,7 @@ Capture the exact build, schema, fixture IDs, role used, before/after counters, 
 | Fixed Wing and senior rank | Grant FW MR to the same pilot and a separate senior pilot. Verify FW_CG before FWTRN removal, existing RW designations, unchanged LTJG and senior ranks, and no duplicate announcement. |
 | Specialty and IP | BLACKJACK award 8 plus INTAPP, MQ9 inventory-verified award plus UAV, HITRON award 7 and unchanged ratings, DLQ unchanged ratings. Refuse an Instructor Pilot's IP grant and every instructor revocation. Command Staff grants IP and verifies the existing native role and permissions. |
 | Revocation and recovery | Preserve preexisting native assignments and previously earned rank. Verify a missing mapping, disabled lane, wrong identity, DB or Discord outage and ambiguous send. Confirm visible retry and recovery. Stage reviewed synthetic historical rows and verify no external work. |
-| Existing workflows | Verify /activate, /manualpirep, /mission, /jumpseat, /location, /myactivity, /myairports, /mycgas, /cgasleaderboard, /moveaircraft, /activity90, /forceranksync and /help with staging fixtures and settings. Check hourly rank sync and CGAS announcements/awards. |
+| Existing workflows | Verify /activate, /manualpirep, /mission, /location, /myactivity, /myairports, /mycgas, /cgasleaderboard, /moveaircraft, /activity90, /forceranksync and /help with staging fixtures and settings. Check hourly rank sync and CGAS announcements/awards. |
 
 ### Native accounting tests
 
