@@ -79,11 +79,14 @@ function checkEnrollment(enrollment) {
   if (!enrollment?.active) throw new TrainingError('This pilot needs an active enrollment in that program. Ask Command Staff to use /training enroll.');
 }
 
-async function acceptedPilot(db, id, expected, lock = false) {
+async function reviewablePilot(db, id, expected, lock = false) {
   if (!validPirepId(id)) throw new TrainingError('Enter a valid PIREP ID.');
   const report = await readReport(db, id, { lock });
   if (!report || report.deleted_at != null) throw new TrainingError('That PIREP is missing or was deleted.');
-  if (reportState(report) !== PIREP_STATE.ACCEPTED) throw new TrainingError('Only an accepted PIREP can be linked to training.');
+  const state = reportState(report);
+  if (state !== PIREP_STATE.ACCEPTED && (state !== PIREP_STATE.PENDING || Number(report.vuscg_filing_pending) !== 0)) {
+    throw new TrainingError('Link a submitted PIREP that is pending or accepted.');
+  }
   if (!report.user_id || !report.pilot_id) throw new TrainingError('The PIREP has no valid phpVMS pilot.');
   if (expected && (String(expected.id) !== report.user_id || String(expected.pilot_id) !== String(report.pilot_id))) {
     throw new TrainingError('That PIREP belongs to a different pilot or its pilot mapping has changed.');
@@ -94,8 +97,8 @@ async function acceptedPilot(db, id, expected, lock = false) {
 async function previewEvaluation(db, pilotId, input) {
   const data = evaluation(input);
   const pirepId = input.pirepId ?? null;
-  const pilot = pilotId == null && pirepId ? await acceptedPilot(db, pirepId) : await findPilot(db, pilotId);
-  if (pirepId !== null && pilotId != null) await acceptedPilot(db, pirepId, pilot);
+  const pilot = pilotId == null && pirepId ? await reviewablePilot(db, pirepId) : await findPilot(db, pilotId);
+  if (pirepId !== null && pilotId != null) await reviewablePilot(db, pirepId, pilot);
   data.pirepId = pirepId;
   const lesson = await getLesson(db, data.programId, data.lessonId);
   checkEnrollment(await booking(db, pilot.id, data.programId));
@@ -227,7 +230,7 @@ async function writeRecord(connection, record, { allowRepeat = false, tracker = 
   }
   await getLesson(connection, record.programId, record.lessonId, tracker || record.source === 'pirep');
   if (record.source === 'pirep') {
-    await acceptedPilot(connection, record.pirepId, { id: record.userId, pilot_id: record.publicId }, true);
+    await reviewablePilot(connection, record.pirepId, { id: record.userId, pilot_id: record.publicId }, true);
     const duplicate = await first(connection, `SELECT record_id FROM vuscg_training_records
       WHERE user_id = ? AND program_id = ? AND lesson_id = ? AND pirep_id = ? AND outcome = ?
         AND active_pirep_evaluation = 1`,
@@ -375,6 +378,6 @@ async function history(db, userId, limit, offset) {
 }
 
 module.exports = {
-  first, transaction, findPilot, linkedPilot, linkedDiscordForPilot, getProgram, acceptedPilot, previewEvaluation, setEnrollment, writeEnrollment, prepareRecord, inspectImport,
+  first, transaction, findPilot, linkedPilot, linkedDiscordForPilot, getProgram, reviewablePilot, previewEvaluation, setEnrollment, writeEnrollment, prepareRecord, inspectImport,
   createRecord, inspectTrackerRecord, writeTrackerRecord, getRecord, voidRecord, progress, summarizeProgress, history, enrollment: booking,
 };

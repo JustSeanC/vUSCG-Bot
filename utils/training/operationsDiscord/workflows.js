@@ -28,7 +28,7 @@ function choose(state, { title, prompt, options, back }, run, page = 0) {
 }
 
 async function evaluate(state, pirepId) {
-  if (pirepId) await training.acceptedPilot(state.db, pirepId, state.pilot);
+  if (pirepId) await training.reviewablePilot(state.db, pirepId, state.pilot);
   const tracks = (await training.progress(state.db, state.pilot.id))
     .filter(track => track.active && (track.completed.length || track.remaining.length));
   const title = `Record evaluation · ${pilotLabel(state.pilot)}`;
@@ -56,11 +56,11 @@ function outcome(state, track, lesson, pirepId) {
 function evaluationDetails(state, track, lesson, result, pirepId) {
   const fields = [plain('date', 'Training date YYYY-MM-DD', 10), noteField('Private instructor comments'),
     plain('duration', 'Recorded training minutes', 4)];
-  if (!pirepId) fields.push(plain('pirep', 'Optional accepted PIREP ID', 64));
+  if (!pirepId) fields.push(plain('pirep', 'Optional submitted PIREP ID', 64));
   const review = details => reviewEvaluation(state, track, lesson, result, pirepId, details);
   const embed = card('Evaluation details').setDescription([
     pilotLabel(state.pilot), `${safe(track.name)} · ${safe(lesson.name)} · ${OUTCOMES[result]}`,
-    pirepId && `Accepted PIREP: ${pirepReference(pirepId)}`,
+    pirepId && `Submitted PIREP: ${pirepReference(pirepId)}`,
     'Add optional details or continue with today’s UTC date.',
   ].filter(Boolean).join('\n'));
   const view = screen(state, embed, { back: () => outcome(state, track, lesson, pirepId) });

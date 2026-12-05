@@ -188,10 +188,10 @@ test('a target remap and an expired interaction cannot retarget an existing dash
   assert.match(next.replies.at(-1).content, /expired/);
 });
 
-test('PIREP Record Training shares guided evaluation and locks the accepted report to that pilot', async t => {
+test('PIREP Record Training shares guided evaluation and locks the submitted report to that pilot', async t => {
   const h = harness('manage');
   setup(t, h);
-  t.mock.method(service, 'acceptedPilot', async (_db, id, expected) => {
+  t.mock.method(service, 'reviewablePilot', async (_db, id, expected) => {
     assert.equal(id, pirep);
     if (expected) assert.equal(expected.id, pilot.id);
     return pilot;
@@ -231,16 +231,16 @@ test('invalid PIREP messages and an acceptance change at commit fail safely', as
   await handlePirepTraining(h.ctx);
   assert.match(h.replies.at(-1).content, /matching PIREP/);
   h.message.embeds[0].footer.text = `PIREP: ${pirep}`;
-  t.mock.method(service, 'acceptedPilot', async () => pilot);
+  t.mock.method(service, 'reviewablePilot', async () => pilot);
   t.mock.method(service, 'previewEvaluation', async (_db, id, input) => ({
     pilot, lesson, data: { ...input, date: '2025-11-09', comments: '' },
   }));
-  t.mock.method(service, 'createRecord', async () => { throw new TrainingError('Only an accepted PIREP can be linked to training.'); });
+  t.mock.method(service, 'createRecord', async () => { throw new TrainingError('Link a submitted PIREP that is pending or accepted.'); });
   await handlePirepTraining(h.ctx);
   await chooseEvaluation(h);
   await h.click('Review Evaluation');
   await h.click('Save Evaluation');
-  assert.match(h.renders.at(-1).content, /Only an accepted PIREP/);
+  assert.match(h.renders.at(-1).content, /submitted PIREP/);
 });
 
 test('the dashboard filters grants by role and confirms VIP through the existing audit service', async t => {

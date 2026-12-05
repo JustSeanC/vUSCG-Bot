@@ -158,7 +158,7 @@ test('unconfirmed decisions leave buttons in place and point to phpVMS', async (
   assert.match(context.calls[2][1].content, /native phpVMS admin/);
 });
 
-test('pending watcher still posts Approve, Deny, and View in the trainee thread', async t => {
+test('pending watcher posts approval and training controls in the trainee thread', async t => {
   const fs = require('node:fs');
   const longId = 'a'.repeat(64);
   let cache;
@@ -192,7 +192,7 @@ test('pending watcher still posts Approve, Deny, and View in the trainee thread'
     trainingChannelId: 'training',
     pirepBaseUrl: 'https://example.test/pireps',
   });
-  assert.deepEqual(message.components[0].toJSON().components.map(button => button.label), ['Approve', 'Deny', 'View']);
+  assert.deepEqual(message.components[0].toJSON().components.map(button => button.label), ['Approve', 'Deny', 'Record Training', 'View']);
   assert.equal(message.components[0].toJSON().components[0].custom_id, `pirep:a:${longId}:${token(revision)}`);
   assert.ok(message.components[0].toJSON().components[0].custom_id.length <= 100);
   assert.deepEqual(cache, { [longId]: { channelId: 'thread', messageId: 'message' } });
@@ -282,6 +282,20 @@ test('a disabled decision never simulates a resolution', async () => {
   await handlePirepButton(context);
   assert.deepEqual(context.calls.map(([call]) => call), ['defer', 'decision', 'followUp']);
   assert.match(context.calls.at(-1)[1].content, /Approval through Discord is disabled/);
+});
+
+test('missing training evidence refreshes the pending card with a record action', async () => {
+  const context = interactionContext(true, {});
+  const query = context.db.query;
+  context.db.query = async (sql, params) => {
+    if (!sql.includes('p.vuscg_review_revision')) return query(sql, params);
+    return [[{ pirep_id: id, vuscg_review_revision: revision, dpt_airport_id: 'KAST', arr_airport_id: 'KACV' }]];
+  };
+  context.bridge = client(async () => reply(409, 'training_record_required', 1, revision));
+  await handlePirepButton(context);
+  const [, message] = context.calls.find(([call]) => call === 'edit');
+  assert.ok(message.components[0].toJSON().components.some(button => button.custom_id === `pirep-training:${id}`));
+  assert.match(context.calls.at(-1)[1].content, /completed evaluation.*click Approve again/);
 });
 
 test('missing and malformed revisions never send a decision', async () => {

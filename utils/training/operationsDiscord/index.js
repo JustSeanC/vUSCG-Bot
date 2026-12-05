@@ -23,7 +23,7 @@ async function openPilotOps(ctx) {
 function openPirepEvaluation(ctx, pirepId) {
   return open(context(ctx), async state => {
     checkRate(ctx.interaction.user.id);
-    await pilot.target(state, await training.acceptedPilot(ctx.db, pirepId));
+    await pilot.target(state, await training.reviewablePilot(ctx.db, pirepId));
     return evaluate(state, pirepId);
   }, recover);
 }

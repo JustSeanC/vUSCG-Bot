@@ -16,7 +16,7 @@ function reportUrl(id, base = process.env.PIREP_BASE_URL || 'https://crew.vuscg.
 
 async function readReport(db, id, { lock = false } = {}) {
   if (!validPirepId(id)) return null;
-  const [rows] = await db.execute(`SELECT p.id, p.state, p.deleted_at, CAST(u.id AS CHAR) AS user_id,
+  const [rows] = await db.execute(`SELECT p.id, p.state, p.deleted_at, p.vuscg_filing_pending, CAST(u.id AS CHAR) AS user_id,
     u.pilot_id, u.name FROM pireps p LEFT JOIN users u ON u.id = p.user_id
     WHERE p.id = ?${lock ? ' LOCK IN SHARE MODE' : ''}`, [id]);
   const report = rows[0];

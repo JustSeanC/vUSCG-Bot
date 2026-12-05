@@ -54,14 +54,15 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
   await db.query(`
     CREATE TABLE users (id INT UNSIGNED PRIMARY KEY, pilot_id INT UNSIGNED NOT NULL UNIQUE, name VARCHAR(80), flight_time INT);
     CREATE TABLE pireps (
-      id VARCHAR(64) PRIMARY KEY, user_id INT UNSIGNED, state INT, deleted_at DATETIME NULL
+      id VARCHAR(64) PRIMARY KEY, user_id INT UNSIGNED, state INT, deleted_at DATETIME NULL, vuscg_filing_pending TINYINT NOT NULL DEFAULT 0
     );
     CREATE TABLE discord_links (discord_id VARCHAR(20) PRIMARY KEY, pilot_id INT UNSIGNED NOT NULL);
     INSERT INTO users VALUES (10, 3250, 'Example Pilot', 105), (30, 11, 'Example Instructor', 200);
     INSERT INTO discord_links VALUES ('123456789012345678', 11);
-    INSERT INTO pireps VALUES ('AbC-3250', 10, 2, NULL), ('Rejected', 10, 6, NULL), ('Pending', 10, 1, NULL),
+    INSERT INTO pireps (id, user_id, state, deleted_at) VALUES ('AbC-3250', 10, 2, NULL), ('Rejected', 10, 6, NULL), ('Pending', 10, 1, NULL),
       ('Deleted', 10, 2, UTC_TIMESTAMP()), ('Reassigned', 10, 2, NULL), ('OtherPilot', 30, 2, NULL),
       ('Changing', 10, 2, NULL);
+    INSERT INTO pireps (id, user_id, state, vuscg_filing_pending) VALUES ('Filing', 10, 1, 1), ('Paused', 10, 7, 0);
   `);
   for (const file of ['001_cgas_tour.sql', '002_cgas_historical_announcements.sql', '003_cgas_phpvms_awards.sql']) {
     await db.query(await sql('migrations/' + file));
@@ -267,13 +268,15 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.ok((await training.history(db, pilot.id, 10, 0)).some(row => row.source === 'import'));
     for (const [id, error] of [
       ['AbC/3250', /valid PIREP ID/], ['Missing', /missing or was deleted/], ['abc-3250', /missing or was deleted/],
-      ['Rejected', /Only an accepted PIREP/], ['Pending', /Only an accepted PIREP/],
+      ['Rejected', /submitted PIREP/], ['Filing', /submitted PIREP/], ['Paused', /submitted PIREP/],
       ['Deleted', /missing or was deleted/], ['OtherPilot', /different pilot/],
     ]) {
       await assert.rejects(training.previewEvaluation(db, 3250, { ...input, programId: 'fw', pirepId: id }), error);
     }
     const preview = await training.previewEvaluation(db, null, { ...input, programId: 'fw', pirepId: 'AbC-3250' });
     assert.equal(preview.pilot.id, '10');
+    const pending = await training.previewEvaluation(db, null, { ...input, programId: 'fw', pirepId: 'Pending' });
+    assert.equal(pending.pilot.id, '10');
   });
 
   await t.test('record and void audit constraints reject invalid SQL writes without changing history', async () => {
@@ -353,7 +356,7 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
 
   await t.test('transaction rechecks report state, owner, enrollment and lesson after preview', async () => {
     for (const [i, report, mutation, expected] of [
-      [11, 'Changing', 'UPDATE pireps SET state = 6 WHERE id = ?', /Only an accepted PIREP/],
+      [11, 'Changing', 'UPDATE pireps SET state = 6 WHERE id = ?', /submitted PIREP/],
       [12, 'Reassigned', 'UPDATE pireps SET user_id = 30 WHERE id = ?', /different pilot/],
     ]) {
       await training.previewEvaluation(db, 3250, { ...input, programId: 'fw', pirepId: report });
@@ -1348,6 +1351,25 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     const [[{ corrections }]] = await db.execute('SELECT COUNT(*) AS corrections FROM vuscg_training_duration_changes WHERE record_id=?', [mutable.recordId]);
     assert.equal(corrections, 2);
     assert.equal((await durationRecord(db, mutable.recordId)).duration_minutes, null);
+  });
+
+  await t.test('three pending reports can receive out-of-order and repeated lesson evaluations', async () => {
+    await db.execute("INSERT INTO users (id, pilot_id, name, flight_time) VALUES (7450, 7450, 'Self-paced fixture', 0)");
+    const trainee = await training.findPilot(db, '7450');
+    await training.setEnrollment(db, { userId: trainee.id, programId: 'rw', active: true, actor });
+    await db.execute("INSERT INTO pireps (id, user_id, state) VALUES ('TRAIN-A',7450,1), ('TRAIN-B',7450,1), ('TRAIN-C',7450,1)");
+    for (const [index, pirepId, outcome] of [[1, 'TRAIN-C', 'passed'], [2, 'TRAIN-A', 'needs_training'], [3, 'TRAIN-B', 'passed']]) {
+      const preview = await training.previewEvaluation(db, 7450, { ...input, programId: 'rw', lessonId: 'flight-1', pirepId, outcome });
+      const prepared = training.prepareRecord(trainee, { ...preview.data, pirepId }, {
+        source: 'pirep', interactionId: `28000000000000002${index}`, actor,
+      });
+      assert.equal((await training.createRecord(db, prepared)).created, true);
+      assert.equal((await training.createRecord(db, prepared)).created, false);
+    }
+    const [[result]] = await db.execute("SELECT COUNT(*) AS reports FROM pireps WHERE user_id = 7450 AND state = 1");
+    assert.equal(result.reports, 3);
+    const [[qualification]] = await db.execute('SELECT COUNT(*) AS grants FROM vuscg_training_qualification_status WHERE user_id = 7450');
+    assert.equal(qualification.grants, 0);
   });
 
 });

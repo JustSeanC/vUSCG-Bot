@@ -45,7 +45,7 @@ function createPirepBridge({
       if (response.status === 503 && ['disabled', 'busy'].includes(result.code)) return { code: result.code };
       if (!Number.isInteger(result.state) || result.state < 0 || result.state > 7) return { code: 'uncertain' };
       if (operation === 'decision' && response.status === 409 &&
-          ['stale', 'training_review'].includes(result.code) && result.state === 1 &&
+          ['stale', 'training_record_required', 'native_review', 'training_review'].includes(result.code) && result.state === 1 &&
           validReviewRevision(result.revision)) return result;
       if (operation === 'status' && response.ok && result.code === 'status') return result;
       if (operation === 'decision' && response.status === 409 && result.code === 'not_pending' &&

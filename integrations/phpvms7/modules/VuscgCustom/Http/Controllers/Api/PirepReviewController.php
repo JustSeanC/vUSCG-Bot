@@ -2,6 +2,7 @@
 
 namespace Modules\VuscgCustom\Http\Controllers\Api;
 
+use App\Exceptions\PirepError;
 use App\Models\Enums\PirepState;
 use App\Models\Pirep;
 use App\Services\PirepService;
@@ -13,7 +14,6 @@ use Illuminate\Support\Facades\Log;
 use JsonException;
 use Modules\OperationsCenter\Access\BoundaryFailure;
 use Modules\OperationsCenter\Flight\FlightGate;
-use Modules\OperationsCenter\Flight\TrainingReview;
 use Modules\VuscgCustom\Services\PirepDecisionGate;
 
 class PirepReviewController
@@ -118,6 +118,11 @@ class PirepReviewController
         }
 
         $target = $action === 'approve' ? PirepState::ACCEPTED : PirepState::REJECTED;
+        if ($target === PirepState::ACCEPTED && class_exists(FlightGate::class) && FlightGate::enabled()
+            && (!defined(PirepService::class.'::VUSCG_TRAINING_REVIEW_PROTOCOL')
+                || constant(PirepService::class.'::VUSCG_TRAINING_REVIEW_PROTOCOL') !== 1)) {
+            return $this->result('disabled', $id, null, 503);
+        }
         $ownsTransaction = $connection->transactionLevel() === 0;
         try {
             $service = app(PirepService::class);
@@ -135,29 +140,18 @@ class PirepReviewController
                         return [$locked, 'stale', 409];
                     }
 
-                    if ($target === PirepState::ACCEPTED && class_exists(FlightGate::class) && FlightGate::enabled()) {
-                        // Enrollment mutations share the pilot lock. Take it in native
-                        // report → pilot order before reading the manual-review policy.
-                        $pilot = $locked->user();
-                        if ($pilot->getRelated()->getConnection() !== $locked->getConnection()) {
-                            throw new \RuntimeException('Training review must use the native primary connection.');
-                        }
-                        $pilot->lockForUpdate()->firstOrFail();
-                        try {
-                            // Preserve Crew Center manual review for initial trainees and native holds.
-                            if (TrainingReview::needsManual($locked->getConnection(), (int) $locked->user_id,
-                                $id, $locked->event_id !== null)) {
-                                return [$locked, 'training_review', 409];
-                            }
-                        } catch (BoundaryFailure $error) {
-                            if ($error->problemCode !== 'LEGACY_TRAINING_HOLD') {
-                                throw $error;
-                            }
-                            return [$locked, 'training_review', 409];
-                        }
+                    try {
+                        [$pirep, $changed] = $service->review($id, $target, $revision);
+                    } catch (BoundaryFailure $error) {
+                        return match ($error->problemCode) {
+                            'TRAINING_RECORD_REQUIRED' => [$locked, 'training_record_required', 409],
+                            'LEGACY_TRAINING_HOLD' => [$locked, 'native_review', 409],
+                            default => throw $error,
+                        };
+                    } catch (PirepError) {
+                        return [$locked, 'native_review', 409];
                     }
 
-                    [$pirep, $changed] = $service->review($id, $target, $revision);
                     if (!$changed) {
                         return [$pirep, 'busy', 503];
                     }

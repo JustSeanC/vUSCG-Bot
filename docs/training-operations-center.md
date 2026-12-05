@@ -17,7 +17,7 @@ Roster follow-up means an active enrollment has no effective evaluation or has r
 3. Review the pilot, lesson, date, and outcome, then choose **Save Evaluation**. Review history before choosing **Mark Intentional Repeat** for a standalone attempt. An accepted PIREP allows one effective record per lesson and outcome.
 4. Choose **View Training Progress** or return to the pilot dashboard. Progress shows existing lesson credit and the latest effective evaluation for each lesson. History includes voided records and private comments. Routine trainee-thread updates include the outcome and instructor identity.
 
-After normal PIREP approval persists in phpVMS, the Discord **Record Training** button opens the same evaluation screen with the pilot and exact report preselected. The report must still be accepted and owned by that pilot when saving. Approving a PIREP by itself applies native flight accounting as before and leaves training and qualifications unchanged.
+The Discord **Record Training** button opens the evaluation screen with the pilot and exact submitted report preselected. It is available on pending and accepted reports. The same report must still be owned by that pilot when saving. The instructor can save the evaluation before approval. Native approval applies flight accounting and leaves training qualifications unchanged.
 
 ## Record a qualification
 

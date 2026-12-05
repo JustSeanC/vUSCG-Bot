@@ -101,6 +101,8 @@ function pendingMessage(rec, url, vatsimStatsBaseUrl = process.env.VATSIM_STATS_
       new ButtonBuilder().setCustomId(`pirep:r:${rec.pirep_id}:${token}`).setLabel('Deny').setStyle(ButtonStyle.Danger),
     );
   }
+  row.addComponents(new ButtonBuilder().setCustomId(`pirep-training:${rec.pirep_id}`)
+    .setLabel('Record Training').setStyle(ButtonStyle.Primary));
   row.addComponents(new ButtonBuilder().setLabel('View').setStyle(ButtonStyle.Link).setURL(url));
   return { embeds: [buildPendingEmbed(rec, url, stats)], components: [row], allowedMentions: { parse: [] } };
 }
@@ -142,7 +144,7 @@ async function fetchPendingPireps(db, id) {
       ON ufv.user_id = u.id
      AND ufv.user_field_id = 1
 
-    WHERE p.state = ? AND p.deleted_at IS NULL${id ? ' AND p.id = ?' : ''}
+    WHERE p.state = ? AND p.vuscg_filing_pending = 0 AND p.deleted_at IS NULL${id ? ' AND p.id = ?' : ''}
     ORDER BY p.submitted_at DESC
     LIMIT 50
   `;
@@ -271,7 +273,7 @@ async function handlePirepButton(ctx) {
     return interaction.followUp({ content: '❌ Your permission to review PIREPs could not be verified.', ephemeral: true });
   }
   const notify = content => interaction.followUp({ content, ephemeral: true });
-  const refresh = async (expectedRevision) => {
+  const refresh = async (expectedRevision, notice) => {
     const [record] = await fetchPendingPireps(db, pirepId);
     const url = reportUrl(pirepId);
     if (record?.pirep_id === pirepId && url) {
@@ -280,18 +282,18 @@ async function handlePirepButton(ctx) {
         return notify('The current review could not be loaded. Open the PIREP in phpVMS to verify its state.');
       }
       await interaction.editReply(pendingMessage(record, url));
-      return notify('The pending report has been refreshed. Review the updated details and click again to decide.');
+      return notify(notice ?? 'The pending report has been refreshed. Review the updated details and click again to decide.');
     }
     const state = reportState(await readReport(db, pirepId));
     if (state === PIREP_STATE.PENDING) return notify('The pending review could not be refreshed. Open the PIREP in phpVMS.');
     await interaction.editReply(resolvedMessage(interaction.message, pirepId, state));
     return notify(`The report is now ${pirepStateLabel(state)}.`);
   };
-  const refreshSafely = async expectedRevision => {
+  const refreshSafely = async (expectedRevision, notice) => {
     try {
-      await refresh(expectedRevision);
+      await refresh(expectedRevision, notice);
     } catch {
-      await notify('The report could not be refreshed. Open the PIREP in phpVMS to verify its state.');
+      await notify(notice ?? 'The report could not be refreshed. Open the PIREP in phpVMS to verify its state.');
     }
   };
   if (legacy) return refreshSafely();
@@ -307,6 +309,8 @@ async function handlePirepButton(ctx) {
   }
 
   const result = await bridge.decide(pirepId, action, reviewer, revision);
+  if (result.code === 'training_record_required') return refreshSafely(result.revision,
+    'Record a completed evaluation for this PIREP with Record Training or `/training record`, then click Approve again.');
   if (result.code === 'stale' || (result.code === 'reconciled' && result.state === PIREP_STATE.PENDING &&
       validReviewRevision(result.revision) && result.revision !== revision)) return refreshSafely(result.revision);
   const resolved = Number.isInteger(result.state) && result.state !== PIREP_STATE.PENDING;
@@ -316,6 +320,7 @@ async function handlePirepButton(ctx) {
       invalid: 'The bridge rejected the PIREP ID or request.',
       unauthorized: 'The bridge rejected authentication.',
       busy: 'The review is temporarily busy.',
+      native_review: 'Crew Center blocked this approval under its native review rules.',
       training_review: 'This PIREP requires training review in the Crew Center.',
       disabled: 'Approval through Discord is disabled.',
       reconciled: 'The PIREP was still pending at the last check. The original request may still be running.',
