@@ -5,11 +5,15 @@ namespace Modules\VuscgCustom\Http\Controllers\Api;
 use App\Models\Enums\PirepState;
 use App\Models\Pirep;
 use App\Services\PirepService;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use JsonException;
+use Modules\OperationsCenter\Access\BoundaryFailure;
+use Modules\OperationsCenter\Flight\FlightGate;
+use Modules\OperationsCenter\Flight\TrainingReview;
 use Modules\VuscgCustom\Services\PirepDecisionGate;
 
 class PirepReviewController
@@ -84,15 +88,16 @@ class PirepReviewController
                 return $this->result('not_found', $id, null, 404);
             }
             return is_int($pirep->state)
-                ? $this->result('status', $id, $pirep->state)
+                ? $this->result('status', $id, $pirep->state, 200, $this->revision($pirep))
                 : $this->result('disabled', $id, null, 503);
         }
 
         $action = $payload['action'] ?? null;
+        $revision = $payload['revision'] ?? null;
         $reviewer = $payload['reviewer'] ?? null;
         $discordId = $reviewer['discord_id'] ?? null;
         $pilotNumber = $reviewer['pilot_number'] ?? null;
-        if (count($payload) !== 3 || !in_array($action, ['approve', 'reject'], true)
+        if (count($payload) !== 4 || !$this->validRevision($revision) || !in_array($action, ['approve', 'reject'], true)
             || !is_array($reviewer) || count($reviewer) !== 2 || !array_key_exists('pilot_number', $reviewer)
             || !is_string($discordId) || !preg_match('/\A[0-9]{17,20}\z/', $discordId)
             || ($pilotNumber !== null && (!is_string($pilotNumber) || !preg_match('/\AC[0-9]{1,15}\z/', $pilotNumber)))) {
@@ -113,37 +118,95 @@ class PirepReviewController
         }
 
         $target = $action === 'approve' ? PirepState::ACCEPTED : PirepState::REJECTED;
+        $ownsTransaction = $connection->transactionLevel() === 0;
         try {
-            // No revision means pending-only. The native service owns all accounting locks.
-            [$pirep, $changed] = app(PirepService::class)->review($id, $target);
-        } catch (QueryException $error) {
-            if (!in_array((int) ($error->errorInfo[1] ?? 0), [1205, 1213], true)) {
+            $service = app(PirepService::class);
+            // The explicit revision allows native reversals. Keep the pending-only check
+            // under the same root native lock as the revision-aware accounting call.
+            [$pirep, $code, $status] = $service->withLockedPirep($id,
+                function (?Pirep $locked) use ($service, $id, $target, $revision): array {
+                    if (!$locked) {
+                        return [null, 'not_found', 404];
+                    }
+                    if ($locked->state !== PirepState::PENDING) {
+                        return [$locked, 'not_pending', 409];
+                    }
+                    if ($this->revision($locked) !== $revision) {
+                        return [$locked, 'stale', 409];
+                    }
+
+                    if ($target === PirepState::ACCEPTED && class_exists(FlightGate::class) && FlightGate::enabled()) {
+                        // Enrollment mutations share the pilot lock. Take it in native
+                        // report → pilot order before reading the manual-review policy.
+                        $pilot = $locked->user();
+                        if ($pilot->getRelated()->getConnection() !== $locked->getConnection()) {
+                            throw new \RuntimeException('Training review must use the native primary connection.');
+                        }
+                        $pilot->lockForUpdate()->firstOrFail();
+                        try {
+                            // Preserve Crew Center manual review for initial trainees and native holds.
+                            if (TrainingReview::needsManual($locked->getConnection(), (int) $locked->user_id,
+                                $id, $locked->event_id !== null)) {
+                                return [$locked, 'training_review', 409];
+                            }
+                        } catch (BoundaryFailure $error) {
+                            if ($error->problemCode !== 'LEGACY_TRAINING_HOLD') {
+                                throw $error;
+                            }
+                            return [$locked, 'training_review', 409];
+                        }
+                    }
+
+                    [$pirep, $changed] = $service->review($id, $target, $revision);
+                    if (!$changed) {
+                        return [$pirep, 'busy', 503];
+                    }
+                    if ($pirep->state !== $target) {
+                        throw new \RuntimeException('Native PIREP service returned an unexpected state.');
+                    }
+                    return [$pirep, 'changed', 200];
+                }, false);
+        } catch (QueryException|DeadlockException $error) {
+            $cause = $error instanceof DeadlockException ? $error->getPrevious() : $error;
+            // Let an enclosing transaction unwind instead of allowing it to commit after a lock failure.
+            if (!$ownsTransaction || !$cause instanceof QueryException
+                || !in_array((int) ($cause->errorInfo[1] ?? 0), [1205, 1213], true)) {
                 throw $error;
             }
             return $this->result('busy', $id, null, 503);
         }
-        if (!$pirep) {
-            return $this->result('not_found', $id, null, 404);
-        }
-        $state = $pirep->state;
-        if (!$changed && $state === PirepState::PENDING) {
-            return $this->result('busy', $id, null, 503);
-        }
-        if ($changed && $state !== $target) {
-            throw new \RuntimeException('Native PIREP service returned an unexpected state.');
-        }
-        [$code, $status] = $changed ? ['changed', 200] : ['not_pending', 409];
-
+        $state = $pirep?->state;
         if ($code === 'changed') {
             Log::info('vUSCG PIREP review committed', [
                 'pirep_id' => $id, 'state' => $state, 'discord_id' => $discordId, 'pilot_number' => $pilotNumber,
             ]);
         }
-        return $this->result($code, $id, $state, $status);
+        return $this->result($code, $id, $state, $status, $pirep ? $this->revision($pirep) : null);
     }
 
-    private function result(string $code, string $id, ?int $state, int $status = 200): JsonResponse
+    private function validRevision(mixed $revision): bool
     {
-        return response()->json(['code' => $code, 'pirep_id' => $id, 'state' => $state], $status);
+        return is_string($revision) && preg_match('/\A(?:legacy|[a-f0-9]{32})\z/', $revision) === 1;
+    }
+
+    private function revision(Pirep $pirep): ?string
+    {
+        if (!method_exists(PirepService::class, 'reviewRevision')
+            || !array_key_exists('vuscg_review_revision', $pirep->getAttributes())) {
+            return null;
+        }
+
+        $revision = PirepService::reviewRevision($pirep);
+        return $this->validRevision($revision) ? $revision : null;
+    }
+
+    private function result(string $code, string $id, ?int $state, int $status = 200, ?string $revision = null): JsonResponse
+    {
+        $result = ['code' => $code, 'pirep_id' => $id, 'state' => $state];
+        if ($revision !== null) {
+            $result['revision'] = $revision;
+        }
+
+        return response()->json($result, $status);
     }
 }

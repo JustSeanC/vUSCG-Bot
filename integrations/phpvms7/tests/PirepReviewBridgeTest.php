@@ -45,10 +45,13 @@ class PirepReviewBridgeTest extends TestCase
         $payload = [
             'pirep_id' => $this->missingId,
             'action' => 'approve',
+            'revision' => 'legacy',
             'reviewer' => ['discord_id' => '123456789012345678', 'pilot_number' => null],
         ];
         $this->send('decision', array_replace($payload, ['action' => 'delete']))->assertUnprocessable();
         $this->send('decision', array_replace($payload, ['pirep_id' => 123]))->assertUnprocessable();
+        $this->send('decision', array_diff_key($payload, ['revision' => true]))->assertUnprocessable();
+        $this->send('decision', array_replace($payload, ['revision' => 'invalid']))->assertUnprocessable();
         $this->send('decision', $payload)->assertStatus(503)->assertJsonPath('code', 'disabled');
     }
 
@@ -66,10 +69,13 @@ class PirepReviewBridgeTest extends TestCase
             $pirep = Pirep::query()->findOrFail($id);
             $this->assertSame(1, $pirep->state);
             $service = $this->mock(PirepService::class);
+            $service->shouldReceive('withLockedPirep')->times(4)->with($id, \Mockery::type('callable'), false)
+                ->andReturnUsing(fn ($key, $work) => $work(Pirep::query()->findOrFail($key)));
             foreach (['approve' => 2, 'reject' => 6] as $action => $state) {
                 $pirep->state = 1;
                 $pirep->save();
-                $service->shouldReceive('review')->twice()->with($id, $state)->andReturnUsing(function () use ($id, $state): array {
+                $revision = PirepService::reviewRevision($pirep);
+                $service->shouldReceive('review')->once()->with($id, $state, $revision)->andReturnUsing(function () use ($id, $state): array {
                     $report = Pirep::query()->findOrFail($id);
                     if ($report->state !== 1) {
                         return [$report, false];
@@ -82,6 +88,7 @@ class PirepReviewBridgeTest extends TestCase
                 $payload = [
                     'pirep_id' => $id,
                     'action' => $action,
+                    'revision' => $revision,
                     'reviewer' => ['discord_id' => '123456789012345678', 'pilot_number' => 'C121'],
                 ];
                 $this->send('decision', $payload)->assertOk()->assertJsonPath('state', $state);
@@ -117,6 +124,7 @@ class PirepReviewBridgeTest extends TestCase
             $payload = [
                 'pirep_id' => $id,
                 'action' => 'approve',
+                'revision' => PirepService::reviewRevision($pirep),
                 'reviewer' => ['discord_id' => '123456789012345678', 'pilot_number' => 'C121'],
             ];
 
@@ -147,6 +155,7 @@ class PirepReviewBridgeTest extends TestCase
             $this->send('decision', [
                 'pirep_id' => $this->missingId,
                 'action' => 'approve',
+                'revision' => 'legacy',
                 'reviewer' => ['discord_id' => '123456789012345678', 'pilot_number' => null],
             ])->assertStatus(503)->assertJsonPath('code', 'disabled');
         } finally {
@@ -182,7 +191,7 @@ class PirepReviewBridgeTest extends TestCase
             $aircraftBefore = $aircraft->getRawOriginal();
             try {
                 $this->send('decision', [
-                    'pirep_id' => $id, 'action' => 'approve',
+                    'pirep_id' => $id, 'action' => 'approve', 'revision' => PirepService::reviewRevision($report),
                     'reviewer' => ['discord_id' => '123456789012345678', 'pilot_number' => null],
                 ]);
                 $this->fail('Expected the injected synchronous listener to fail.');

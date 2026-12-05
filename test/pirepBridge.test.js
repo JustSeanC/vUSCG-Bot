@@ -9,9 +9,12 @@ const { handlePirepButton, tickWatcher } = require('../utils/pendingPireps');
 const id = 'AbC-123';
 const reviewer = { discord_id: '123456789012345678', pilot_number: 'C121' };
 const secret = 'a'.repeat(64);
+const revision = '12'.repeat(16);
+const nextRevision = '34'.repeat(16);
+const token = value => Buffer.from(value, 'hex').toString('base64url');
 
-function reply(status, code, state) {
-  return new Response(JSON.stringify({ code, state, pirep_id: id }), { status });
+function reply(status, code, state, currentRevision) {
+  return new Response(JSON.stringify({ code, state, pirep_id: id, revision: currentRevision }), { status });
 }
 
 function client(fetchImpl, options = {}) {
@@ -25,20 +28,20 @@ for (const [action, state] of [['approve', 2], ['reject', 6]]) {
       const headers = options.headers;
       assert.equal(path, '/api/vuscgcustom/pirep-review/decision');
       assert.equal(options.redirect, 'error');
-      assert.deepEqual(JSON.parse(options.body), { pirep_id: id, action, reviewer });
+      assert.deepEqual(JSON.parse(options.body), { pirep_id: id, action, reviewer, revision });
       const canonical = [
         options.method, path, headers['X-VUSCG-Timestamp'], headers['X-VUSCG-Nonce'], options.body,
       ].join('\n');
       assert.equal(headers['X-VUSCG-Signature'], createHmac('sha256', secret).update(canonical).digest('hex'));
       return reply(200, 'changed', state);
     });
-    assert.deepEqual(await bridge.decide(id, action, reviewer), { code: 'changed', state, pirep_id: id });
+    assert.deepEqual(await bridge.decide(id, action, reviewer, revision), { code: 'changed', state, pirep_id: id });
   });
 }
 
 test('a conflicting click reports the actual resolved state', async () => {
   const bridge = client(async () => reply(409, 'not_pending', 6));
-  assert.equal((await bridge.decide(id, 'approve', reviewer)).state, 6);
+  assert.equal((await bridge.decide(id, 'approve', reviewer, revision)).state, 6);
 });
 
 test('a busy native writer does not cause the bridge to resend a decision', async () => {
@@ -47,7 +50,7 @@ test('a busy native writer does not cause the bridge to resend a decision', asyn
     calls++;
     return reply(503, 'busy', null);
   });
-  assert.deepEqual(await bridge.decide(id, 'approve', reviewer), { code: 'busy' });
+  assert.deepEqual(await bridge.decide(id, 'approve', reviewer, revision), { code: 'busy' });
   assert.equal(calls, 1);
 });
 
@@ -64,7 +67,7 @@ test('a timeout reconciles using a new nonce and never resends the decision', as
   }, { timeout: 10 });
   const keepAlive = setTimeout(() => {}, 500);
   try {
-    assert.deepEqual(await bridge.decide(id, 'approve', reviewer), { code: 'reconciled', state: 6 });
+    assert.deepEqual(await bridge.decide(id, 'approve', reviewer, revision), { code: 'reconciled', state: 6 });
   } finally {
     clearTimeout(keepAlive);
   }
@@ -74,7 +77,7 @@ test('a timeout reconciles using a new nonce and never resends the decision', as
 
 test('downtime and invalid success responses remain uncertain', async () => {
   for (const fail of [async () => { throw new Error('offline'); }, async () => reply(200, 'changed', 6)]) {
-    assert.deepEqual(await client(fail).decide(id, 'approve', reviewer), { code: 'uncertain' });
+    assert.deepEqual(await client(fail).decide(id, 'approve', reviewer, revision), { code: 'uncertain' });
   }
 });
 
@@ -82,7 +85,7 @@ test('authentication and missing reports are surfaced without retry', async () =
   for (const [status, code, expected] of [[401, 'unauthorized', 'unauthorized'], [404, 'not_found', 'not_found']]) {
     let calls = 0;
     const bridge = client(async () => { calls++; return reply(status, code, null); });
-    assert.deepEqual(await bridge.decide(id, 'approve', reviewer), { code: expected });
+    assert.deepEqual(await bridge.decide(id, 'approve', reviewer, revision), { code: expected });
     assert.equal(calls, 1);
   }
 });
@@ -90,8 +93,8 @@ test('authentication and missing reports are surfaced without retry', async () =
 test('invalid IDs and insecure configuration never start a request', async () => {
   let calls = 0;
   const bridge = client(async () => { calls++; }, { baseUrl: 'http://example.test' });
-  assert.deepEqual(await bridge.decide('invalid/id', 'approve', reviewer), { code: 'invalid' });
-  assert.deepEqual(await bridge.decide(id, 'approve', reviewer), { code: 'unconfigured' });
+  assert.deepEqual(await bridge.decide('invalid/id', 'approve', reviewer, revision), { code: 'invalid' });
+  assert.deepEqual(await bridge.decide(id, 'approve', reviewer, revision), { code: 'unconfigured' });
   assert.equal(calls, 0);
 });
 
@@ -108,14 +111,14 @@ function interactionContext(allowed, result) {
       },
     },
     bridge: {
-      async decide(pirepId, action, actor) {
-        assert.deepEqual([pirepId, action, actor], [id, 'approve', reviewer]);
+      async decide(pirepId, action, actor, expectedRevision) {
+        assert.deepEqual([pirepId, action, actor, expectedRevision], [id, 'approve', reviewer, revision]);
         calls.push(['decision']);
         return result;
       },
     },
     interaction: {
-      customId: `pirep:approve:${id}`,
+      customId: `pirep:a:${id}:${token(revision)}`,
       user: { id: reviewer.discord_id, tag: 'Instructor' },
       client: { user: { id: 'bot' } },
       guild: { members: { fetch: async options => {
@@ -157,6 +160,7 @@ test('unconfirmed decisions leave buttons in place and point to phpVMS', async (
 
 test('pending watcher still posts Approve, Deny, and View in the trainee thread', async t => {
   const fs = require('node:fs');
+  const longId = 'a'.repeat(64);
   let cache;
   let message;
   t.mock.method(fs, 'readFileSync', () => '{}');
@@ -182,14 +186,16 @@ test('pending watcher still posts Approve, Deny, and View in the trainee thread'
     db: { query: async (sql, params) => {
       assert.match(sql, /WHERE p\.state =/);
       assert.deepEqual(params, [1]);
-      return [[{ pirep_id: id, pilot_id: 121, discord_id: reviewer.discord_id, dpt_airport_id: 'KAST', arr_airport_id: 'KACV' }]];
+      return [[{ pirep_id: longId, vuscg_review_revision: revision, pilot_id: 121, discord_id: reviewer.discord_id, dpt_airport_id: 'KAST', arr_airport_id: 'KACV' }]];
     } },
     guildId: 'guild',
     trainingChannelId: 'training',
     pirepBaseUrl: 'https://example.test/pireps',
   });
   assert.deepEqual(message.components[0].toJSON().components.map(button => button.label), ['Approve', 'Deny', 'View']);
-  assert.deepEqual(cache, { [id]: { channelId: 'thread', messageId: 'message' } });
+  assert.equal(message.components[0].toJSON().components[0].custom_id, `pirep:a:${longId}:${token(revision)}`);
+  assert.ok(message.components[0].toJSON().components[0].custom_id.length <= 100);
+  assert.deepEqual(cache, { [longId]: { channelId: 'thread', messageId: 'message' } });
 });
 
 test('optional training action follows a persisted acceptance without replaying flight credit', async () => {
@@ -276,4 +282,47 @@ test('a disabled decision never simulates a resolution', async () => {
   await handlePirepButton(context);
   assert.deepEqual(context.calls.map(([call]) => call), ['defer', 'decision', 'followUp']);
   assert.match(context.calls.at(-1)[1].content, /Approval through Discord is disabled/);
+});
+
+test('missing and malformed revisions never send a decision', async () => {
+  let calls = 0;
+  const bridge = client(async () => { calls++; });
+  for (const invalid of [undefined, '', 'LEGACY', 'bad', 12]) {
+    assert.deepEqual(await bridge.decide(id, 'approve', reviewer, invalid), { code: 'invalid' });
+  }
+  assert.equal(calls, 0);
+});
+
+test('legacy cards refresh from one report snapshot without a decision', async () => {
+  const context = interactionContext(true, {});
+  context.interaction.customId = `pirep:approve:${id}`;
+  context.db.query = async (sql, params) => {
+    assert.match(sql, /p\.vuscg_review_revision/);
+    assert.deepEqual(params, [1, id]);
+    return [[{ pirep_id: id, vuscg_review_revision: null, dpt_airport_id: 'KAST', arr_airport_id: 'KACV' }]];
+  };
+  await handlePirepButton(context);
+  assert.deepEqual(context.calls.map(([call]) => call), ['defer', 'edit', 'followUp']);
+  assert.equal(context.calls[1][1].components[0].toJSON().components[0].custom_id, `pirep:a:${id}:legacy`);
+});
+
+test('an old click submits its original revision and refreshes changed details for a new click', async () => {
+  const context = interactionContext(true, {});
+  const query = context.db.query;
+  context.db.query = async (sql, params) => {
+    if (!sql.includes('p.vuscg_review_revision')) return query(sql, params);
+    return [[{ pirep_id: id, vuscg_review_revision: nextRevision, dpt_airport_id: 'KAST', arr_airport_id: 'KSEA' }]];
+  };
+  const requests = [];
+  context.bridge = client(async (url, options) => {
+    requests.push(JSON.parse(options.body));
+    return reply(409, 'stale', 1, nextRevision);
+  });
+  await handlePirepButton(context);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].revision, revision);
+  const [, message] = context.calls.find(([call]) => call === 'edit');
+  assert.equal(message.components[0].toJSON().components[0].custom_id, `pirep:a:${id}:${token(nextRevision)}`);
+  assert.ok(message.embeds[0].data.fields.some(field => field.value.includes('KSEA')));
+  assert.match(context.calls.at(-1)[1].content, /click again/);
 });

@@ -2,6 +2,8 @@
 
 The package contains the hash-verified phpVMS concurrency and admin UI replacements, the Discord bridge, training and CGAS bot code, the MySQL 5.7.44 migrations, and the cutover tools. All files are pinned by `SHA256SUMS`. It excludes environment files, runtime caches, credentials, test fixtures and notification suppressors. Use the existing production configuration and keep Laravel in `production`. Reviewed PIREP notifications retain their original recipients, settings and send behavior, with the existing after-commit isolation. Release installation leaves Discord PIREP decisions disabled.
 
+For Operations Center 0.4.0, install the revision-aware bridge using the separate compatibility handoff. Applying this older ZIP over the new bridge or the Operations Center native patch chain can restore incompatible source. [Discord PIREP review compatibility](discord-pirep-review-compatibility.md)
+
 ## Confirm before entering the maintenance window
 
 - Match the installed phpVMS 7 source against the checked hashes in `site-files.tsv`. The installer accepts the original audited files and the preceding concurrency candidate. A locally modified file needs a reviewed merge and package rebuild. Use Laravel 10.48, PHP 8.1 or newer, MySQL 5.7.44, and a Node.js 24 PM2 fork-mode app running `index.js` from its existing directory. Retain the actual theme, routes and module providers.

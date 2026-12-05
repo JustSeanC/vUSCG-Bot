@@ -3,6 +3,8 @@ const fetch = require('node-fetch');
 
 const validPirepId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 
+const validReviewRevision = revision => typeof revision === 'string' && /^(?:legacy|[a-f0-9]{32})$/.test(revision);
+
 function createPirepBridge({
   baseUrl = process.env.PIREP_BRIDGE_URL,
   secret = process.env.PIREP_BRIDGE_SECRET,
@@ -42,6 +44,9 @@ function createPirepBridge({
       if (response.status === 422 && result.code === 'invalid') return { code: 'invalid' };
       if (response.status === 503 && ['disabled', 'busy'].includes(result.code)) return { code: result.code };
       if (!Number.isInteger(result.state) || result.state < 0 || result.state > 7) return { code: 'uncertain' };
+      if (operation === 'decision' && response.status === 409 &&
+          ['stale', 'training_review'].includes(result.code) && result.state === 1 &&
+          validReviewRevision(result.revision)) return result;
       if (operation === 'status' && response.ok && result.code === 'status') return result;
       if (operation === 'decision' && response.status === 409 && result.code === 'not_pending' &&
           result.state !== 1) return result;
@@ -55,16 +60,16 @@ function createPirepBridge({
   }
 
   return {
-    async decide(pirepId, action, reviewer) {
-      if (!validPirepId(pirepId) || !['approve', 'reject'].includes(action)) return { code: 'invalid' };
-      const decision = await request('decision', { pirep_id: pirepId, action, reviewer });
+    async decide(pirepId, action, reviewer, revision) {
+      if (!validPirepId(pirepId) || !['approve', 'reject'].includes(action) || !validReviewRevision(revision)) return { code: 'invalid' };
+      const decision = await request('decision', { pirep_id: pirepId, action, reviewer, revision });
       if (decision.code !== 'uncertain') return decision;
       const status = await request('status', { pirep_id: pirepId });
-      if (status.code === 'status') return { code: 'reconciled', state: status.state };
+      if (status.code === 'status') return { code: 'reconciled', state: status.state, ...(validReviewRevision(status.revision) && { revision: status.revision }) };
       if (status.code === 'not_found') return status;
       return decision;
     },
   };
 }
 
-module.exports = { createPirepBridge, validPirepId };
+module.exports = { createPirepBridge, validPirepId, validReviewRevision };

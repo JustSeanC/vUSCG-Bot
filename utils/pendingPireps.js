@@ -1,6 +1,6 @@
 const fs = require('fs');
 const { createHash } = require('node:crypto');
-const { createPirepBridge, validPirepId } = require('./pirepBridge');
+const { createPirepBridge, validPirepId, validReviewRevision } = require('./pirepBridge');
 const { PIREP_STATE, reportUrl, readReport, reportState } = require('./pirepEvidence');
 const { postToTrainingThread } = require('./training/threads');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
@@ -87,27 +87,29 @@ function buildPendingEmbed(rec, pirepUrl, vatsimStatsUrl) {
     .setFooter({ text: `PIREP: ${rec.pirep_id}` });
 }
 
-function buildButtons(pirepId, pirepUrl) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`pirep:approve:${pirepId}`)
-      .setLabel('Approve')
-      .setStyle(ButtonStyle.Success),
-    new ButtonBuilder()
-      .setCustomId(`pirep:reject:${pirepId}`)
-      .setLabel('Deny')
-      .setStyle(ButtonStyle.Danger),
-    new ButtonBuilder()
-      .setLabel('View')
-      .setStyle(ButtonStyle.Link)
-      .setURL(pirepUrl)
-  );
+function pendingMessage(rec, url, vatsimStatsBaseUrl = process.env.VATSIM_STATS_BASE_URL || 'https://stats.vatsim.net/stats') {
+  const cid = String(rec.vatsim_cid ?? '').trim();
+  const stats = /^\d{6,8}$/.test(cid) ? `${vatsimStatsBaseUrl.replace(/\/$/, '')}/${cid}` : null;
+  // Only SQL NULL denotes a native report which has never had its revision bumped.
+  const revision = rec.vuscg_review_revision === null ? 'legacy' : rec.vuscg_review_revision;
+  const row = new ActionRowBuilder();
+  if (validReviewRevision(revision)) {
+    // A compact revision keeps even 64-character report IDs within Discord's limit.
+    const token = revision === 'legacy' ? revision : Buffer.from(revision, 'hex').toString('base64url');
+    row.addComponents(
+      new ButtonBuilder().setCustomId(`pirep:a:${rec.pirep_id}:${token}`).setLabel('Approve').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`pirep:r:${rec.pirep_id}:${token}`).setLabel('Deny').setStyle(ButtonStyle.Danger),
+    );
+  }
+  row.addComponents(new ButtonBuilder().setLabel('View').setStyle(ButtonStyle.Link).setURL(url));
+  return { embeds: [buildPendingEmbed(rec, url, stats)], components: [row], allowedMentions: { parse: [] } };
 }
 
-async function fetchPendingPireps(db) {
+async function fetchPendingPireps(db, id) {
   const sql = `
     SELECT
       p.id AS pirep_id,
+      p.vuscg_review_revision,
       p.user_id,
       p.aircraft_id,
       p.dpt_airport_id,
@@ -140,12 +142,12 @@ async function fetchPendingPireps(db) {
       ON ufv.user_id = u.id
      AND ufv.user_field_id = 1
 
-    WHERE p.state = ? AND p.deleted_at IS NULL
+    WHERE p.state = ? AND p.deleted_at IS NULL${id ? ' AND p.id = ?' : ''}
     ORDER BY p.submitted_at DESC
     LIMIT 50
   `;
 
-  const [rows] = await db.query(sql, [PIREP_STATE.PENDING]);
+  const [rows] = await db.query(sql, id ? [PIREP_STATE.PENDING, id] : [PIREP_STATE.PENDING]);
   return rows || [];
 }
 
@@ -205,12 +207,8 @@ async function tickWatcher(opts) {
     const url = reportUrl(id, pirepBaseUrl);
     if (!url || cache[id]) continue;
 
-    const cid = (rec.vatsim_cid || '').trim();
-    const stats = /^\d{6,8}$/.test(cid) ? `${vatsimStatsBaseUrl.replace(/\/$/, '')}/${cid}` : null;
     const nonce = createHash('sha256').update('pirep-review:' + id).digest('hex').slice(0, 25);
-    const payload = {
-      embeds: [buildPendingEmbed(rec, url, stats)], components: [buildButtons(id, url)], nonce, enforceNonce: true,
-    };
+    const payload = { ...pendingMessage(rec, url, vatsimStatsBaseUrl), nonce, enforceNonce: true };
     let message;
     try {
       message = await postToTrainingThread(parent, { pilotId: rec.pilot_id, discordId: rec.discord_id }, {
@@ -253,11 +251,17 @@ function startPendingPirepWatcher(opts) {
 async function handlePirepButton(ctx) {
   const { interaction, db, roles, bridge = createPirepBridge() } = ctx;
   const reply = content => interaction.reply({ content, ephemeral: true });
-  const [, action, pirepId, ...extra] = String(interaction.customId || '').split(':');
+  const [prefix, control, pirepId, token, ...extra] = String(interaction.customId || '').split(':');
   const footer = interaction.message.embeds?.[0]?.footer?.text;
-  if (extra.length || !validPirepId(pirepId) || !['approve', 'reject'].includes(action) ||
-      !interaction.client.user?.id || interaction.message.author?.id !== interaction.client.user.id ||
-      !(footer === `PIREP: ${pirepId}` || footer?.startsWith(`PIREP: ${pirepId} • Reviewed by `))) {
+  const legacy = token === undefined && ['approve', 'reject'].includes(control);
+  const action = legacy ? control : { a: 'approve', r: 'reject' }[control];
+  const bytes = token?.length === 22 && /^[A-Za-z0-9_-]+$/.test(token) ? Buffer.from(token, 'base64url') : null;
+  let revision = token === 'legacy' ? token : null;
+  if (bytes && bytes.toString('base64url') === token) revision = bytes.toString('hex');
+  if (prefix !== 'pirep' || extra.length || !validPirepId(pirepId) || !['approve', 'reject'].includes(action) ||
+      (!legacy && !validReviewRevision(revision)) ||
+      !(footer === `PIREP: ${pirepId}` || footer?.startsWith(`PIREP: ${pirepId} • Reviewed by `)) ||
+      !interaction.client.user?.id || interaction.message.author?.id !== interaction.client.user.id) {
     return reply('❌ This review button is unavailable or does not match its PIREP.');
   }
 
@@ -266,6 +270,32 @@ async function handlePirepButton(ctx) {
   if (!member || ![roles.INSTRUCTOR_PILOT_ROLE_ID, roles.COMMAND_STAFF_ROLE_ID].some(id => id && member.roles.cache.has(id))) {
     return interaction.followUp({ content: '❌ Your permission to review PIREPs could not be verified.', ephemeral: true });
   }
+  const notify = content => interaction.followUp({ content, ephemeral: true });
+  const refresh = async (expectedRevision) => {
+    const [record] = await fetchPendingPireps(db, pirepId);
+    const url = reportUrl(pirepId);
+    if (record?.pirep_id === pirepId && url) {
+      const current = record.vuscg_review_revision === null ? 'legacy' : record.vuscg_review_revision;
+      if (!validReviewRevision(current) || (expectedRevision && current !== expectedRevision)) {
+        return notify('The current review could not be loaded. Open the PIREP in phpVMS to verify its state.');
+      }
+      await interaction.editReply(pendingMessage(record, url));
+      return notify('The pending report has been refreshed. Review the updated details and click again to decide.');
+    }
+    const state = reportState(await readReport(db, pirepId));
+    if (state === PIREP_STATE.PENDING) return notify('The pending review could not be refreshed. Open the PIREP in phpVMS.');
+    await interaction.editReply(resolvedMessage(interaction.message, pirepId, state));
+    return notify(`The report is now ${pirepStateLabel(state)}.`);
+  };
+  const refreshSafely = async expectedRevision => {
+    try {
+      await refresh(expectedRevision);
+    } catch {
+      await notify('The report could not be refreshed. Open the PIREP in phpVMS to verify its state.');
+    }
+  };
+  if (legacy) return refreshSafely();
+
   const reviewer = { discord_id: interaction.user.id, pilot_number: null };
   try {
     const [links] = await db.query(`SELECT u.pilot_id FROM discord_links d
@@ -276,7 +306,9 @@ async function handlePirepButton(ctx) {
     console.warn('Could not look up the Discord PIREP reviewer’s linked pilot number.');
   }
 
-  const result = await bridge.decide(pirepId, action, reviewer);
+  const result = await bridge.decide(pirepId, action, reviewer, revision);
+  if (result.code === 'stale' || (result.code === 'reconciled' && result.state === PIREP_STATE.PENDING &&
+      validReviewRevision(result.revision) && result.revision !== revision)) return refreshSafely(result.revision);
   const resolved = Number.isInteger(result.state) && result.state !== PIREP_STATE.PENDING;
   if (!resolved) {
     const explanation = {
@@ -284,6 +316,7 @@ async function handlePirepButton(ctx) {
       invalid: 'The bridge rejected the PIREP ID or request.',
       unauthorized: 'The bridge rejected authentication.',
       busy: 'The review is temporarily busy.',
+      training_review: 'This PIREP requires training review in the Crew Center.',
       disabled: 'Approval through Discord is disabled.',
       reconciled: 'The PIREP was still pending at the last check. The original request may still be running.',
     }[result.code] ?? 'The bridge is unavailable or the outcome could not be confirmed.';

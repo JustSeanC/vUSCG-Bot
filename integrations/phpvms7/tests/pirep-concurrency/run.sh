@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../../../.." && pwd)
 site=$(realpath "${1:?Provide the disposable PHP source tree with installed-source.patch applied}")
-vendor=$(realpath "${2:?Provide an isolated Composer vendor directory with Illuminate Database, Config and Events 10.48}")
+vendor=$(realpath "${2:?Provide an isolated Composer vendor directory with Illuminate Database, Config, Events and Http 10.48}")
 image=${3:-vuscg-php-mysql:local}
 version=${4:-5.7.44}
 case "$version" in 5.7.44|8.4) ;; *) exit 1 ;; esac
@@ -29,6 +29,10 @@ for try in {1..60}; do
   sleep 1
 done
 
-docker run --rm --network "$network" -v "$repo:/repo:ro" -v "$site:/candidate:ro" -v "$vendor:/vendor:ro" \
+reference=()
+if [[ -n ${5:-} ]]; then
+  reference=(-v "$(realpath "$5"):/operations-center:ro" -e PIREP_FIXTURE_OC=/operations-center)
+fi
+docker run --rm --network "$network" "${reference[@]}" -v "$repo:/repo:ro" -v "$site:/candidate:ro" -v "$vendor:/vendor:ro" \
   -e PIREP_FIXTURE_AUTOLOAD=/vendor/autoload.php -e PIREP_FIXTURE_SITE=/candidate \
   "$image" php /repo/integrations/phpvms7/tests/pirep-concurrency/ConcurrencyFixture.php

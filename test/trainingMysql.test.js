@@ -700,7 +700,8 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
       CREATE TABLE aircraft (id INT UNSIGNED PRIMARY KEY, registration VARCHAR(12), icao VARCHAR(8), status CHAR(1));
       CREATE TABLE user_field_values (user_id INT UNSIGNED, user_field_id INT, value VARCHAR(32));
       ALTER TABLE pireps ADD aircraft_id INT UNSIGNED, ADD dpt_airport_id VARCHAR(4), ADD arr_airport_id VARCHAR(4),
-        ADD flight_time INT, ADD distance INT, ADD source_name VARCHAR(32), ADD submitted_at DATETIME;
+        ADD flight_time INT, ADD distance INT, ADD source_name VARCHAR(32), ADD submitted_at DATETIME,
+        ADD vuscg_review_revision CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL;
       INSERT INTO aircraft VALUES (1, 'N42CG', 'H60', 'A');
       UPDATE pireps SET aircraft_id=1, dpt_airport_id='KAST', arr_airport_id='KACV', flight_time=40,
         distance=100, source_name='Fixture', submitted_at=UTC_TIMESTAMP() WHERE id='Pending';

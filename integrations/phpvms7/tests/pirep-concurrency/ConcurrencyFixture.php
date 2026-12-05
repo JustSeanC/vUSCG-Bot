@@ -24,6 +24,9 @@ use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Events\Dispatcher;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Modules\VuscgCustom\Http\Controllers\Api\PirepReviewController;
 use Illuminate\Support\Facades\{DB, Facade};
 use Modules\DisposableBasic\Listeners\Gen_AutoReject;
 
@@ -37,7 +40,20 @@ foreach (['app/Services/PirepAfterCommit.php', 'app/Services/UserService.php', '
     require $site.'/'.$source;
 }
 
-$app = new Container();
+$module = __DIR__.'/../../modules/VuscgCustom';
+require $module.'/Http/Controllers/Api/PirepReviewController.php';
+require $module.'/Services/PirepDecisionGate.php';
+$operationsCenter = getenv('PIREP_FIXTURE_OC');
+if ($operationsCenter) {
+    foreach (['Access/BoundaryFailure.php', 'Access/ProductionObservation.php', 'Flight/FlightGate.php',
+        'Flight/TrainingReview.php'] as $source) {
+        require $operationsCenter.'/'.$source;
+    }
+}
+
+$app = new class extends Container {
+    public function environment(): string { return 'testing'; }
+};
 $app->instance('config', new Repository(['database' => ['default' => 'mysql', 'connections' => ['mysql' => [
     'driver' => 'mysql', 'host' => 'pirep-mysql', 'database' => 'vuscg_pirep_fixture',
     'username' => 'fixture', 'password' => 'local_fixture_only', 'strict' => true,
@@ -54,7 +70,12 @@ Facade::setFacadeApplication($app);
 Model::setConnectionResolver($db);
 Model::setEventDispatcher($events);
 
-function app(string $class) { global $app; return $app->make($class); }
+function app(?string $class = null) { global $app; return $class === null ? $app : $app->make($class); }
+function response(): object {
+    return new class {
+        public function json(array $result, int $status): JsonResponse { return new JsonResponse($result, $status); }
+    };
+}
 function config(string $key, mixed $default = null) { return app('config')->get($key, $default); }
 function event(object $event): void { app('events')->dispatch($event); }
 function setting(string $name, mixed $default = null): mixed {
@@ -76,6 +97,8 @@ function expectSame($actual, $expected, string $label): void {
 $userSvc = (new ReflectionClass(UserService::class))->newInstanceWithoutConstructor();
 $service = new PirepService(new AirportRepository(), new AirportService(), new AircraftRepository(), new FareService(),
     new FlightRepository(), new GeoService(), new PirepRepository(), new SimBriefService(), $userSvc);
+$app->instance(PirepService::class, $service);
+app('config')->set('vuscg_pirep_review', ['secret' => str_repeat('a', 64), 'decisions_enabled' => true]);
 $notifications = new NotificationEventsHandler();
 $finance = new FinanceEventHandler(new PirepFinanceService());
 $award = new AwardHandler();
@@ -109,16 +132,53 @@ $events->listen(ProcessAward::class, function ($e) use ($award, &$failureStage) 
 });
 DB::statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
 
+function bridgeRequest(string $operation, array $payload, ?string $nonce = null, ?string $secret = null): array {
+    $path = '/api/vuscgcustom/pirep-review/'.$operation;
+    $body = json_encode($payload, JSON_THROW_ON_ERROR);
+    $nonce ??= bin2hex(random_bytes(16));
+    $timestamp = (string) time();
+    $signature = hash_hmac('sha256', implode("\n", ['POST', $path, $timestamp, $nonce, $body]),
+        $secret ?? config('vuscg_pirep_review.secret'));
+    $request = Request::create('https://fixture.test'.$path, 'POST', [], [], [], [
+        'CONTENT_TYPE' => 'application/json',
+        'HTTP_X_VUSCG_TIMESTAMP' => $timestamp,
+        'HTTP_X_VUSCG_NONCE' => $nonce,
+        'HTTP_X_VUSCG_SIGNATURE' => $signature,
+    ], $body);
+    $response = (new PirepReviewController())->$operation($request);
+    return [$response->getStatusCode(), $response->getData(true)];
+}
+
+function decisionPayload(string $id = 'report1', string $action = 'approve'): array {
+    return ['pirep_id' => $id, 'action' => $action, 'revision' => 'legacy',
+        'reviewer' => ['discord_id' => '123456789012345678', 'pilot_number' => 'C121']];
+}
+
+function bridgePerform(string $id, string $action): array {
+    [$status, $body] = bridgeRequest('decision', decisionPayload($id, $action));
+    if (!in_array($body['code'], ['changed', 'not_pending'], true)) {
+        throw new RuntimeException('Unexpected bridge response: '.json_encode([$status, $body]));
+    }
+    return [Pirep::query()->whereKey($id)->lockForUpdate()->firstOrFail(), $body['code'] === 'changed'];
+}
+
 function perform(PirepService $service, string $operation, string $id) {
     return match ($operation) {
         'native-approve', 'native-reject', 'timeout' => $service->review($id, $operation === 'native-reject' ? 6 : 2, 'legacy'),
-        'bridge-approve', 'bridge-reject' => $service->review($id, $operation === 'bridge-reject' ? 6 : 2),
+        'bridge-approve', 'bridge-reject' => bridgePerform($id, $operation === 'bridge-reject' ? 'reject' : 'approve'),
         'file' => [$service->fileAndSubmit($id, ['flight_time' => 45, 'source' => 1], [], [], static function (): void {}), true],
     };
 }
 if (($argv[1] ?? null) === 'worker') {
     [$script, $action, $operation, $id, $signal] = $argv;
-    DB::statement('SET SESSION innodb_lock_wait_timeout = '.($operation === 'timeout' ? '1' : '8'));
+    DB::statement('SET SESSION innodb_lock_wait_timeout = '.(str_ends_with($operation, 'timeout') ? '1' : '8'));
+    if ($operation === 'bridge-timeout') {
+        echo "ready\n";
+        [$status, $body] = bridgeRequest('decision', decisionPayload($id));
+        expectSame([$status, $body['code']], [503, 'busy'], 'Controller lock timeout');
+        echo "busy\n";
+        exit;
+    }
     try {
         $result = DB::transaction(function () use ($service, $operation, $id, $signal) {
             // Establish an older read view before attempting the lock, as a native caller can.
@@ -204,7 +264,7 @@ function race(string $first, string $second, array $winner, array|string $loser,
     $follower = child($second, $secondId);
     try {
         expectSame(line($follower), 'ready', 'Second writer opened competing transaction');
-        if ($second === 'timeout') {
+        if (str_ends_with($second, 'timeout')) {
             expectSame(line($follower), $loser, 'Second writer timed out without replay');
         } else {
             $read = [$follower[1]];
@@ -215,7 +275,7 @@ function race(string $first, string $second, array $winner, array|string $loser,
         touch($release);
     }
     expectSame(json_decode(line($holder), true), $winner, 'First outcome');
-    if ($second !== 'timeout') {
+    if (!str_ends_with($second, 'timeout')) {
         expectSame(json_decode(line($follower), true), $loser, 'Second outcome');
     }
     finishChild($holder);
@@ -233,6 +293,7 @@ function seedFixture(): string {
         }
     }
     DB::unprepared(file_get_contents(__DIR__.'/../../pirep-concurrency/schema.sql'));
+    DB::unprepared(file_get_contents(__DIR__.'/../../bridge-nonces.sql'));
     DB::table('ranks')->insert([
         ['id' => 1, 'name' => 'Initial', 'hours' => 0, 'auto_promote' => 1, 'auto_approve_acars' => 1, 'auto_approve_manual' => 1],
         ['id' => 2, 'name' => 'Rated', 'hours' => 2, 'auto_promote' => 1, 'auto_approve_acars' => 1, 'auto_approve_manual' => 1],
@@ -252,7 +313,7 @@ $serverVersion = seedFixture();
 $before = [100, 3, 200, 1, 'KAAA', 'KAAA', 200];
 $accepted = [145, 4, 245, 2, 'KBBB', 'KBBB', 150];
 foreach ([['native-approve', 'native-approve'], ['native-approve', 'bridge-approve'],
-    ['bridge-approve', 'native-reject'], ['native-approve', 'bridge-reject']] as [$first, $second]) {
+    ['bridge-approve', 'native-reject'], ['native-approve', 'bridge-reject'], ['bridge-approve', 'bridge-approve']] as [$first, $second]) {
     resetFixture();
     race($first, $second, [2, true], [2, false]);
     checkEffects(2, $accepted, ['accepted', 'award'], ['accepted']);
@@ -262,6 +323,50 @@ foreach ([['native-approve', 'native-approve'], ['native-approve', 'bridge-appro
 resetFixture();
 race('native-reject', 'bridge-approve', [6, true], [6, false]);
 checkEffects(6, $before, ['rejected'], ['rejected']);
+
+resetFixture();
+race('bridge-reject', 'bridge-reject', [6, true], [6, false]);
+checkEffects(6, $before, ['rejected'], ['rejected']);
+
+resetFixture();
+$payload = decisionPayload();
+$nextRevision = PirepService::reviewRevision($service->update('report1', ['score' => 99]));
+expectSame(preg_match('/\A[a-f0-9]{32}\z/', $nextRevision), 1, 'Native edit generated a new revision');
+expectSame(bridgeRequest('decision', $payload), [409, ['code' => 'stale', 'pirep_id' => 'report1',
+    'state' => 1, 'revision' => $nextRevision]], 'Edited report rejects the previous revision');
+$nonce = bin2hex(random_bytes(16));
+expectSame(bridgeRequest('status', ['pirep_id' => 'report1'], $nonce)[1]['revision'], $nextRevision, 'Status revision');
+expectSame(bridgeRequest('status', ['pirep_id' => 'report1'], $nonce), [401, ['code' => 'replay']], 'Nonce replay');
+expectSame(bridgeRequest('decision', $payload, secret: str_repeat('c', 64))[0], 401, 'Wrong HMAC');
+expectSame(bridgeRequest('decision', array_replace($payload, ['reviewer' => ['discord_id' => 'malformed',
+    'pilot_number' => null]]))[0], 422, 'Malformed reviewer');
+checkEffects(1, $before, [], []);
+
+if ($operationsCenter) {
+    DB::statement('ALTER TABLE pireps ADD event_id INT NULL');
+    DB::statement('CREATE TABLE vuscg_training_records (pirep_id VARCHAR(64), voided_at DATETIME)');
+    DB::statement('CREATE TABLE vuscg_training_programs (program_id VARCHAR(32) PRIMARY KEY)');
+    DB::statement('CREATE TABLE vuscg_training_enrollments
+        (user_id INT, program_id VARCHAR(32), active TINYINT, completion_qualification_event_id VARCHAR(36))');
+    DB::table('vuscg_training_programs')->insert(['program_id' => 'initial']);
+    app('config')->set('operations-center.flight_start_enabled', true);
+    app('config')->set('operations-center.initial_training_program', 'initial');
+    $revisionless = $payload;
+    unset($revisionless['revision']);
+    expectSame(bridgeRequest('decision', $revisionless)[0], 422, 'Shared writer refuses revisionless review');
+    $payload['revision'] = $nextRevision;
+    DB::table('vuscg_training_enrollments')->insert(['user_id' => 1, 'program_id' => 'initial', 'active' => 1]);
+    expectSame(bridgeRequest('decision', $payload)[1]['code'], 'training_review', 'Initial training needs Crew Center review');
+    DB::table('vuscg_training_enrollments')->delete();
+    DB::table('vuscg_training_records')->insert(['pirep_id' => 'report1']);
+    expectSame(bridgeRequest('decision', $payload)[1]['code'], 'training_review', 'Linked evaluation preserves native hold');
+    DB::table('vuscg_training_records')->delete();
+    checkEffects(1, $before, [], []);
+    expectSame(bridgeRequest('decision', $payload)[1]['code'], 'changed', 'Ordinary current revision accepted in shared mode');
+    checkEffects(2, $accepted, ['accepted', 'award'], ['accepted']);
+    app('config')->set('operations-center.flight_start_enabled', false);
+    echo "Pinned Operations Center training policy fixture passed\n";
+}
 
 resetFixture(0);
 race('file', 'native-approve', [2, true], [2, false]);
@@ -278,6 +383,10 @@ expectSame(DB::table('pirep_comments')->count(), 1, 'Replayed filing kept one re
 resetFixture();
 race('native-approve', 'timeout', [2, true], 'timeout');
 expectSame($service->review('report1', 2)[1], false, 'Retry after committed transition');
+checkEffects(2, $accepted, ['accepted', 'award'], ['accepted']);
+resetFixture();
+race('native-approve', 'bridge-timeout', [2, true], 'busy');
+expectSame(bridgeRequest('decision', decisionPayload())[1]['code'], 'not_pending', 'Retry from Discord after native acceptance');
 checkEffects(2, $accepted, ['accepted', 'award'], ['accepted']);
 
 resetFixture();
@@ -328,7 +437,7 @@ foreach (['pilot', 'aircraft', 'finance', 'award'] as $stage) {
     resetFixture();
     $failureStage = $stage;
     try {
-        $service->review('report1', 2);
+        bridgeRequest('decision', decisionPayload());
         throw new RuntimeException('Expected injected failure');
     } catch (LogicException $error) {
         expectSame($error->getMessage(), 'fixture '.$stage, 'Failure was injected inside the transaction');
