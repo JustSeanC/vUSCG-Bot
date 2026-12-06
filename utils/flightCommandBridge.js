@@ -75,7 +75,7 @@ const failureMessages = {
   unauthorized: 'Your current permissions could not be verified.',
   identity: 'A unique, eligible Crew Center account link is required.',
   aircraft: 'The aircraft was not found, is unavailable, or is outside your filing permissions.',
-  airport: 'A requested airport was not found or does not match the required departure location.',
+  airport: 'Crew Center could not find a requested airport.',
   policy: 'Crew Center manual filing or training policy does not permit this submission.',
   duplicate: 'Native duplicate checking found a recently filed PIREP with the same flight details.',
   conflict: 'This request conflicts with an active flight or an existing submission.',

@@ -105,6 +105,17 @@ test('staff filing keeps same-airport endpoints and leaves relocation disabled',
   assert.deepEqual(relocate.calls.map(([type]) => type), ['reply']);
 });
 
+test('ordinary same-airport filing uses its own linked identity and default relocation', async () => {
+  const ctx = context({ time: '25', registration: 'c42', dep: 'kpie', arr: 'kpie' }, { code: 'airport' }, false);
+  ctx.interaction.guild.members.fetch = async () => assert.fail('Self-filing must not need a staff role');
+  await manual.execute(ctx);
+  assert.deepEqual(ctx.calls.map(([type]) => type), ['defer', 'manual', 'edit']);
+  const request = ctx.calls[1][1];
+  assert.deepEqual([request.discord_id, request.dep, request.arr, request.relocate], [pilotId, 'KPIE', 'KPIE', true]);
+  assert.equal(Object.hasOwn(request, 'pilot_number'), false);
+  assert.match(ctx.calls[2][1].content, /could not find a requested airport/);
+});
+
 test('move requires fresh staff roles and only notifies after committed response', async () => {
   const values = { registration: 'c42', airport: 'ktpa', reason: 'Maintenance transfer', status: 'M' };
   const denied = context(values, { code: 'committed' }, false);

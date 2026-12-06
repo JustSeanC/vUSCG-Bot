@@ -112,14 +112,14 @@ final class DiscordFlightCommands
             $actor = $this->requireSameActor($db, $input['discord_id'], $rolePolicy, $actorId);
             $pilot = $administrative ? $this->pilot($input['pilot_number'], $pilotId) : $actor;
             $tail = $this->aircraft($input['registration'], $tailId);
-            return $this->file($db, $pilot, $tail, $input, $digest, $receipt, $actorId, $administrative);
+            return $this->file($db, $pilot, $tail, $input, $digest, $receipt, $actorId);
         });
 
         return $this->outcome($receipt, $actorId, $digest) ?? throw new DomainException('conflict');
     }
 
     private function file(Connection $db, User $pilot, Aircraft $tail, array $input, string $digest, Builder $receipt,
-        int $actorId, bool $administrative): Pirep
+        int $actorId): Pirep
     {
         $number = (string) config('vuscg_discord_flight.manual_flight_number');
         if (!preg_match('/\A[0-9]{1,4}\z/', $number) || setting('pireps.disable_manual', false)
@@ -132,10 +132,7 @@ final class DiscordFlightCommands
         if ($tail->status !== AircraftStatus::ACTIVE || !$this->users->aircraftAllowed($pilot, $tail->id)) {
             throw new DomainException('aircraft');
         }
-        if (!$administrative && ((setting('pilots.only_flights_from_current', false) && $pilot->curr_airport_id !== $dep->id)
-            || (setting('pireps.only_aircraft_at_dpt_airport', false) && $tail->airport_id !== $dep->id))) {
-            throw new DomainException('airport');
-        }
+        // Signed Discord manual PIREPs record past flights independently of current locations.
         $distance = $input['distance'] === null ? $this->distance($dep, $arr) : round((float) $input['distance'], 2);
         $pirep = new Pirep([
             'airline_id' => $pilot->airline_id, 'aircraft_id' => $tail->id, 'flight_number' => $number,
