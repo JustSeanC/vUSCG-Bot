@@ -8,6 +8,7 @@ const { dispatcher } = require('../utils/dispatchInteraction');
 const { acknowledge, runInteraction } = require('../utils/interactionResponses');
 const manual = require('../commands/manualpirep');
 const move = require('../commands/moveaircraft');
+const location = require('../commands/location');
 
 const requestId = '123456789012345678';
 const pilotId = '223456789012345678';
@@ -63,6 +64,44 @@ function context(values, result, isStaff = true) {
     flightBridge: async (operation, body) => { calls.push([operation, body]); return result; },
   };
 }
+
+test('location uses the scoped signed read and privately renders the actual reserving CID', async () => {
+  const ctx = context({ search: 'c0042' }, { code: 'observed', outcome: { aircraft: [
+    { registration: 'C0042', availability: 'Reserved by C0013 (awaiting filing)' },
+  ] } }, false);
+  ctx.db = { query: async (sql) => sql.includes('FROM aircraft') ?
+    [[{ registration: 'C0042', icao: 'H60', status: 'A', airport_id: 'KAST' }]] : [[{ pilot_id: 99 }]] };
+  await location.execute(ctx);
+  assert.equal(ctx.calls[0][1].flags, MessageFlags.Ephemeral);
+  assert.deepEqual(ctx.calls.find(([operation]) => operation === 'location')[1], {
+    request_id: requestId, discord_id: pilotId, registrations: ['C0042'],
+  });
+  const embed = ctx.calls.find(([type]) => type === 'edit')[1].embeds[0].toJSON();
+  assert.equal(embed.fields.find(field => field.name === 'Availability').value, 'Reserved by C0013 (awaiting filing)');
+  assert.match(embed.fields.find(field => field.name === 'Status').value, /Active/);
+});
+
+test('a signed location result omits private identities when denied and never retries a lost read as a write', async () => {
+  const calls = [];
+  const send = createFlightCommandBridge({ baseUrl: 'https://fixture.test', manualSecret, moveSecret,
+    fetchImpl: async (url, options) => {
+      calls.push(new URL(url).pathname);
+      const headers = options.headers;
+      const digest = createHmac('sha256', manualSecret)
+        .update(['POST', new URL(url).pathname, headers['X-VUSCG-Timestamp'], headers['X-VUSCG-Nonce'], options.body].join('\n')).digest('hex');
+      assert.equal(digest, headers['X-VUSCG-Signature']);
+      throw new Error('synthetic request failure');
+    } });
+  assert.deepEqual(await send('location', { request_id: requestId, discord_id: pilotId,
+    registrations: ['C0042'] }), { code: 'uncertain' });
+  assert.deepEqual(calls, ['/api/vuscgcustom/discord-flight/location']);
+  const ctx = context({ search: 'C0042' }, { code: 'identity' }, false);
+  ctx.db = { query: async (sql) => sql.includes('FROM aircraft') ?
+    [[{ registration: 'C0042', status: 'A' }]] : [[{ pilot_id: 99 }]] };
+  await location.execute(ctx);
+  const embed = ctx.calls.find(([type]) => type === 'edit')[1].embeds[0].toJSON();
+  assert.equal(embed.fields.find(field => field.name === 'Availability').value, 'Availability not verified');
+});
 
 test('manual filing parses each supported format and uses the authenticated Discord identity', async () => {
   for (const time of ['90', '90m', '1.5', '1.5h', '1:30']) {

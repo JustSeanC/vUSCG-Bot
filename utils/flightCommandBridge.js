@@ -9,7 +9,7 @@ function createFlightCommandBridge({
   fetchImpl = fetch,
 } = {}) {
   return async (operation, payload) => {
-    const secret = { manual: manualSecret, move: moveSecret }[operation];
+    const secret = { manual: manualSecret, move: moveSecret, location: manualSecret }[operation];
     let url;
     try {
       url = new URL(baseUrl);
@@ -38,6 +38,8 @@ function createFlightCommandBridge({
         if (response.status === 401) return { code: 'unauthorized' };
         const result = await response.json();
         if (result.request_id !== payload.request_id) return { code: 'uncertain' };
+        if (operation === 'location' && response.ok && result.code === 'observed' &&
+            validLocations(payload.registrations, result.outcome?.aircraft)) return result;
         if (response.ok && result.code === 'committed' && validOutcome(operation, result.outcome)) return result;
         if ([401, 403, 404, 409, 422, 503].includes(response.status) &&
             Object.hasOwn(failureMessages, result.code)) return result;
@@ -48,10 +50,17 @@ function createFlightCommandBridge({
     }
 
     const result = await request('');
-    if (result.code !== 'uncertain') return result;
+    if (result.code !== 'uncertain' || operation === 'location') return result;
     const status = await request('/status');
     return status.code === 'committed' ? status : result;
   };
+}
+
+function validLocations(registrations, rows) {
+  return Array.isArray(registrations) && Array.isArray(rows) && rows.length <= registrations.length &&
+    new Set(rows.map(row => row?.registration)).size === rows.length && rows.every(row =>
+      row && registrations.includes(row.registration) && typeof row.availability === 'string' &&
+      /^(?:Available|Unavailable|In use|Availability unknown|Reserved(?: by [A-Z0-9-]{1,24})?(?: \((?:interrupted|awaiting filing|staff review needed)\))?)$/.test(row.availability));
 }
 
 function validOutcome(operation, outcome) {
@@ -86,6 +95,10 @@ const failureMessages = {
 };
 
 function commandFailure(result) {
+  if (result.code === 'conflict') {
+    if (result.reason === 'pilot_busy') return '❌ Finish, cancel or recover your current flight before filing another.';
+    if (result.reason === 'aircraft_reserved') return '❌ This aircraft is reserved. Choose another aircraft or contact staff to review the reservation.';
+  }
   return '❌ ' + (failureMessages[result.code] ?? failureMessages.uncertain);
 }
 

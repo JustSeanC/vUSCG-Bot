@@ -24,6 +24,7 @@ use Modules\OperationsCenter\Database\LifecycleTables;
 use Modules\OperationsCenter\Flight\FlightGate;
 use Modules\OperationsCenter\Flight\TrainingReview;
 use Modules\OperationsCenter\Legacy\LegacyAuthority;
+use Modules\OperationsCenter\Native\FleetReservations;
 
 final class DiscordFlightCommands
 {
@@ -38,6 +39,14 @@ final class DiscordFlightCommands
 
     public static function valid(string $operation, array $input): bool
     {
+        if ($operation === 'location') {
+            $tails = $input['registrations'] ?? null;
+            return count($input) === 3 && self::matches($input['request_id'] ?? null, '/\A[0-9]{17,20}\z/')
+                && self::matches($input['discord_id'] ?? null, '/\A[0-9]{17,20}\z/')
+                && is_array($tails) && array_is_list($tails) && count($tails) >= 1 && count($tails) <= 10
+                && array_filter($tails, static fn ($tail) => !self::matches($tail, '/\A[A-Z0-9-]{1,16}\z/')) === []
+                && count(array_unique($tails)) === count($tails);
+        }
         $common = ['request_id', 'discord_id', 'registration'];
         $fields = $operation === 'move' ? ['airport', 'status', 'reason']
             : ['dep', 'arr', 'minutes', 'route', 'notes', 'distance', 'relocate'];
@@ -65,6 +74,28 @@ final class DiscordFlightCommands
                 && $input['pilot_number'] <= 4294967295 && $input['relocate'] === false))
             && ($input['distance'] === null || ((is_int($input['distance']) || is_float($input['distance']))
                 && is_finite((float) $input['distance']) && $input['distance'] >= 0 && $input['distance'] <= 5000));
+    }
+
+    public function locations(array $input): array
+    {
+        $db = $this->gate->database();
+        $actor = $this->actor($db, $input['discord_id'], null);
+        if ((int) $actor->airline_id < 1) throw new DomainException('identity');
+        $tails = $db->table('aircraft as aircraft')->join('subfleets as fleet', 'fleet.id', '=', 'aircraft.subfleet_id')
+            ->where('fleet.airline_id', $actor->airline_id)->whereNull('fleet.deleted_at')->whereNull('aircraft.deleted_at')
+            ->whereIn('aircraft.registration', $input['registrations'])->get(['aircraft.id', 'aircraft.registration', 'aircraft.status', 'aircraft.state']);
+        $reservations = app(FleetReservations::class)->details($db, $tails->pluck('id')->all(), (int) $actor->airline_id);
+        return ['aircraft' => $tails->map(static function ($tail) use ($reservations): array {
+            $hold = $reservations[$tail->id] ?? null;
+            $label = match (true) {
+                $hold !== null => FleetReservations::label($hold),
+                $tail->status !== 'A' => 'Unavailable',
+                (int) $tail->state === 0 => 'Available',
+                in_array((int) $tail->state, [1, 2], true) => 'In use',
+                default => 'Availability unknown',
+            };
+            return ['registration' => $tail->registration, 'availability' => $label];
+        })->values()->all()];
     }
 
     public function run(string $operation, array $input, string $digest, bool $status): ?array

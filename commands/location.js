@@ -1,5 +1,6 @@
 const { acknowledge, privateReply, runInteraction, logFailure } = require('../utils/interactionResponses');
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
+const { createFlightCommandBridge } = require('../utils/flightCommandBridge');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } = require('discord.js');
 
 function statusSortWeight(codeRaw) {
   const code = (codeRaw || '').toUpperCase();
@@ -38,18 +39,31 @@ function formatMinutesHHMM(totalMinutes) {
   return `${h}:${m}`;
 }
 
-async function handlePagination(interaction, dataRows, title, formatRow) {
+async function reservationLabels(interaction, rows, invoke) {
+  const registrations = [...new Set(rows.map(row => row.registration))];
+  const result = await invoke('location', {
+    request_id: interaction.id,
+    discord_id: interaction.user.id,
+    registrations,
+  });
+  return new Map(result.code === 'observed'
+    ? result.outcome.aircraft.map(row => [row.registration, row.availability]) : []);
+}
+
+async function handlePagination(interaction, dataRows, title, formatRow, invoke) {
   const pageSize = 10;
   let page = 0;
 
-  const generateEmbed = (page) => {
+  const generateEmbed = async (page, requester) => {
     const start = page * pageSize;
     const end = start + pageSize;
     const slice = dataRows.slice(start, end);
+    const labels = await reservationLabels(requester, slice, invoke);
 
     return new EmbedBuilder()
       .setTitle(title)
-      .setDescription(slice.map(formatRow).join('\n'))
+      .setDescription(slice.map(row => formatRow(row) + ' | ' +
+        (labels.get(row.registration) ?? 'Availability not verified')).join('\n'))
       .setFooter({ text: `Page ${page + 1} of ${Math.ceil(dataRows.length / pageSize)}` })
       .setColor('Blue');
   };
@@ -68,7 +82,7 @@ async function handlePagination(interaction, dataRows, title, formatRow) {
   );
 
   const message = await interaction.editReply({
-    embeds: [generateEmbed(page)],
+    embeds: [await generateEmbed(page, interaction)],
     components: [row],
   });
 
@@ -95,8 +109,12 @@ async function handlePagination(interaction, dataRows, title, formatRow) {
         .setDisabled(page >= Math.floor((dataRows.length - 1) / pageSize))
     );
 
-    await acknowledge(i, 'update', {
-      embeds: [generateEmbed(page)],
+    const requestedPage = page;
+    await acknowledge(i, 'deferUpdate');
+    const embed = await generateEmbed(requestedPage, i);
+    if (requestedPage !== page) return;
+    await i.editReply({
+      embeds: [embed],
       components: [newRow],
     });
   }));
@@ -115,10 +133,11 @@ module.exports = {
 
   async execute(ctx) {
     const { interaction, db } = ctx;
+    const invoke = ctx.flightBridge ?? createFlightCommandBridge();
 
     const input = interaction.options.getString('search').toUpperCase();
 
-    await acknowledge(interaction, 'deferReply');
+    await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     try {
 
       // 1) Registration lookup (exact match)
@@ -133,13 +152,14 @@ module.exports = {
         const ac = regRows[0];
         const hours = ac.flight_time != null ? (ac.flight_time / 60).toFixed(1) : '0.0';
         const s = statusInfo(ac.status);
+        const labels = await reservationLabels(interaction, [ac], invoke);
 
         const [recentPireps] = await db.query(
           `SELECT p.submitted_at, p.dpt_airport_id, p.arr_airport_id, p.flight_time, u.pilot_id
            FROM pireps p
            LEFT JOIN users u ON u.id = p.user_id
            LEFT JOIN aircraft a ON a.id = p.aircraft_id
-           WHERE a.registration = ?
+           WHERE a.registration = ? AND p.submitted_at IS NOT NULL AND p.deleted_at IS NULL
            ORDER BY p.submitted_at DESC, p.created_at DESC
            LIMIT 3`,
           [ac.registration]
@@ -147,7 +167,8 @@ module.exports = {
 
         const recentActivity = recentPireps.length
           ? recentPireps.map((p, idx) => {
-              const cid = p.pilot_id ? `C${p.pilot_id}` : 'Unknown CID';
+              const suffix = String(p.pilot_id ?? '');
+              const cid = /^C?[0-9]+$/.test(suffix) ? (suffix.startsWith('C') ? suffix : `C${suffix}`) : 'Unknown CID';
               const from = p.dpt_airport_id || 'UNK';
               const to = p.arr_airport_id || 'UNK';
               const time = formatMinutesHHMM(p.flight_time);
@@ -160,6 +181,7 @@ module.exports = {
           .addFields(
             { name: 'Type', value: ac.icao || 'Unknown', inline: true },
             { name: 'Status', value: `${s.emoji} **${s.code}** — ${s.label}`, inline: true },
+            { name: 'Availability', value: labels.get(ac.registration) ?? 'Availability not verified', inline: true },
             { name: 'Total Flight Time', value: `${hours} hours`, inline: true },
             { name: 'Current Location', value: ac.airport_id || 'Unknown', inline: true },
             { name: 'Home Location', value: ac.hub_id || 'Unknown', inline: true },
@@ -207,7 +229,7 @@ module.exports = {
 
       const home = ac.hub_id || 'UNK';
       return `• **${ac.registration}** — ${s.emoji} ${s.code} | Cur: **${cur}** | Home: **${home}**`;
-    }
+    }, invoke
   );
 }
 
@@ -249,7 +271,7 @@ module.exports = {
 
       const home = ac.hub_id || 'UNK';
       return `• **${ac.registration}** (${type}) — ${s.emoji} ${s.code} | Home: **${home}**`;
-    }
+    }, invoke
   );
 }
 

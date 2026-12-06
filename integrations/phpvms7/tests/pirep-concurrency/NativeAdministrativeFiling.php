@@ -58,8 +58,58 @@ settingFixture('pireps.restrict_aircraft_to_rank', false);
 
 // Populate native occupancy through the real desktop start service, then release it through native authority.
 fleetStart(7, 7);
-check(discordManualReport($sameAirport)['code'] === 'conflict', 'Desktop active occupancy blocks staff filing');
+$occupied = discordManualReport($sameAirport);
+check($occupied['code'] === 'conflict' && $occupied['reason'] === 'pilot_busy',
+    'Desktop occupancy blocks staff filing with a pilot-specific reason');
+$location = static function (string $viewer) {
+    $request = signedTraining('/api/vuscgcustom/discord-flight/location', [
+        'request_id' => '100000000000040099', 'discord_id' => $viewer, 'registrations' => ['FICT7'],
+    ], config('vuscg_discord_flight.manual_secret'));
+    return (new DiscordFlightController())->location($request)->getData(true);
+};
+$linked = $location('200000000000000106');
+check($linked['code'] === 'observed' && str_contains($linked['outcome']['aircraft'][0]['availability'], '0107'),
+    'The authorized signed location read identifies the reserving pilot and preserves zero padding');
+$unlinked = $location('200000000000000999');
+check($unlinked['code'] === 'identity' && $unlinked['outcome'] === null,
+    'An unlinked location caller receives no reservation identity');
 $active = $db->table('pireps')->where(['user_id' => 7, 'aircraft_id' => 7, 'state' => 0])->sole();
+$auth = auth()->guard();
+$previousViewer = $auth->user();
+$auth->setUser(User::query()->findOrFail(7));
+try {
+    $manualForm = \App\Http\Requests\CreatePirepRequest::create('/pireps', 'POST', [
+        'aircraft_id' => 7, 'dpt_airport_id' => 'KDCA', 'arr_airport_id' => 'KBWI',
+        'notes' => 'Fixture retained notes', 'oc_manual_key' => (string) \Illuminate\Support\Str::uuid(),
+    ]);
+    $response = app(\App\Http\Controllers\Frontend\PirepController::class)->store($manualForm);
+    check($response instanceof \Illuminate\Http\RedirectResponse && $response->getStatusCode() === 302
+        && session()->get('_old_input.notes') === 'Fixture retained notes'
+        && session()->get('_old_input.aircraft_id') === 7, 'Installed website redirects occupancy denial and keeps form inputs');
+} finally {
+    if ($previousViewer === null) $auth->forgetUser();
+    else $auth->setUser($previousViewer);
+}
+
+$distanceUnits = config('phpvms.internal_units.distance');
+config(['phpvms.internal_units.distance' => 'km']);
+try {
+    $db->transaction(static function () use ($db, $active): void {
+        app(\Modules\OperationsCenter\Completion\NativeDisposition::class)->file($db, $active, [
+            'arrival' => 'KDCA', 'activeMs' => 60000, 'startedUtcMs' => (int) now()->valueOf() - 60000,
+            'endedUtcMs' => (int) now()->valueOf(), 'distanceNm' => 1.0, 'landingRateFpm' => -270,
+        ], 'Synthetic round-trip metrics');
+        $native = $db->table('pireps')->where('id', $active->id)->sole();
+        check(abs((float) $native->distance - 1.852) < .011 && (float) $native->landing_rate === -270.0
+            && $native->dpt_airport_id === $native->arr_airport_id && (int) $native->flight_time === 1,
+            'Installed phpVMS cast preserves nonzero same-airport distance and signed touchdown rate');
+        throw new LogicException('rollback-r06b-native-metrics-fixture');
+    });
+} catch (LogicException $failure) {
+    if ($failure->getMessage() !== 'rollback-r06b-native-metrics-fixture') throw $failure;
+} finally {
+    config(['phpvms.internal_units.distance' => $distanceUnits]);
+}
 $db->transaction(fn () => app(\Modules\OperationsCenter\Completion\NativeDisposition::class)->abort($db, $active));
 $reservation = \Modules\OperationsCenter\Database\LifecycleTables::table($db, 'oc_flight_occupancy')
     ->where('actor_id', 7);

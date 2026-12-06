@@ -37,11 +37,17 @@ final class DiscordFlightController
         return $this->handle($request, 'move', true);
     }
 
+    public function location(Request $request): JsonResponse
+    {
+        return $this->handle($request, 'location', false);
+    }
+
     private function handle(Request $request, string $operation, bool $status): JsonResponse
     {
         $body = $request->getContent();
-        $key = config('vuscg_discord_flight.'.$operation.'_secret');
-        $other = config('vuscg_discord_flight.'.($operation === 'manual' ? 'move' : 'manual').'_secret');
+        $section = $operation === 'move' ? 'move' : 'manual';
+        $key = config('vuscg_discord_flight.'.$section.'_secret');
+        $other = config('vuscg_discord_flight.'.($section === 'manual' ? 'move' : 'manual').'_secret');
         $timestamp = $request->header('X-VUSCG-Timestamp', '');
         $nonce = $request->header('X-VUSCG-Nonce', '');
         $signature = $request->header('X-VUSCG-Signature', '');
@@ -73,7 +79,11 @@ final class DiscordFlightController
                 'nonce' => $nonce, 'expires_at' => (int) $timestamp + 60,
             ]) !== 1) return $this->reply('unauthorized', $id, 401);
 
-            $result = app(DiscordFlightCommands::class)->run($operation, $input, hash('sha256', $body), $status);
+            $commands = app(DiscordFlightCommands::class);
+            if ($operation === 'location') {
+                return $this->reply('observed', $id, 200, $commands->locations($input));
+            }
+            $result = $commands->run($operation, $input, hash('sha256', $body), $status);
             return $result === null ? $this->reply('not_found', $id, 404) : $this->reply('committed', $id, 200, $result);
         } catch (BoundaryFailure $failure) {
             [$code, $http] = match ($failure->problemCode) {
@@ -84,7 +94,7 @@ final class DiscordFlightController
                 'LEGACY_TRAINING_HOLD' => ['policy', 409],
                 default => ['unavailable', 503],
             };
-            return $this->reply($code, $id, $http);
+            return $this->reply($code, $id, $http, reason: $failure->reason, reference: $failure->reference());
         } catch (\DomainException $failure) {
             return match ($failure->getMessage()) {
                 'identity', 'unauthorized' => $this->reply($failure->getMessage(), $id, 403),
@@ -102,9 +112,12 @@ final class DiscordFlightController
         }
     }
 
-    private function reply(string $code, ?string $id, int $status, ?array $outcome = null): JsonResponse
+    private function reply(string $code, ?string $id, int $status, ?array $outcome = null,
+        ?string $reason = null, ?string $reference = null): JsonResponse
     {
-        return response()->json(['code' => $code, 'request_id' => $id, 'outcome' => $outcome], $status)
+        return response()->json(['code' => $code, 'request_id' => $id, 'outcome' => $outcome]
+            + ($reason === null ? [] : ['reason' => $reason])
+            + ($reference === null ? [] : ['correlationId' => $reference]), $status)
             ->header('Cache-Control', 'no-store');
     }
 }
