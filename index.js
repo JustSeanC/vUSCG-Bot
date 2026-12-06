@@ -17,6 +17,7 @@ const { startActivity90DayReporter } = require('./utils/activity90Day');
 const { loadTour } = require('./utils/cgas');
 const cgasConfig = require('./config/cgasStations');
 const { startCgasTourChecker } = require('./utils/cgasTourChecker');
+const { startOperationsNotices } = require('./utils/operationsNotices');
 
 const commands = require('./commands');
 const { dispatcher } = require('./utils/dispatchInteraction');
@@ -170,6 +171,14 @@ async function checkIfWaterSmart(baseLat, baseLon, checkLat, checkLon) {
 // ---------- Ready / Background Tasks ----------
 client.once('ready', () => {
   console.log(`✅ Bot is online as ${client.user.tag}`);
+  startOperationsNotices(client, db, {
+    enabled: process.env.OC_NOTICE_WORKER_ENABLED,
+    origin: process.env.OC_NOTICE_ORIGIN,
+    secret: process.env.OC_NOTICE_SERVICE_SECRET,
+    environment: process.env.OC_NOTICE_ENVIRONMENT,
+    guild: process.env.GUILD_ID,
+    trainingParent: process.env.TRAINING_CHANNEL_ID,
+  });
 
   // Handle PIREP button interactions
   startGraduationWorker(client, db, process.env.GUILD_ID);
