@@ -291,7 +291,7 @@ namespace {
     check($attempt($future), 'qualification_not_effective', 'An unexpired queue entry does not confer future authority');
     check($pivot()->count(), 0, 'Future role remains unapplied');
 
-    config('vuscg_qualifications', config('vuscg_qualifications') + ['rating_enabled' => true, 'rating_code_column' => 'type']);
+    config(['vuscg_qualifications' => config('vuscg_qualifications') + ['rating_enabled' => true, 'rating_code_column' => 'type']]);
     DB::table('typeratings')->insert([
         ['id' => 1, 'type' => 'HELI_USCG', 'active' => 1],
         ['id' => 2, 'type' => 'TRNHELI', 'active' => 1],
@@ -329,7 +329,7 @@ namespace {
 
     DB::table('awards')->insert([['id' => 92, 'name' => 'Fixture MR'], ['id' => 93, 'name' => 'Other award']]);
     $awardConfig = config('vuscg_qualifications') + ['awards' => json_encode(['mr' => ['id' => 92, 'name' => 'Fixture MR']])];
-    config('vuscg_qualifications', $awardConfig);
+    config(['vuscg_qualifications' => $awardConfig]);
     $awards = fn () => DB::table('user_awards')->where('user_id', 4);
     $mr = fn () => $awards()->where('award_id', 92);
     $awards()->insert([['user_id' => 4, 'award_id' => 92], ['user_id' => 4, 'award_id' => 93]]);
@@ -354,11 +354,11 @@ namespace {
     $sync();
     check($mr()->count(), 1, 'Revoking Rotary MR preserves the shared award while Fixed Wing MR remains active');
     $finalAwardRevoke = $enqueue('revoke', 'mr', 'fw', 'award');
-    config('vuscg_qualifications', array_replace($awardConfig, ['awards' => json_encode(['mr' => ['id' => 93, 'name' => 'Other award']])]));
+    config(['vuscg_qualifications' => array_replace($awardConfig, ['awards' => json_encode(['mr' => ['id' => 93, 'name' => 'Other award']])])]);
     $sync();
     check($attempt($finalAwardRevoke), 'owned_association_mapping_changed', 'A changed mapping is sent to reconciliation');
     check($awards()->count(), 2, 'Neither a managed award nor an unrelated manual award is removed on mapping drift');
-    config('vuscg_qualifications', $awardConfig);
+    config(['vuscg_qualifications' => $awardConfig]);
     DB::table('vuscg_training_qualification_sync')->where('event_id', $finalAwardRevoke)->update(['next_attempt_at' => '2000-01-01']);
     $sync();
     check($attempt($finalAwardRevoke), 'removed_managed', 'Verified mapping resumes the owned-only revocation');
