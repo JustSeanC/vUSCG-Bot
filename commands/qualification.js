@@ -46,7 +46,9 @@ async function showAwards(ctx, action) {
   if (!rows.length) embed.setDescription('No qualifications on this page.');
   for (const item of rows.slice(0, size)) {
     const name = `${awardLabel(item)} · ${item.effective_date}`;
-    const value = current ? (item.candidate_id ? 'Active · Reviewed historical grant' : 'Active') : [
+    const value = current ? (item.candidate_id
+      ? 'Reviewed historical record · Check current eligibility separately.'
+      : 'Granted · Open qualification history for synchronization status.') : [
       `${item.action === 'grant' ? 'Granted' : 'Revoked'} by C${item.reviewer_pilot_id} (${item.reviewer_role.replace('_', ' ')})`,
       `Discord ID ${item.reviewer_discord_id} · Entered ${item.created_at} UTC · Event \`${item.event_id}\``,
       item.candidate_id && `Reviewed source ${safe(item.provenance.dataset)}/${safe(item.provenance.sourceId)}`,

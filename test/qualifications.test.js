@@ -48,14 +48,31 @@ test('graduation role delivery recovers from partial failure and keeps senior an
   }, remove: async id => { mutations.push(['remove', id]); cache.delete(id); } },
   setNickname: async name => { mutations.push(['nick', name]); member.nickname = name; } };
   const roles = { cadet: 'cadet', pilot: 'pilot', rw: 'rw', fw: 'fw', o2: 'o2' };
-  const pilot = { pilot_id: 3250, name: 'Example Pilot', rank_id: 16 };
-  await assert.rejects(updateDiscord(member, pilot, 'fw', roles), /Discord timeout/);
+  const current = async () => ({ pilot_id: 3250, name: 'Example Pilot', rank_id: 16 });
+  await assert.rejects(updateDiscord(member, 'fw', roles, current), /Discord timeout/);
   assert.deepEqual([...cache], ['cadet', 'rw', 'senior', 'pilot']);
-  await updateDiscord(member, pilot, 'fw', roles);
-  await updateDiscord(member, pilot, 'fw', roles);
-  assert.deepEqual(mutations, [['add', 'pilot'], ['add', 'fw'], ['remove', 'cadet'], ['nick', 'C3250 CDR Example P']]);
-  assert.ok(cache.has('rw') && cache.has('senior'));
+  await updateDiscord(member, 'fw', roles, current);
+  await updateDiscord(member, 'fw', roles, current);
+  assert.deepEqual(mutations, [['add', 'pilot'], ['add', 'fw'], ['nick', 'C3250 CDR Example P']]);
+  assert.ok(cache.has('cadet') && cache.has('rw') && cache.has('senior'));
   assert.equal(cache.has('o2'), false);
+});
+
+test('a revoked graduation stops before another Discord designation or nickname write', async () => {
+  const roles = { cadet: 'cadet', pilot: 'pilot', rw: 'rw', fw: 'fw', o2: 'o2' };
+  const cache = new Set(['cadet', 'fw']);
+  let active = true;
+  const member = {
+    roles: { cache, add: async id => { cache.add(id); active = false; },
+      remove: async () => assert.fail('Unowned designations must be preserved') },
+    setNickname: async () => assert.fail('The stale job cannot change the nickname'),
+  };
+  const current = async () => {
+    if (!active) throw new Error('superseded_during_discord_delivery');
+    return { pilot_id: 3250, rank_id: 13, name: 'Example Pilot' };
+  };
+  await assert.rejects(updateDiscord(member, 'rw', roles, current), /superseded_during_discord_delivery/);
+  assert.deepEqual([...cache], ['cadet', 'fw', 'pilot']);
 });
 
 test('follow-up thresholds and date ranges are explicit and UTC', () => {

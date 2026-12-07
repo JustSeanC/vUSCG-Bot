@@ -202,8 +202,11 @@ async function activeAwards(db, userId) {
   const [rows] = await db.execute(`SELECT q.qualification_id, q.name, s.program_id, s.last_event_id,
     DATE_FORMAT(e.effective_date, '%Y-%m-%d') AS effective_date, e.candidate_id
     FROM vuscg_training_qualification_status s JOIN vuscg_training_qualifications q USING (qualification_id)
-    JOIN vuscg_training_qualification_events e ON e.event_id = s.last_event_id
-    WHERE s.user_id = ? AND s.active = TRUE ORDER BY q.qualification_id, s.program_id`, [userId]);
+    JOIN vuscg_training_qualification_events e ON e.event_id = s.last_event_id AND e.user_id = s.user_id
+      AND e.qualification_id = s.qualification_id AND e.program_id = s.program_id
+    JOIN users u ON u.id = s.user_id AND u.pilot_id = e.public_pilot_id
+    WHERE s.user_id = ? AND s.active = TRUE AND e.action = 'grant' AND e.effective_date <= UTC_DATE()
+    ORDER BY q.qualification_id, s.program_id`, [userId]);
   return rows;
 }
 

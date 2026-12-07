@@ -681,7 +681,8 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     for (const target of ['award', 'type_rating']) {
       await db.execute("UPDATE vuscg_training_qualification_sync SET state='complete' WHERE event_id=? AND target=?", [event.event_id, target]);
       await db.execute(`INSERT INTO vuscg_training_qualification_sync_attempts (event_id,target,result,created_at)
-        VALUES (?,?,'inserted',UTC_TIMESTAMP(6))`, [event.event_id, target]);
+        VALUES (?,?,?,UTC_TIMESTAMP(6))`, [event.event_id, target,
+        target === 'type_rating' ? 'inserted:trainee_preserved:2' : 'inserted']);
     }
     await due();
     await runGraduations(client, db, 'qualification-fixture');
@@ -693,7 +694,7 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal(await state(), 'complete');
     assert.equal(announcements, 1);
     assert.ok(roles.has(roleIds[event.program_id]) && roles.has(opposite) && roles.has('senior'));
-    assert.ok(!roles.has(roleIds.cadet) && !roles.has(roleIds.o2));
+    assert.ok(roles.has(roleIds.cadet) && !roles.has(roleIds.o2));
     assert.equal(user.nickname, 'C3250 CDR Example P');
   });
 

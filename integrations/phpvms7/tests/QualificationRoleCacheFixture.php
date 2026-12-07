@@ -36,6 +36,11 @@ namespace App\Models {
             return $this->morphToMany(Role::class, 'user', 'role_user', 'user_id', 'role_id');
         }
 
+        public function typeratings()
+        {
+            return $this->belongsToMany(Typerating::class, 'typerating_user', 'user_id', 'typerating_id');
+        }
+
         public function getMorphClass()
         {
             return User::class;
@@ -55,6 +60,7 @@ namespace App\Models {
     }
 
     class Role extends Model {}
+    class Typerating extends Model { protected $table = 'typeratings'; }
     class OlderCacheUser extends User
     {
         public function flushCache(): void { $this->recordFlush(__FUNCTION__); }
@@ -131,6 +137,9 @@ namespace {
     foreach ([
         'users (id INT PRIMARY KEY, pilot_id INT)',
         'roles (id INT PRIMARY KEY, name VARCHAR(80))',
+        'typeratings (id INT PRIMARY KEY, type VARCHAR(16), active TINYINT)',
+        'typerating_user (user_id INT, typerating_id INT, vuscg_qualification_owner CHAR(64) NULL,
+            PRIMARY KEY(user_id, typerating_id), UNIQUE(vuscg_qualification_owner))',
         'role_user (user_id INT, role_id INT, user_type VARCHAR(100), vuscg_qualification_owner CHAR(64) NULL,
             PRIMARY KEY(user_id, role_id, user_type), UNIQUE(vuscg_qualification_owner))',
         'vuscg_training_integrity_guard (allowed TINYINT PRIMARY KEY)',
@@ -138,7 +147,8 @@ namespace {
             CONSTRAINT fk_training_source_guard FOREIGN KEY (source_guard) REFERENCES vuscg_training_integrity_guard (allowed),
             CONSTRAINT fk_training_void_guard FOREIGN KEY (void_audit_guard) REFERENCES vuscg_training_integrity_guard (allowed))',
         'vuscg_training_qualification_events (event_id CHAR(36) PRIMARY KEY, user_id INT, public_pilot_id INT, candidate_id INT NULL,
-            program_id VARCHAR(20), qualification_id VARCHAR(12), action VARCHAR(8), reviewer_role VARCHAR(32), reviewer_discord_id VARCHAR(20),
+            program_id VARCHAR(20), qualification_id VARCHAR(12), action VARCHAR(8), effective_date DATE,
+            reviewer_role VARCHAR(32), reviewer_discord_id VARCHAR(20),
             revoke_reason_guard TINYINT, actor_guard_vip TINYINT,
             CONSTRAINT fk_training_revoke_guard FOREIGN KEY (revoke_reason_guard) REFERENCES vuscg_training_integrity_guard (allowed),
             CONSTRAINT fk_training_actor_guard_vip FOREIGN KEY (actor_guard_vip) REFERENCES vuscg_training_integrity_guard (allowed))',
@@ -157,19 +167,19 @@ namespace {
     $queue = fn (string $event) => DB::table('vuscg_training_qualification_sync')->where(['event_id' => $event, 'target' => 'ip_role']);
     $attempt = fn (string $event) => DB::table('vuscg_training_qualification_sync_attempts')->where('event_id', $event)
         ->orderByDesc('seq')->value('result');
-    $enqueue = static function (string $action): string {
+    $enqueue = static function (string $action, string $qualification = 'ip', string $program = '', string $target = 'ip_role'): string {
         static $sequence = 0;
         $event = sprintf('00000000-0000-0000-0000-%012d', ++$sequence);
-        $scope = ['user_id' => 4, 'qualification_id' => 'ip', 'program_id' => ''];
+        $scope = ['user_id' => 4, 'qualification_id' => $qualification, 'program_id' => $program];
         DB::table('vuscg_training_qualification_events')->insert($scope + [
-            'event_id' => $event, 'public_pilot_id' => 2075, 'action' => $action,
+            'event_id' => $event, 'public_pilot_id' => 2075, 'action' => $action, 'effective_date' => '2000-01-01',
             'reviewer_role' => 'command_staff', 'reviewer_discord_id' => '100000000000000001',
         ]);
         DB::table('vuscg_training_qualification_status')->updateOrInsert($scope, [
             'active' => $action === 'grant', 'last_event_id' => $event,
         ]);
         DB::table('vuscg_training_qualification_sync')->insert([
-            'event_id' => $event, 'target' => 'ip_role', 'state' => 'pending', 'next_attempt_at' => '2000-01-01',
+            'event_id' => $event, 'target' => $target, 'state' => 'pending', 'next_attempt_at' => '2000-01-01',
         ]);
         return $event;
     };
@@ -247,5 +257,66 @@ namespace {
     check($queue($grant)->value('state'), 'complete', 'Due retry completes after cache recovers');
     check($attempt($grant), 'already_managed', 'Retry recognizes committed role');
     check($pivot()->count(), 1, 'Cache retry creates no duplicate');
-    echo "Qualification role cache compatibility and retries passed on MySQL {$server->version}.\n";
+
+    $pivot()->delete();
+    $staleGrant = $enqueue('grant');
+    $revoke = $enqueue('revoke');
+    $sync();
+    check($attempt($staleGrant), 'superseded', 'Delayed grant is superseded by revocation');
+    check($pivot()->count(), 0, 'Delayed grant cannot restore a revoked instructor role');
+    $staleRevoke = $enqueue('revoke');
+    $latestGrant = $enqueue('grant');
+    $sync();
+    check($attempt($staleRevoke), 'superseded', 'Delayed revocation is superseded by new grant');
+    check($attempt($latestGrant), 'inserted', 'Latest approved role is delivered');
+    $pivot()->delete();
+    $badStatus = $enqueue('revoke');
+    DB::table('vuscg_training_qualification_status')->where('last_event_id', $badStatus)->update(['active' => true]);
+    $sync();
+    check($attempt($badStatus), 'qualification_state_mismatch', 'Conflicting status cannot turn revocation into grant');
+    check($pivot()->count(), 0, 'Mismatched revocation has no native effect');
+    $future = $enqueue('grant');
+    DB::table('vuscg_training_qualification_events')->where('event_id', $future)->update([
+        'effective_date' => DB::raw('DATE_ADD(UTC_DATE(), INTERVAL 1 DAY)'),
+    ]);
+    $sync();
+    check($attempt($future), 'qualification_not_effective', 'An unexpired queue entry does not confer future authority');
+    check($pivot()->count(), 0, 'Future role remains unapplied');
+
+    config('vuscg_qualifications', config('vuscg_qualifications') + ['rating_enabled' => true, 'rating_code_column' => 'type']);
+    DB::table('typeratings')->insert([
+        ['id' => 1, 'type' => 'HELI_USCG', 'active' => 1],
+        ['id' => 2, 'type' => 'TRNHELI', 'active' => 1],
+        ['id' => 3, 'type' => 'FWTRN', 'active' => 1],
+    ]);
+    $ratings = fn () => DB::table('typerating_user')->where('user_id', 4);
+    $manualRatings = [['user_id' => 4, 'typerating_id' => 2], ['user_id' => 4, 'typerating_id' => 3]];
+    $ratings()->insert($manualRatings);
+    $grantRating = static function () use ($enqueue): string {
+        $event = $enqueue('grant', 'mr', 'rw', 'type_rating');
+        DB::table('vuscg_training_qualification_sync')->insert([
+            'event_id' => $event, 'target' => 'award', 'state' => 'complete', 'next_attempt_at' => '2000-01-01',
+        ]);
+        return $event;
+    };
+    $manualTrack = $grantRating();
+    $sync();
+    check($attempt($manualTrack), 'inserted:trainee_preserved:2', 'Same-track manual trainee rating is preserved on graduation');
+    check($ratings()->orderBy('typerating_id')->pluck('typerating_id')->map(fn ($id) => (int) $id)->all(), [1, 2, 3],
+        'Qualified rating and both manual trainee ratings coexist');
+    check($ratings()->where('typerating_id', 2)->value('vuscg_qualification_owner'), null, 'Manual trainee rating stays unowned');
+    $revokeRating = $enqueue('revoke', 'mr', 'rw', 'type_rating');
+    $sync();
+    check($attempt($revokeRating), 'removed_managed', 'Revocation removes the exact managed qualified rating');
+    check($ratings()->count(), 2, 'Revocation preserves both manual ratings');
+    // The existing enrollment worker owns this exact, newly assigned pivot.
+    $ratings()->where('typerating_id', 2)->delete();
+    $ratings()->insert(['user_id' => 4, 'typerating_id' => 2,
+        'vuscg_qualification_owner' => hash('sha256', 'vuscg-enrollment-v1:4:rw')]);
+    $ownedTrack = $grantRating();
+    $sync();
+    check($attempt($ownedTrack), 'inserted:trainee_removed:2', 'Graduation removes only the exact same-track enrollment-owned rating');
+    check($ratings()->orderBy('typerating_id')->pluck('typerating_id')->map(fn ($id) => (int) $id)->all(), [1, 3],
+        'Other-track manual rating and new operational rating remain');
+    echo "Qualification role cache, ordering and owned rating cleanup passed on MySQL {$server->version}.\n";
 }

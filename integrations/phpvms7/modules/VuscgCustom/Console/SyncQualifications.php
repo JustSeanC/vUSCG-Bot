@@ -72,15 +72,29 @@ final class SyncQualifications extends Command
                         throw new DomainException('pilot_mapping_changed');
                     }
                     $scopes = DB::table('vuscg_training_qualification_status as s')
-                        ->join('vuscg_training_qualification_events as e', 'e.event_id', '=', 's.last_event_id')
+                        ->leftJoin('vuscg_training_qualification_events as e', function ($join): void {
+                            $join->on('e.event_id', '=', 's.last_event_id')->on('e.user_id', '=', 's.user_id')
+                                ->on('e.program_id', '=', 's.program_id')->on('e.qualification_id', '=', 's.qualification_id');
+                        })
                         ->where('s.user_id', $event->user_id)->where('s.qualification_id', $event->qualification_id)
-                        ->select('s.*', 'e.candidate_id')->sharedLock()->get();
+                        ->select('s.*', 'e.candidate_id', 'e.action', 'e.public_pilot_id')
+                        ->selectRaw('e.effective_date <= UTC_DATE() AS effective')->sharedLock()->get();
                     $scope = $scopes->firstWhere('program_id', $event->program_id);
                     if (!$scope || $scope->last_event_id !== $event->event_id) {
                         $this->record($queue, 'superseded', $nativeId, false);
                         return null;
                     }
-                    $desired = $scopes->contains(fn ($scope) => (bool) $scope->active && $scope->candidate_id === null);
+                    foreach ($scopes as $current) {
+                        if ((string) $current->public_pilot_id !== (string) $user->pilot_id
+                            || !in_array($current->action, ['grant', 'revoke'], true)
+                            || (string) $current->active !== ($current->action === 'grant' ? '1' : '0')) {
+                            throw new DomainException('qualification_state_mismatch');
+                        }
+                        if ((string) $current->effective !== '1') {
+                            throw new DomainException('qualification_not_effective');
+                        }
+                    }
+                    $desired = $scopes->contains(fn ($current) => $current->action === 'grant' && $current->candidate_id === null);
                     $marker = Plan::marker($event, $job->target);
                     if ($job->target === 'type_rating') {
                         $desired = (bool) $scope->active;
@@ -89,7 +103,7 @@ final class SyncQualifications extends Command
                         ])->exists()) {
                             throw new DomainException('awaiting_native_award');
                         }
-                        [$result, $nativeId] = $this->syncRating($user, $mapping, $marker, $desired, $settings);
+                        [$result, $nativeId] = $this->syncRating($user, $mapping, $marker, $desired, $settings, $event->program_id);
                     } elseif ($job->target === 'award') {
                         $result = $this->syncAward($user, $mapping, $marker, $desired);
                     } else {
@@ -280,7 +294,7 @@ final class SyncQualifications extends Command
         return [$relation, $column];
     }
 
-    private function syncRating(User $user, array $mapping, string $marker, bool $active, array $settings): array
+    private function syncRating(User $user, array $mapping, string $marker, bool $active, array $settings, string $program): array
     {
         [$relation, $column] = $this->ratingRelation($user, $settings);
         $rating = $this->findRating($column, $mapping['qualified']);
@@ -298,10 +312,12 @@ final class SyncQualifications extends Command
             if ($trainee->id === $rating->id) {
                 throw new DomainException('trainee_rating_equals_qualified');
             }
-            // This explicit MR graduation transition is the only removal of a preexisting rating.
-            $removed = $relation->detach($trainee->id);
-            if ($removed) {
+            $traineePivot = DB::table('typerating_user')->where(['user_id' => $user->id, 'typerating_id' => $trainee->id]);
+            $owned = TraineeRatingPlan::marker($user->id, $program);
+            if ((clone $traineePivot)->where('vuscg_qualification_owner', $owned)->delete()) {
                 $result .= ':trainee_removed:'.$trainee->id;
+            } elseif ($traineePivot->exists()) {
+                $result .= ':trainee_preserved:'.$trainee->id;
             }
         }
 
@@ -414,7 +430,7 @@ final class SyncQualifications extends Command
             throw new DomainException('trainee_rating_inactive');
         }
         $identity = ['user_id' => $user->id, 'typerating_id' => $rating->id];
-        $marker = hash('sha256', 'vuscg-enrollment-v1:'.$user->id.':'.$event->program_id);
+        $marker = TraineeRatingPlan::marker($user->id, $event->program_id);
         $result = $this->syncAssociation('typerating_user', $identity, $marker, true,
             fn () => $relation->attach($rating->id, ['vuscg_qualification_owner' => $marker]));
         if (!DB::table('typerating_user')->where($identity)->exists()) {

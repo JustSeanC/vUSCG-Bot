@@ -20,6 +20,11 @@ final class TraineeRatingPlan
         return QualificationNativePlan::ratings((object) ['qualification_id' => 'mr', 'program_id' => $program]);
     }
 
+    public static function marker(int|string $userId, string $program): string
+    {
+        return hash('sha256', 'vuscg-enrollment-v1:'.$userId.':'.$program);
+    }
+
     public static function hold(bool $active, bool $current, bool $missionRated): ?string
     {
         if (!$active || !$current) {
