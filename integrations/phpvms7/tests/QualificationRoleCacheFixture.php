@@ -60,6 +60,11 @@ namespace App\Models {
     }
 
     class Role extends Model {}
+    class Award extends Model {}
+    class UserAward extends Model
+    {
+        public $timestamps = false;
+    }
     class Typerating extends Model { protected $table = 'typeratings'; }
     class OlderCacheUser extends User
     {
@@ -137,6 +142,9 @@ namespace {
     foreach ([
         'users (id INT PRIMARY KEY, pilot_id INT)',
         'roles (id INT PRIMARY KEY, name VARCHAR(80))',
+        'awards (id INT PRIMARY KEY, name VARCHAR(80))',
+        'user_awards (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT, award_id INT,
+            vuscg_qualification_owner CHAR(64) NULL, UNIQUE(vuscg_qualification_owner), KEY (user_id, award_id))',
         'typeratings (id INT PRIMARY KEY, type VARCHAR(16), active TINYINT)',
         'typerating_user (user_id INT, typerating_id INT, vuscg_qualification_owner CHAR(64) NULL,
             PRIMARY KEY(user_id, typerating_id), UNIQUE(vuscg_qualification_owner))',
@@ -318,5 +326,43 @@ namespace {
     check($attempt($ownedTrack), 'inserted:trainee_removed:2', 'Graduation removes only the exact same-track enrollment-owned rating');
     check($ratings()->orderBy('typerating_id')->pluck('typerating_id')->map(fn ($id) => (int) $id)->all(), [1, 3],
         'Other-track manual rating and new operational rating remain');
-    echo "Qualification role cache, ordering and owned rating cleanup passed on MySQL {$server->version}.\n";
+
+    DB::table('awards')->insert([['id' => 92, 'name' => 'Fixture MR'], ['id' => 93, 'name' => 'Other award']]);
+    $awardConfig = config('vuscg_qualifications') + ['awards' => json_encode(['mr' => ['id' => 92, 'name' => 'Fixture MR']])];
+    config('vuscg_qualifications', $awardConfig);
+    $awards = fn () => DB::table('user_awards')->where('user_id', 4);
+    $mr = fn () => $awards()->where('award_id', 92);
+    $awards()->insert([['user_id' => 4, 'award_id' => 92], ['user_id' => 4, 'award_id' => 93]]);
+    $rwAward = $enqueue('grant', 'mr', 'rw', 'award');
+    $fwAward = $enqueue('grant', 'mr', 'fw', 'award');
+    $sync();
+    check($attempt($rwAward), 'preserved_existing', 'Rotary grant leaves a manual award unowned');
+    check($attempt($fwAward), 'preserved_existing', 'Fixed wing grant leaves a manual award unowned');
+    check($mr()->value('vuscg_qualification_owner'), null, 'Manual MR award has no integration marker');
+    $enqueue('revoke', 'mr', 'rw', 'award');
+    $enqueue('revoke', 'mr', 'fw', 'award');
+    $sync();
+    check($mr()->count(), 1, 'Manual award survives revocation of both program scopes');
+
+    $mr()->delete();
+    $enqueue('grant', 'mr', 'rw', 'award');
+    $enqueue('grant', 'mr', 'fw', 'award');
+    $sync();
+    check($mr()->count(), 1, 'Two qualifications share one managed award association');
+    check($mr()->value('vuscg_qualification_owner') !== null, true, 'New MR award receives integration ownership');
+    $enqueue('revoke', 'mr', 'rw', 'award');
+    $sync();
+    check($mr()->count(), 1, 'Revoking Rotary MR preserves the shared award while Fixed Wing MR remains active');
+    $finalAwardRevoke = $enqueue('revoke', 'mr', 'fw', 'award');
+    config('vuscg_qualifications', array_replace($awardConfig, ['awards' => json_encode(['mr' => ['id' => 93, 'name' => 'Other award']])]));
+    $sync();
+    check($attempt($finalAwardRevoke), 'owned_association_mapping_changed', 'A changed mapping is sent to reconciliation');
+    check($awards()->count(), 2, 'Neither a managed award nor an unrelated manual award is removed on mapping drift');
+    config('vuscg_qualifications', $awardConfig);
+    DB::table('vuscg_training_qualification_sync')->where('event_id', $finalAwardRevoke)->update(['next_attempt_at' => '2000-01-01']);
+    $sync();
+    check($attempt($finalAwardRevoke), 'removed_managed', 'Verified mapping resumes the owned-only revocation');
+    check($mr()->count(), 0, 'Last scoped revocation removes the integration award');
+    check($awards()->count(), 1, 'Unrelated manual award remains');
+    echo "Qualification role cache, ordering and owned award/rating cleanup passed on MySQL {$server->version}.\n";
 }
