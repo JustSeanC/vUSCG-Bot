@@ -1,6 +1,7 @@
 const { createHmac, randomBytes } = require('node:crypto');
 const fetch = require('node-fetch');
 const { TrainingError, snowflake, code, text, pilotNumber } = require('./validation');
+const { vipAdmissionRequired } = require('./enrollmentAdmission');
 
 const unavailable = 'Crew Center could not confirm this training action. Check the current enrollment or request before retrying.';
 const rejected = 'Crew Center did not authorize this training action. Refresh the program or request and check your staff access.';
@@ -34,6 +35,12 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
           'X-OC-Training-Timestamp': timestamp, 'X-OC-Training-Nonce': nonce, 'X-OC-Training-Signature': signature },
       });
       if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+        if (response.status === 403 && operation !== 'program' && typeof response.json === 'function') {
+          const problem = await response.json().catch(() => null);
+          if (problem?.code === 'TRAINING_COMMAND_DENIED' && problem.type === 'urn:vuscg:problem:training-prerequisite') {
+            throw new TrainingError(vipAdmissionRequired);
+          }
+        }
         throw new TrainingError(rejected);
       }
       if (!response.ok) throw new TrainingError(unavailable);

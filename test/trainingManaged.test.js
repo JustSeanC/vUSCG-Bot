@@ -61,6 +61,18 @@ test('training bridge signs an exact command path, body, timestamp and nonce for
   await assert.rejects(() => bridge('program', { guildId: actorId }), /authorize/);
 });
 
+test('the signed bridge explains a verified VIP prerequisite denial and keeps other denials generic', async () => {
+  const prerequisite = 'urn:vuscg:problem:training-prerequisite';
+  const bridge = problem => createManagedBridge({
+    origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64), guild: guildId,
+    fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ ...problem, title: 'Synthetic private detail' }) }),
+  });
+  await assert.rejects(() => bridge({ code: 'TRAINING_COMMAND_DENIED', type: prerequisite })('enrollment', { guildId }),
+    error => /Rotary Wing or Fixed Wing Mission Ready/.test(error.message) && !error.message.includes('Synthetic'));
+  await assert.rejects(() => bridge({ code: 'TRAINING_COMMAND_DENIED', type: 'about:blank' })('challenge', { guildId }), /authorize/);
+  await assert.rejects(() => bridge({ code: 'OTHER', type: prerequisite })('enrollment', { guildId }), /authorize/);
+});
+
 test('a lost managed write or an invalid response cannot fall through to a native legacy action', async t => {
   const { value } = interaction(t);
   let requests = 0;

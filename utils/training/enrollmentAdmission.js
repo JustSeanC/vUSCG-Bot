@@ -1,5 +1,6 @@
 const { TrainingError } = require('./validation');
 
+const vipAdmissionRequired = 'VIP training requires a current Rotary Wing or Fixed Wing Mission Ready qualification. Ask Training Staff to verify the pilot’s qualifications before starting VIP training.';
 const legacyRank = 13;
 const tracks = { rw: 'HELI_USCG', fw: 'FW_CG' };
 
@@ -25,7 +26,7 @@ async function hasCurrentMissionReady(db, userId) {
   const pilot = await row(db, `SELECT pilot_id, rank_id FROM users WHERE id=? AND deleted_at IS NULL
     AND (SELECT COUNT(*) FROM vuscg_training_programs WHERE program_id IN ('stage-zero','rw','fw'))=3
     AND EXISTS (SELECT qualification_id FROM vuscg_training_qualifications WHERE qualification_id='mr' AND scope='program')`, [userId]);
-  if (!pilot) return false;
+  if (pilot?.pilot_id == null) return false;
 
   const legacyCandidates = [];
   for (const [track, rating] of Object.entries(tracks)) {
@@ -64,7 +65,7 @@ async function requireEnrollmentAdmission(db, userId, programId) {
     if (!['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR', 'ER_TABLEACCESS_DENIED_ERROR', 'ER_COLUMNACCESS_DENIED_ERROR'].includes(error.code)) throw error;
     throw new TrainingError('VIP prerequisites could not be verified. Ask Training Staff to check access to the current qualification records.');
   }
-  throw new TrainingError('VIP training requires a current Rotary Wing or Fixed Wing Mission Ready qualification. Ask Training Staff to verify the pilot’s qualifications before starting VIP training.');
+  throw new TrainingError(vipAdmissionRequired);
 }
 
-module.exports = { requireEnrollmentAdmission };
+module.exports = { requireEnrollmentAdmission, vipAdmissionRequired };
