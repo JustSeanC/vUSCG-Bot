@@ -1364,6 +1364,96 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal((await durationRecord(db, mutable.recordId)).duration_minutes, null);
   });
 
+  await t.test('a covered linked write locks report then pilot then enrollment and presents an exact handoff', async () => {
+    const report = 'P27-Witness';
+    const userId = 7445;
+    await db.execute('INSERT INTO users (id, pilot_id, name, flight_time) VALUES (?,?,?,105)', [userId, userId, 'Protected review fixture']);
+    const trainee = await training.findPilot(db, userId);
+    await training.setEnrollment(db, { userId: trainee.id, programId: 'fw', active: true, actor });
+    const linked = (interactionId, outcome) => training.prepareRecord(trainee, {
+      ...input, programId: 'fw', lessonId: 'flight-8', pirepId: report, outcome,
+    }, { source: 'pirep', actor, interactionId });
+    const refusal = /\/operations-center\/training-center\/review\?report=P27-Witness/;
+    const sqlOrder = [];
+    const traced = {
+      execute() { assert.fail('A definite managed refusal must not try to recover a legacy receipt'); },
+      async getConnection() {
+        const connection = await db.getConnection();
+        return {
+          query: connection.query.bind(connection),
+          async execute(sql, params) {
+            if (sql.includes('FROM pireps WHERE id = ? LOCK IN SHARE MODE')) sqlOrder.push('report');
+            if (sql.includes('FROM users WHERE id = ? LOCK IN SHARE MODE')) sqlOrder.push('pilot');
+            if (sql.includes('FROM vuscg_training_enrollments e') && sql.includes('FOR UPDATE')) sqlOrder.push('enrollment');
+            return connection.execute(sql, params);
+          },
+          beginTransaction: connection.beginTransaction.bind(connection),
+          commit: connection.commit.bind(connection),
+          rollback: connection.rollback.bind(connection),
+          release: connection.release.bind(connection),
+        };
+      },
+    };
+    await db.execute('INSERT INTO pireps (id, user_id, state) VALUES (?, ?, 1)', [report, userId]);
+    try {
+      const legacy = await training.createRecord(db, linked('550000000000000079', 'needs_training'));
+      // The app qualifies the real native/extension fence. These stand-ins verify the bot's mysql2 rejection handling.
+      await db.query(`CREATE TRIGGER training_p27_fixture_insert BEFORE INSERT ON vuscg_training_records FOR EACH ROW
+        BEGIN
+          IF NEW.pirep_id = 'P27-Witness' AND NEW.source_key NOT LIKE 'p27:%' THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Managed training evaluation requires Crew Center';
+          END IF;
+        END`);
+      await db.query(`CREATE TRIGGER training_p27_fixture_update BEFORE UPDATE ON vuscg_training_records FOR EACH ROW
+        BEGIN
+          IF OLD.pirep_id = 'P27-Witness' THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Managed training evaluation requires Crew Center';
+          END IF;
+        END`);
+      await assert.rejects(training.createRecord(traced, linked('550000000000000080', 'in_progress')), refusal);
+      assert.deepEqual(sqlOrder, ['report', 'pilot', 'enrollment']);
+      const [[recordCount]] = await db.execute('SELECT COUNT(*) AS total FROM vuscg_training_records WHERE pirep_id=?', [report]);
+      assert.equal(recordCount.total, 1);
+
+      const { durationRecord, correctDuration } = require('../utils/training/duration');
+      const commander = { ...actor, role: 'command_staff', id: 30 };
+      const requestId = '550000000000000078';
+      await assert.rejects(training.voidRecord(db, { id: legacy.recordId, reason: 'Read in Training Center',
+        actor, interactionId: '550000000000000077' }), refusal);
+      await assert.rejects(correctDuration(db, commander,
+        { target: await durationRecord(db, legacy.recordId), duration: 23, reason: 'Read in Training Center', requestId }), refusal);
+      const [durationChanges] = await db.execute('SELECT request_id FROM vuscg_training_duration_changes WHERE request_id=?', [requestId]);
+      assert.equal(durationChanges.length, 0);
+      assert.equal((await training.getRecord(db, legacy.recordId)).voided_at, null);
+
+      const protectedRecord = {
+        ...linked('550000000000000081', 'passed'),
+        sourceKey: 'p27:10000000-0000-4000-8000-000000000001',
+      };
+      const saved = await training.createRecord(db, protectedRecord);
+      assert.equal(saved.created, true);
+      const fw = (await training.progress(db, trainee.id)).find(track => track.id === 'fw');
+      assert.ok(fw.remaining.some(item => item.id === 'flight-8'));
+      const history = (await training.history(db, trainee.id, 20, 0)).find(row => row.record_id === saved.recordId);
+      assert.equal(history.outcome, 'passed');
+      assert.equal(history.pirep_id, report);
+      await assert.rejects(training.voidRecord(db, { id: saved.recordId, reason: 'Read in Training Center',
+        actor, interactionId: '550000000000000082' }), refusal);
+      await assert.rejects(correctDuration(db, commander,
+        { target: await durationRecord(db, saved.recordId), duration: 23, reason: 'Read in Training Center',
+          requestId: '550000000000000083' }), refusal);
+      const [[native]] = await db.execute('SELECT p.state, u.flight_time FROM pireps p JOIN users u ON u.id=p.user_id WHERE p.id=?', [report]);
+      assert.deepEqual(native, { state: 1, flight_time: 105 });
+    } finally {
+      await db.query('DROP TRIGGER IF EXISTS training_p27_fixture_update');
+      await db.query('DROP TRIGGER IF EXISTS training_p27_fixture_insert');
+      await db.execute('DELETE FROM vuscg_training_records WHERE pirep_id=?', [report]);
+      await db.execute('DELETE FROM pireps WHERE id=?', [report]);
+      await db.execute('DELETE FROM vuscg_training_enrollments WHERE user_id=?', [userId]);
+      await db.execute('DELETE FROM users WHERE id=?', [userId]);
+    }
+  });
+
   await t.test('three pending reports can receive out-of-order and repeated lesson evaluations', async () => {
     await db.execute("INSERT INTO users (id, pilot_id, name, flight_time) VALUES (7450, 7450, 'Self-paced fixture', 0)");
     const trainee = await training.findPilot(db, '7450');

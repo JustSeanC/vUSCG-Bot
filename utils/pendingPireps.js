@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const { createPirepBridge, validPirepId, validReviewRevision } = require('./pirepBridge');
 const { PIREP_STATE, reportUrl, readReport, reportState } = require('./pirepEvidence');
 const { postToTrainingThread } = require('./training/threads');
+const { reviewHandoff } = require('./training/coveredReview');
 const { MessageFlags, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 
 const CACHE_PATH = './pending_pireps_cache.json';
@@ -314,6 +315,9 @@ async function handlePirepButton(ctx) {
     'Record a completed evaluation for this PIREP with Record Training or `/training record`, then click Approve again.');
   if (result.code === 'stale' || (result.code === 'reconciled' && result.state === PIREP_STATE.PENDING &&
       validReviewRevision(result.revision) && result.revision !== revision)) return refreshSafely(result.revision);
+  if (result.code === 'training_review') return notify(reviewHandoff(pirepId));
+  if (result.code === 'native_review') return notify('Crew Center blocked this decision under its native review rules. ' +
+    reviewHandoff(pirepId) + ' For an ordinary report, verify its current state in the native phpVMS admin interface.');
   const resolved = Number.isInteger(result.state) && result.state !== PIREP_STATE.PENDING;
   if (!resolved) {
     const explanation = {
@@ -321,8 +325,6 @@ async function handlePirepButton(ctx) {
       invalid: 'The bridge rejected the PIREP ID or request.',
       unauthorized: 'The bridge rejected authentication.',
       busy: 'The review is temporarily busy.',
-      native_review: 'Crew Center blocked this approval under its native review rules.',
-      training_review: 'This PIREP requires training review in the Crew Center.',
       disabled: 'Approval through Discord is disabled.',
       reconciled: 'The PIREP was still pending at the last check. The original request may still be running.',
     }[result.code] ?? 'The bridge is unavailable or the outcome could not be confirmed.';

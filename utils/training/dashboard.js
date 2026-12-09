@@ -41,7 +41,8 @@ const metrics = (where = '') => `(
       COUNT(l.lesson_id) AS configured,
       SUM(EXISTS (SELECT 1 FROM vuscg_training_records r
         WHERE r.user_id = e.user_id AND r.program_id = e.program_id
-          AND r.lesson_id = l.lesson_id AND r.outcome = 'passed' AND r.voided_at IS NULL)) AS completed
+          AND r.lesson_id = l.lesson_id AND r.outcome = 'passed' AND r.voided_at IS NULL
+          AND r.source_key NOT LIKE 'p27:%')) AS completed
     FROM vuscg_training_enrollments e JOIN vuscg_training_programs p USING (program_id)
     JOIN users u ON u.id = e.user_id
     LEFT JOIN vuscg_training_lessons l ON l.program_id = e.program_id AND l.active = TRUE

@@ -4,6 +4,7 @@ const { readReport, reportState, PIREP_STATE } = require('../pirepEvidence');
 const { resolvePilot } = require('../pilotStats');
 const { requireTrainingIntegrity } = require('./schema');
 const { enrollmentStatus } = require('./programPolicy');
+const { managedEvaluationError, isManagedEvaluationFence } = require('./coveredReview');
 const { TrainingError, pilotNumber, code, snowflake, recordId, text, evaluation } = require('./validation');
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -79,9 +80,12 @@ function checkEnrollment(enrollment) {
   if (!enrollment?.active) throw new TrainingError('This pilot needs an active enrollment in that program. Ask Command Staff to use /training enroll.');
 }
 
-async function reviewablePilot(db, id, expected, lock = false) {
+async function reviewablePilot(db, id, expected) {
   if (!validPirepId(id)) throw new TrainingError('Enter a valid PIREP ID.');
-  const report = await readReport(db, id, { lock });
+  return reportPilot(await readReport(db, id), expected);
+}
+
+function reportPilot(report, expected) {
   if (!report || report.deleted_at != null) throw new TrainingError('That PIREP is missing or was deleted.');
   const state = reportState(report);
   if (state !== PIREP_STATE.ACCEPTED && (state !== PIREP_STATE.PENDING || Number(report.vuscg_filing_pending) !== 0)) {
@@ -217,7 +221,8 @@ async function writeTrackerRecord(connection, record) {
 }
 
 async function writeRecord(connection, record, { allowRepeat = false, tracker = false }) {
-  // Every writer and void operation for the same pilot/program takes this lock first.
+  // The shared native writer locks a linked report and its pilot before training rows.
+  const report = record.source === 'pirep' ? await readReport(connection, record.pirepId, { lock: true }) : null;
   const enrollment = await booking(connection, record.userId, record.programId, true);
   const existing = await sourceRecord(connection, record.sourceKey);
   if (existing) return savedReplay(existing, record.payloadHash);
@@ -230,7 +235,7 @@ async function writeRecord(connection, record, { allowRepeat = false, tracker = 
   }
   await getLesson(connection, record.programId, record.lessonId, tracker || record.source === 'pirep');
   if (record.source === 'pirep') {
-    await reviewablePilot(connection, record.pirepId, { id: record.userId, pilot_id: record.publicId }, true);
+    reportPilot(report, { id: record.userId, pilot_id: record.publicId });
     const duplicate = await first(connection, `SELECT record_id FROM vuscg_training_records
       WHERE user_id = ? AND program_id = ? AND lesson_id = ? AND pirep_id = ? AND outcome = ?
         AND active_pirep_evaluation = 1`,
@@ -256,6 +261,7 @@ async function createRecord(db, record, options = {}) {
   try {
     return await transaction(db, connection => writeRecord(connection, record, { allowRepeat: options.allowRepeat }));
   } catch (error) {
+    if (isManagedEvaluationFence(error)) throw managedEvaluationError(record.pirepId);
     if (!(error instanceof TrainingError)) {
       // A lost COMMIT response can leave the row persisted. Recover the receipt without resending announcements.
       const existing = await sourceRecord(db, record.sourceKey).catch(() => null);
@@ -267,7 +273,7 @@ async function createRecord(db, record, options = {}) {
 
 async function getRecord(db, id) {
   const row = await first(db, `SELECT r.record_id, CAST(r.user_id AS CHAR) AS user_id, r.public_pilot_id,
-    r.program_id, r.lesson_id, r.outcome, r.voided_at, DATE_FORMAT(r.training_date, '%Y-%m-%d') AS training_date,
+    r.program_id, r.lesson_id, r.outcome, r.voided_at, r.pirep_id, r.source_key, DATE_FORMAT(r.training_date, '%Y-%m-%d') AS training_date,
     p.name AS program_name, l.name AS lesson_name
     FROM vuscg_training_records r JOIN vuscg_training_programs p USING (program_id)
     JOIN vuscg_training_lessons l USING (program_id, lesson_id)
@@ -283,17 +289,23 @@ async function voidRecord(db, { id, reason, actor, interactionId }) {
   const correctionId = snowflake(interactionId);
   const explanation = text(reason, 'Correction reason', true);
 
+  if (target.source_key?.startsWith('p27:')) throw managedEvaluationError(target.pirep_id);
   return transaction(db, async connection => {
+    if (target.pirep_id != null) await readReport(connection, target.pirep_id, { lock: true });
     await booking(connection, target.user_id, target.program_id, true);
-    const prior = await first(connection, `SELECT voided_at FROM vuscg_training_records
+    const prior = await first(connection, `SELECT voided_at, pirep_id FROM vuscg_training_records
       WHERE record_id = ? FOR UPDATE`, [id]);
     if (!prior) throw new TrainingError('Training record not found.');
+    if (prior.pirep_id !== target.pirep_id) throw new TrainingError('The linked report changed. Review the evaluation again.');
     if (prior.voided_at) return false;
 
     await connection.execute(`UPDATE vuscg_training_records SET voided_at = UTC_TIMESTAMP(6),
       voided_by_discord_id = ?, voided_by_pilot_id = ?, void_reason = ?, void_interaction_id = ?
       WHERE record_id = ?`, [discordId, instructor, explanation, correctionId, id]);
     return true;
+  }).catch(error => {
+    if (isManagedEvaluationFence(error)) throw managedEvaluationError(target.pirep_id);
+    throw error;
   });
 }
 
@@ -352,7 +364,8 @@ async function progress(db, userId, { includeLessonActivity = false } = {}) {
     (SELECT DATE_FORMAT(MAX(r.training_date), '%Y-%m-%d') FROM vuscg_training_records r
       WHERE r.user_id = e.user_id AND r.program_id = e.program_id AND r.voided_at IS NULL) AS latest_training_date,
     EXISTS (SELECT 1 FROM vuscg_training_records r WHERE r.user_id = e.user_id AND r.program_id = e.program_id
-      AND r.lesson_id = l.lesson_id AND r.outcome = 'passed' AND r.voided_at IS NULL) AS passed
+      AND r.lesson_id = l.lesson_id AND r.outcome = 'passed' AND r.voided_at IS NULL
+      AND r.source_key NOT LIKE 'p27:%') AS passed
     FROM vuscg_training_enrollments e JOIN vuscg_training_programs p USING (program_id)
     LEFT JOIN vuscg_training_lessons l ON l.program_id = e.program_id AND l.active = TRUE
     ${lessonJoin}

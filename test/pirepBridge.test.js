@@ -158,6 +158,29 @@ test('unconfirmed decisions leave buttons in place and point to phpVMS', async (
   assert.match(context.calls[2][1].content, /native phpVMS admin/);
 });
 
+test('a guarded native decision points to the exact private training review without repeating approval', async () => {
+  const context = interactionContext(true, { code: 'native_review', state: 1, revision });
+  await handlePirepButton(context);
+  assert.deepEqual(context.calls.map(([call]) => call), ['defer', 'decision', 'followUp']);
+  const message = context.calls[2][1];
+  assert.equal(message.flags, require('discord.js').MessageFlags.Ephemeral);
+  assert.match(message.content, /\/operations-center\/training-center\/review\?report=AbC-123/);
+  assert.match(message.content, /native phpVMS admin interface/);
+});
+
+test('training handoff accepts only the exact protected database signal and a safe report URL', () => {
+  const { isManagedEvaluationFence, trainingReviewUrl } = require('../utils/training/coveredReview');
+  const signal = { code: 'ER_SIGNAL_EXCEPTION', sqlState: '45000', sqlMessage: 'Managed training evaluation requires Crew Center' };
+  assert.equal(isManagedEvaluationFence(signal), true);
+  assert.equal(isManagedEvaluationFence({ ...signal, sqlMessage: 'Training record changed' }), false);
+  assert.equal(isManagedEvaluationFence({ ...signal, sqlState: '23000' }), false);
+  assert.equal(trainingReviewUrl('AbC-123', 'https://crew.example.test/native'),
+    'https://crew.example.test/operations-center/training-center/review?report=AbC-123');
+  assert.equal(trainingReviewUrl('AbC-123', 'https://user:secret@crew.example.test'), null);
+  assert.equal(trainingReviewUrl('AbC-123', 'http://crew.example.test'), null);
+  assert.equal(trainingReviewUrl('AbC-123&extra=1', 'https://crew.example.test'), null);
+});
+
 test('pending watcher posts approval and training controls in the trainee thread', async t => {
   const fs = require('node:fs');
   const longId = 'a'.repeat(64);
