@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
 const { Collection, ChannelType } = require('discord.js');
-const { createNoticeBridge, dispatchNotice, createDiscordNotices, classify } = require('../utils/operationsNotices');
+const { createNoticeBridge, leaseNotices, dispatchNotice, createDiscordNotices, classify } = require('../utils/operationsNotices');
 
 const guildId = '991000000000000001';
 const forumId = '991000000000000002';
@@ -109,12 +109,14 @@ const trainingJob = { ...identity, marker, audience: 'training', kind: 'training
 const trainingPermit = { state: 'sending', tag: null, message: { embed: { title: 'Training request', footer: { text: marker } },
   content: '<@&' + trainingRoleId + '>', mentions: { roles: [trainingRoleId], users: [] } } };
 
-function trainingNoticeFixture({ linked = true, archived = false, locked = false, roleAccess = true } = {}) {
+function trainingNoticeFixture({ linked = true, archived = false, locked = false, roleAccess = true, sent = {} } = {}) {
   const permissions = { has: () => true };
   const parent = { id: forumId, guildId, type: ChannelType.GuildText,
     threads: { fetchActive: async () => ({ threads: new Collection([[threadId, thread]]) }),
       fetchArchived: async () => ({ threads: new Collection(), hasMore: false }) } };
   const role = { id: trainingRoleId, mentionable: true };
+  const state = { linked, botId, recipientId: studentId, messages: [{ id: messageId, channelId: threadId,
+    author: { id: botId }, embeds: [{ footer: { text: marker } }] }] };
   const eligible = { id: instructorId, roles: { cache: new Collection([[trainingRoleId, role]]) } };
   const thread = { id: threadId, guildId, type: ChannelType.PrivateThread, parentId: forumId,
     name: 'Training Case for C934', archived, locked,
@@ -127,26 +129,28 @@ function trainingNoticeFixture({ linked = true, archived = false, locked = false
       }
       return new Collection([[instructorId, { id: instructorId, guildMember: eligible }]]);
     } },
-    messages: { fetch: async () => new Collection([[messageId, { id: messageId, author: { id: botId },
-      embeds: [{ footer: { text: marker } }] }]]) } };
+    messages: { fetch: async () => new Collection(state.messages.map(message => [message.id, message])) } };
   const calls = [];
   const guild = { id: guildId, members: { me: {}, fetch: async ({ user, force }) => {
     assert.equal(force, true);
-    return user === instructorId ? eligible : { id: user };
+    return user === instructorId ? eligible : { id: state.recipientId };
+  }, fetchMe: async ({ force }) => {
+    assert.equal(force, true);
+    return { id: state.botId };
   } }, roles: { fetch: async id => id === trainingRoleId ? role : null }, channels: {
     fetch: async id => id === forumId ? parent : id === threadId ? thread : null,
   } };
   const db = { query: async (_sql, args) => {
     assert.deepEqual(args, ['934']);
-    return [linked ? [{ id: studentId }] : []];
+    return [state.linked ? [{ id: studentId }] : []];
   } };
   const rest = { post: async (url, data) => {
     calls.push({ url, body: data.body });
-    return { id: messageId, channel_id: threadId };
+    return { id: messageId, channel_id: threadId, author: { id: botId }, embeds: data.body.embeds, ...sent };
   } };
   const transport = createDiscordNotices({ user: { id: botId }, users: { createDM: () => assert.fail('Private training must not fall back to DM') } },
     db, guild, { rest, trainingParent: forumId });
-  return { transport, calls, thread };
+  return { transport, calls, thread, state };
 }
 
 test('one approved Instructor Pilot mention stays in the verified private thread and exact acknowledgment replays', async () => {
@@ -249,3 +253,442 @@ test('progression notice fails safely if private thread closes between lease and
   }, transport, job);
   assert.deepEqual(calls, []);
 });
+
+const progressionJob = { ...trainingJob, kind: 'training-next' };
+const progressionPermit = { ...trainingPermit, message: { embed: { title: 'Training Center', footer: { text: marker } },
+  content: '', mentions: { roles: [], users: [] } } };
+
+test('training progression rejects ferry, staff and direct-message delivery before resolving a destination', async () => {
+  const variants = [
+    { audience: 'public', target: { method: 'forum', id: forumId } },
+    { audience: 'staff', target: { method: 'post', id: forumId }, staff: { accessRoles: [trainingRoleId], pingRoles: [] } },
+    { audience: 'individual', target: { method: 'dm' } },
+    { target: { method: 'training', id: forumId } },
+    { forumThread: forumId },
+    { operation: 'edit' },
+  ];
+  for (const variant of variants) {
+    const fixture = trainingNoticeFixture();
+    const invalid = { ...progressionJob, ...variant };
+    await dispatchNotice(() => assert.fail('Wrong audience or destination must never receive a permit'), fixture.transport, invalid);
+    await assert.rejects(() => fixture.transport.resolve(invalid), /invalid_message/);
+    await assert.rejects(() => fixture.transport.find(invalid), /invalid_message/);
+    await assert.rejects(() => fixture.transport.send(invalid, {}, progressionPermit), /invalid_message/);
+    assert.deepEqual(fixture.calls, []);
+  }
+});
+
+test('training progression rechecks the linked member, private parent and current bot identity after begin', async () => {
+  for (const [change, expected] of [
+    [({ state }) => { state.linked = false; }, 'recipient_unlinked'],
+    [({ state }) => { state.recipientId = instructorId; }, 'recipient_unlinked'],
+    [({ thread }) => { thread.parentId = '991000000000000099'; }, 'thread_missing'],
+    [({ thread }) => { thread.type = ChannelType.PublicThread; }, 'thread_missing'],
+    [({ state }) => { state.botId = instructorId; }, 'permission_changed'],
+  ]) {
+    const fixture = trainingNoticeFixture();
+    const outcome = await dispatchNotice(async (operation, command) => {
+      if (operation === 'begin') {
+        change(fixture);
+        return progressionPermit;
+      }
+      assert.equal(operation, 'settle');
+      return command.receipt;
+    }, fixture.transport, progressionJob);
+    assert.deepEqual(outcome, { status: 'failed', failure: expected });
+    assert.deepEqual(fixture.calls, []);
+  }
+});
+
+test('training reconciliation ignores an unrelated author, channel, webhook, or non-exact marker in its original thread', async () => {
+  const recovery = { ...progressionJob, reconcile: true, discordTarget: studentId, discordThread: threadId };
+  for (const changed of [
+    { author: { id: instructorId } }, { channelId: forumId }, { webhookId: forumId },
+    { embeds: [{ footer: { text: 'prefixed-' + marker } }] },
+    { embeds: [{ footer: { text: marker } }, { footer: { text: 'Unrelated message' } }] },
+  ]) {
+    const fixture = trainingNoticeFixture();
+    fixture.state.messages[0] = { ...fixture.state.messages[0], ...changed };
+    const outcome = await dispatchNotice(async (operation, command) => {
+      assert.equal(operation, 'settle');
+      return command.receipt;
+    }, fixture.transport, recovery);
+    assert.deepEqual(outcome, { status: 'ambiguous', failure: 'marker_not_found' });
+    assert.deepEqual(fixture.calls, []);
+  }
+});
+
+test('unconfirmed training receipt stays ambiguous instead of permitting a second send', async () => {
+  const fixture = trainingNoticeFixture({ sent: { author: { id: instructorId } } });
+  const recorded = await dispatchNotice(async (operation, command) => operation === 'begin' ? progressionPermit : command.receipt,
+    fixture.transport, progressionJob);
+  assert.deepEqual(recorded, { status: 'ambiguous', failure: 'uncertain_send' });
+  fixture.state.messages = [];
+  const recovery = { ...progressionJob, reconcile: true, discordTarget: studentId, discordThread: threadId };
+  const reconciled = await dispatchNotice(async (operation, command) => {
+    assert.equal(operation, 'settle');
+    return command.receipt;
+  }, fixture.transport, recovery);
+  assert.deepEqual(reconciled, { status: 'ambiguous', failure: 'marker_not_found' });
+  assert.equal(fixture.calls.length, 1);
+});
+
+const editIdentity = { messageId, channelId: threadId, revision: 1, digest: 'a'.repeat(64) };
+const ferryJob = { ...job, kind: 'ferry-status', operation: 'edit', forumThread: threadId, edit: editIdentity };
+const ferryPermit = { state: 'sending', tag: null, edit: editIdentity, message: {
+  content: '', mentions: { roles: [], users: [] }, embed: {
+    title: 'Ferry C6031', description: 'Available for an eligible pilot to claim.', color: 2401167,
+    fields: [{ name: 'Status', value: 'Available' }, { name: 'Departure', value: 'KACY' },
+      { name: 'Final destination', value: 'KCHS' }], footer: { text: `${marker}\nFerry update 1` },
+  },
+} };
+
+function editNoticeFixture(options = {}) {
+  const delivery = options.job ?? ferryJob;
+  const messageKey = delivery.edit.messageId;
+  const channelKey = delivery.edit.channelId;
+  const targetKey = delivery.target.id;
+  const authorKey = options.botId ?? botId;
+  const state = { writable: true, readable: true, missing: false, fetches: 0, ...options,
+    post: options.post ?? delivery.target.method === 'post',
+    current: structuredClone(options.current ?? { id: messageKey, channelId: channelKey, author: { id: authorKey },
+      content: '<@&991000000000000010>', embeds: [{ title: 'Ferry C6031', footer: { text: `Crew Center · ${marker}` } }] }) };
+  const permissions = { has: requested => {
+    const flags = Array.isArray(requested) ? requested : [requested];
+    const { PermissionFlagsBits: p } = require('discord.js');
+    if (flags.some(flag => [p.ViewChannel, p.ReadMessageHistory].includes(flag))) return state.readable;
+    return state.writable;
+  } };
+  const forum = { id: targetKey, guildId, type: ChannelType.GuildForum, availableTags: [],
+    isThread: () => false, permissionsFor: () => permissions };
+  const room = { id: channelKey, guildId: state.wrongGuild ? '991000000000000099' : guildId,
+    type: state.post ? ChannelType.GuildText : ChannelType.PublicThread, parentId: targetKey, parent: forum,
+    isThread: () => !state.post, permissionsFor: () => permissions, archived: !!state.archived, locked: !!state.locked,
+    messages: { fetch: async args => {
+      assert.deepEqual(args, { message: messageKey, force: true, cache: false });
+      state.fetches++;
+      if (state.missing) throw { code: 10008, status: 404 };
+      if (state.readError) throw state.readError;
+      return structuredClone(state.current);
+    } },
+  };
+  if (state.wrongParent) room.parentId = '991000000000000098';
+  const guild = { id: guildId, members: { me: {} }, roles: { everyone: {} }, channels: {
+    fetch: async id => id === channelKey ? room : id === targetKey ? forum : null,
+  } };
+  const calls = [];
+  const rest = { post: async () => assert.fail('Ferry edits never create a message or forum'), patch: async (url, input) => {
+    calls.push({ url, body: structuredClone(input.body) });
+    assert.equal(url, `/channels/${channelKey}/messages/${messageKey}`);
+    const result = { id: messageKey, channel_id: channelKey, author: { id: authorKey }, content: input.body.content,
+      embeds: input.body.embeds.map(embed => ({ type: 'rich', ...structuredClone(embed),
+        fields: (embed.fields ?? []).map(field => ({ inline: false, ...field })) })) };
+    if (!state.patchError || state.applyBeforeError) state.current = structuredClone(result);
+    if (state.patchError) throw state.patchError;
+    return state.patchResponse ?? result;
+  } };
+  const transport = createDiscordNotices({ user: { id: authorKey } }, {}, guild, { rest });
+  return { transport, calls, room, state };
+}
+
+async function runEdit(fixture, delivery = ferryJob, approval = ferryPermit, options = {}) {
+  const history = [];
+  let settlements = 0;
+  const result = await dispatchNotice(async (operation, data) => {
+    history.push({ operation, data: structuredClone(data) });
+    if (operation === 'begin') {
+      assert.deepEqual(data, { id: delivery.id, lease: delivery.lease, recipient: null });
+      options.onBegin?.();
+      return approval;
+    }
+    assert.equal(operation, 'settle');
+    if (options.loseAcknowledgment && settlements++ === 0) throw Error('Receipt interrupted');
+    return { state: data.receipt.status };
+  }, fixture.transport, delivery);
+  return { result, history, receipt: history.at(-1)?.data.receipt };
+}
+
+test('lease negotiation signs all three capabilities and falls back through known server contracts', async () => {
+  const versions = [
+    { capabilities: ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'] },
+    { capabilities: ['ferry-message-edit-v1', 'staff-storage-v1'] },
+    { capabilities: ['ferry-message-edit-v1'] },
+    {},
+  ];
+  const secret = 'a'.repeat(64);
+  for (let version = 0; version < versions.length; version++) {
+    const bodies = [];
+    const nonces = new Set();
+    const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret,
+      environment: 'internal', guild: guildId, fetchImpl: async (url, options) => {
+        bodies.push(JSON.parse(options.body).data);
+        const nonce = options.headers['X-VUSCG-Nonce'];
+        nonces.add(nonce);
+        const message = ['POST', url.pathname, options.headers['X-VUSCG-Timestamp'], nonce, options.body].join('\n');
+        assert.equal(options.headers['X-VUSCG-Signature'], createHmac('sha256', secret).update(message).digest('hex'));
+        return bodies.length <= version ? { ok: false, status: 422, json: async () => ({ code: 'NOTICE_INVALID' }) }
+          : { ok: true, json: async () => ({ deliveries: [] }) };
+      } });
+    assert.deepEqual(await leaseNotices(bridge), { deliveries: [] });
+    assert.deepEqual(bodies, versions.slice(0, version + 1));
+    assert.equal(nonces.size, version + 1);
+  }
+});
+
+test('lease negotiation cannot downgrade after auth, transport, malformed or unrelated service errors', async () => {
+  for (const [status, code] of [[403, 'NOTICE_INVALID'], [401, 'AUTH_REQUIRED'], [422, 'SCOPE_DENIED'], [500, 'NOTICE_INVALID']]) {
+    let calls = 0;
+    const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
+      environment: 'internal', guild: guildId, fetchImpl: async () => {
+        calls++; return { ok: false, status, json: async () => ({ code }) };
+      } });
+    await assert.rejects(() => leaseNotices(bridge));
+    assert.equal(calls, 1);
+  }
+  let calls = 0;
+  await assert.rejects(() => leaseNotices(async () => { calls++; throw Error('Connection interrupted'); }));
+  assert.equal(calls, 1);
+  const malformed = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
+    environment: 'internal', guild: guildId, fetchImpl: async () => {
+      calls++; return { ok: false, status: 422, json: async () => { throw Error('Invalid JSON'); } };
+    } });
+  await assert.rejects(() => leaseNotices(malformed));
+  assert.equal(calls, 2);
+});
+
+test('ferry status edits the exact original message in a forum without new announcements or mentions', async () => {
+  const fixture = editNoticeFixture();
+  const { receipt } = await runEdit(fixture);
+  assert.deepEqual(receipt, { status: 'delivered', thread: threadId, message: messageId });
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(fixture.state.fetches, 2);
+  assert.equal(fixture.calls[0].body.content, '');
+  assert.deepEqual(fixture.calls[0].body.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false });
+  assert.equal(fixture.calls[0].body.embeds[0].footer.text, `${marker}\nFerry update 1`);
+});
+
+test('plain channel ferry status edits retain the same destination and message', async () => {
+  const fixture = editNoticeFixture({ post: true });
+  const delivery = { ...ferryJob, target: { method: 'post', id: threadId }, forumThread: null };
+  assert.equal((await runEdit(fixture, delivery)).receipt.status, 'delivered');
+  assert.equal(fixture.calls.length, 1);
+});
+
+test('begin can coalesce to a newer authorized snapshot while preserving exact message identity', async () => {
+  const fixture = editNoticeFixture();
+  const approval = structuredClone(ferryPermit);
+  approval.edit = { ...editIdentity, revision: 2, digest: 'b'.repeat(64) };
+  approval.message.embed.fields[0].value = 'Claimed';
+  approval.message.embed.footer.text = `${marker}\nFerry update 2`;
+  assert.equal((await runEdit(fixture, ferryJob, approval)).receipt.status, 'delivered');
+  assert.equal(fixture.calls[0].body.embeds[0].fields[0].value, 'Claimed');
+  assert.equal(fixture.calls[0].body.embeds[0].footer.text, `${marker}\nFerry update 2`);
+});
+
+test('private, beta, malformed and unknown edit jobs cannot become creates or call begin', async () => {
+  const bad = [
+    { audience: 'individual' }, { audience: 'training' }, { audience: 'beta' }, { kind: 'mission-published' },
+    { operation: 'replace' }, { operation: undefined }, { edit: undefined },
+    ...[0, -1, 1.5, 1000000001, '1'].map(revision => ({ edit: { ...editIdentity, revision } })),
+    { edit: { ...editIdentity, digest: 'A'.repeat(64) } }, { edit: { ...editIdentity, messageId: 'wrong' } },
+    { target: { method: 'dm', id: threadId } },
+  ];
+  for (const change of bad) {
+    const fixture = editNoticeFixture();
+    const { receipt, history } = await runEdit(fixture, { ...ferryJob, ...change });
+    assert.equal(receipt.status, 'failed');
+    assert.equal(receipt.failure, 'invalid_message');
+    assert.equal(history.some(entry => entry.operation === 'begin'), false);
+    assert.equal(fixture.calls.length, 0);
+    assert.equal(fixture.state.fetches, 0);
+  }
+  await assert.rejects(() => editNoticeFixture().transport.send(ferryJob, {}, ferryPermit), /invalid_message/);
+});
+
+test('message ownership, marker, channel, guild and forum parent are verified before begin', async () => {
+  for (const [options, expected] of [
+    [{ missing: true }, 'message_missing'], [{ wrongGuild: true }, 'destination_missing'],
+    [{ wrongParent: true }, 'destination_missing'], [{ readable: false }, 'permission_changed'],
+    [{ writable: false }, 'permission_changed'], [{ archived: true }, 'destination_missing'],
+    [{ current: { id: messageId, channelId: threadId, author: { id: '991000000000000099' }, embeds: [] } }, 'message_owner'],
+    [{ current: { id: messageId, channelId: threadId, author: { id: botId }, webhookId: '991000000000000099', embeds: [] } }, 'message_owner'],
+    [{ current: { id: messageId, channelId: forumId, author: { id: botId }, embeds: [] } }, 'message_missing'],
+    [{ current: { id: messageId, channelId: threadId, author: { id: botId }, embeds: [{ footer: { text: 'Other message' } }] } }, 'message_changed'],
+  ]) {
+    const fixture = editNoticeFixture(options);
+    const { receipt, history } = await runEdit(fixture);
+    assert.equal(receipt.failure, expected);
+    assert.equal(history.some(entry => entry.operation === 'begin'), false);
+    assert.equal(fixture.calls.length, 0);
+  }
+});
+
+test('an observed newer update cannot be overwritten, and conflicting same-version bytes remain a delivery issue', async () => {
+  for (const revision of [1, 2]) {
+    const fixture = editNoticeFixture();
+    fixture.state.current.embeds[0].footer.text = `${marker}\nFerry update ${revision}`;
+    const { receipt } = await runEdit(fixture);
+    assert.equal(receipt.failure, revision === 2 ? 'stale_edit' : 'message_changed');
+    assert.equal(fixture.calls.length, 0);
+  }
+});
+
+test('duplicate events confirm the already matching snapshot without a second PATCH', async () => {
+  const fixture = editNoticeFixture();
+  await runEdit(fixture);
+  const { receipt } = await runEdit(fixture);
+  assert.equal(receipt.status, 'delivered');
+  assert.equal(fixture.calls.length, 1);
+});
+
+test('an edit permit cannot change identity, regress revision, replace the same-version digest or add mentions', async () => {
+  const variants = [
+    { edit: { ...editIdentity, messageId: '991000000000000099' } },
+    { edit: { ...editIdentity, channelId: forumId } }, { edit: { ...editIdentity, revision: 0 } },
+    { edit: { ...editIdentity, digest: 'b'.repeat(64) } }, { tag: forumId },
+    { message: { ...ferryPermit.message, content: '@everyone' } },
+    { message: { ...ferryPermit.message, mentions: { roles: [trainingRoleId], users: [] } } },
+    { message: { ...ferryPermit.message, mentions: { roles: [], users: [studentId] } } },
+    { message: { ...ferryPermit.message, embed: { ...ferryPermit.message.embed, footer: { text: marker } } } },
+  ];
+  for (const variant of variants) {
+    const fixture = editNoticeFixture();
+    assert.equal((await runEdit(fixture, ferryJob, { ...ferryPermit, ...variant })).receipt.failure, 'invalid_message');
+    assert.equal(fixture.calls.length, 0);
+  }
+});
+
+test('permission and observed-version changes after begin stop the PATCH', async () => {
+  for (const [change, expected] of [
+    [fixture => { fixture.state.writable = false; }, 'permission_changed'],
+    [fixture => { fixture.state.current.embeds[0].footer.text = `${marker}\nFerry update 2`; }, 'stale_edit'],
+  ]) {
+    const fixture = editNoticeFixture();
+    const { receipt } = await runEdit(fixture, ferryJob, ferryPermit, { onBegin: () => change(fixture) });
+    assert.equal(receipt.failure, expected);
+    assert.equal(fixture.calls.length, 0);
+  }
+});
+
+test('edit rate limits, deleted messages, permission loss and uncertain transport preserve distinct receipts', async () => {
+  for (const [patchError, expected] of [
+    [{ status: 429, retryAfter: 6510 }, { status: 'retry', failure: 'rate_limit', retryAfter: 7 }],
+    [{ status: 403 }, { status: 'failed', failure: 'permission_changed' }],
+    [{ status: 404, code: 10008 }, { status: 'failed', failure: 'message_missing' }],
+    [Error('Transport interrupted'), { status: 'ambiguous', failure: 'uncertain_edit' }],
+  ]) {
+    const fixture = editNoticeFixture({ patchError });
+    assert.deepEqual((await runEdit(fixture)).receipt, expected);
+    assert.equal(fixture.calls.length, 1);
+  }
+});
+
+test('lost edit acknowledgment replays the exact receipt and never repeats the PATCH', async () => {
+  const fixture = editNoticeFixture();
+  const { history, result } = await runEdit(fixture, ferryJob, ferryPermit, { loseAcknowledgment: true });
+  assert.equal(result.state, 'delivered');
+  const receipts = history.filter(entry => entry.operation === 'settle');
+  assert.deepEqual(receipts[0], receipts[1]);
+  assert.equal(fixture.calls.length, 1);
+});
+
+test('uncertain applied edit reconciles the exact rendered snapshot rather than the original marker', async () => {
+  const fixture = editNoticeFixture({ patchError: Error('Response interrupted'), applyBeforeError: true });
+  assert.equal((await runEdit(fixture)).receipt.failure, 'uncertain_edit');
+  const delivery = { ...ferryJob, reconcile: true, expectedMessage: ferryPermit.message };
+  const { receipt, history } = await runEdit(fixture, delivery);
+  assert.deepEqual(receipt, { status: 'delivered', thread: threadId, message: messageId });
+  assert.equal(history.some(entry => entry.operation === 'begin'), false);
+  assert.equal(fixture.calls.length, 1);
+  fixture.state.current.embeds[0].fields[1].value = 'KJFK';
+  assert.deepEqual((await runEdit(fixture, delivery)).receipt, { status: 'ambiguous', failure: 'message_changed' });
+  assert.equal(fixture.calls.length, 1);
+});
+
+test('reconciliation never claims a marker-only original, missing message or wrong-owner message as delivered', async () => {
+  for (const [options, expected] of [
+    [{}, 'message_changed'], [{ missing: true }, 'message_missing'],
+    [{ current: { id: messageId, channelId: threadId, author: { id: studentId }, embeds: [] } }, 'message_owner'],
+  ]) {
+    const fixture = editNoticeFixture(options);
+    const { receipt } = await runEdit(fixture, { ...ferryJob, reconcile: true, expectedMessage: ferryPermit.message });
+    assert.deepEqual(receipt, { status: 'ambiguous', failure: expected });
+    assert.equal(fixture.calls.length, 0);
+  }
+});
+
+test('exact-snapshot reconciliation can read a closed thread without trying to reopen or edit it', async () => {
+  const fixture = editNoticeFixture();
+  await runEdit(fixture);
+  fixture.room.archived = true;
+  fixture.room.locked = true;
+  fixture.state.writable = false;
+  assert.equal((await runEdit(fixture, { ...ferryJob, reconcile: true, expectedMessage: ferryPermit.message })).receipt.status, 'delivered');
+  assert.equal(fixture.calls.length, 1);
+});
+
+test('unconfirmed PATCH response remains ambiguous even when it names another message', async () => {
+  const fixture = editNoticeFixture({ patchResponse: { id: '991000000000000099', channel_id: threadId } });
+  assert.deepEqual((await runEdit(fixture)).receipt, { status: 'ambiguous', failure: 'uncertain_edit' });
+  assert.equal(fixture.calls.length, 1);
+});
+
+test('a post destination cannot be replaced with a child of a different approved forum', async () => {
+  const fixture = editNoticeFixture();
+  const delivery = { ...ferryJob, target: { method: 'post', id: forumId } };
+  assert.equal((await runEdit(fixture, delivery)).receipt.failure, 'destination_missing');
+  assert.equal(fixture.calls.length, 0);
+});
+
+test('reconciliation read failure remains ambiguous without scheduling an edit retry', async () => {
+  const fixture = editNoticeFixture({ readError: { status: 429, retryAfter: 2000 } });
+  assert.deepEqual((await runEdit(fixture, { ...ferryJob, reconcile: true, expectedMessage: ferryPermit.message })).receipt,
+    { status: 'ambiguous', failure: 'rate_limit' });
+  assert.equal(fixture.calls.length, 0);
+});
+
+test('unexpected attachment or component changes cannot be carried into a ferry status update', async () => {
+  for (const extra of [{ attachments: [{ id: '991000000000000090' }] }, { components: [{ type: 1 }] }]) {
+    const fixture = editNoticeFixture();
+    Object.assign(fixture.state.current, extra);
+    assert.equal((await runEdit(fixture)).receipt.failure, 'message_changed');
+    assert.equal(fixture.calls.length, 0);
+  }
+});
+
+test('successive authorized ferry snapshots and changed departures keep one original public message', async () => {
+  const fixture = editNoticeFixture();
+  const statuses = ['Available', 'Claimed', 'Assigned', 'Flight in progress', 'Awaiting filing', 'Awaiting PIREP review',
+    'Available for next leg', 'Needs staff review', 'Positioning carrier', 'Awaiting loading', 'Awaiting unloading',
+    'Completed', 'Paused', 'Cancelled', 'Archived'];
+  for (const [index, status] of statuses.entries()) {
+    const edit = { ...editIdentity, revision: index + 1, digest: (index + 1).toString(16).padStart(64, '0') };
+    const approval = structuredClone(ferryPermit);
+    approval.edit = edit;
+    approval.message.embed.fields[0].value = status;
+    approval.message.embed.fields[1].value = index < 6 ? 'KACY' : 'KJFK';
+    approval.message.embed.description = 'Authoritative Crew Center status: ' + status;
+    approval.message.embed.footer.text = `${marker}\nFerry update ${edit.revision}`;
+    const { receipt } = await runEdit(fixture, { ...ferryJob, edit }, approval);
+    assert.deepEqual(receipt, { status: 'delivered', thread: threadId, message: messageId });
+  }
+  assert.equal(fixture.calls.length, statuses.length);
+  assert.equal(fixture.state.current.embeds[0].fields[1].value, 'KJFK');
+  assert.ok(fixture.calls.every(call => call.url === `/channels/${threadId}/messages/${messageId}` &&
+    call.body.content === '' && call.body.allowed_mentions.roles.length === 0 && call.body.allowed_mentions.users.length === 0));
+});
+
+if (process.env.OC_NOTICE_EDIT_FIXTURE) {
+  test('paired backend-rendered lease, permit and reconciliation retain one exact Discord message', async () => {
+    const source = JSON.parse(require('node:fs').readFileSync(process.env.OC_NOTICE_EDIT_FIXTURE, 'utf8'));
+    const fixture = editNoticeFixture({ job: source.job, current: source.originalMessage, botId: source.botId ?? botId });
+    const { receipt } = await runEdit(fixture, source.job, source.permit);
+    assert.deepEqual(receipt, { status: 'delivered', thread: source.job.edit.channelId, message: source.job.edit.messageId });
+    assert.equal(fixture.calls.length, 1);
+    assert.equal(fixture.calls[0].body.content, '');
+    assert.deepEqual(fixture.calls[0].body.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false });
+    const reconcile = { ...source.job, edit: source.permit.edit, reconcile: true, expectedMessage: source.permit.message };
+    assert.deepEqual((await runEdit(fixture, reconcile)).receipt, receipt);
+    assert.equal(fixture.calls.length, 1);
+  });
+}
