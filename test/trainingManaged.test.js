@@ -1,0 +1,150 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
+const { createManagedBridge, isManaged, changeEnrollment, confirmChallenge, findManagedPilot } = require('../utils/training/managed');
+
+const guildId = '991000000000000001';
+const actorId = '991000000000000002';
+const instructorRole = '991000000000000003';
+const chiefRole = '991000000000000004';
+const interactionId = '991000000000000005';
+const enrollmentVersion = '2026-01-12 15:31:00.158174';
+const eventId = '10000000-0000-4000-8000-000000000104';
+
+function interaction(t) {
+  const oldGuild = process.env.GUILD_ID;
+  process.env.GUILD_ID = guildId;
+  t.after(() => {
+    if (oldGuild === undefined) delete process.env.GUILD_ID;
+    else process.env.GUILD_ID = oldGuild;
+  });
+  let calls = 0;
+  let roles = [guildId, instructorRole, chiefRole];
+  const value = { inGuild: () => true, id: interactionId, guildId, user: { id: actorId },
+    guild: { members: { fetch: async input => {
+      assert.deepEqual(input, { user: actorId, force: true });
+      calls++;
+      return { id: actorId, guild: { id: guildId }, roles: { cache: new Map(roles.map(id => [id, id])) } };
+    } } } };
+  return { value, calls: () => calls, setRoles: next => { roles = next; } };
+}
+
+test('training bridge signs an exact command path, body, timestamp and nonce for its one guild', async t => {
+  const { value, calls, setRoles } = interaction(t);
+  const secret = 'a'.repeat(64);
+  const seen = [];
+  const bridge = createManagedBridge({ origin: 'https://crew.fixture.invalid', secret, guild: guildId, fetchImpl: async (url, opts) => {
+    assert.equal(opts.redirect, 'error');
+    assert.match(opts.headers['X-OC-Training-Nonce'], /^[a-f0-9]{32}$/);
+    assert.equal(createHmac('sha256', secret).update(['POST', url.pathname, opts.headers['X-OC-Training-Timestamp'],
+      opts.headers['X-OC-Training-Nonce'], opts.body].join('\n')).digest('hex'), opts.headers['X-OC-Training-Signature']);
+    const data = JSON.parse(opts.body);
+    seen.push({ path: url.pathname, data, nonce: opts.headers['X-OC-Training-Nonce'] });
+    return { ok: true, json: async () => url.pathname.endsWith('program') ? { managed: data.program === 'rw' }
+      : { managed: true, status: 'applied', enrollmentVersion, eventId } };
+  } });
+
+  assert.equal(await isManaged(value, 'fw', bridge), false);
+  assert.equal(await isManaged(value, 'rw', bridge), true);
+  setRoles([guildId, chiefRole]);
+  const result = await changeEnrollment(value, { action: 'resume', pilot: { id: '301', pilot_id: '934' }, program: 'rw',
+    expected: enrollmentVersion, note: 'Synthetic private note', repeat: true }, bridge);
+  assert.equal(result.eventId, eventId);
+  assert.equal(calls(), 3);
+  assert.notEqual(seen[0].nonce, seen[1].nonce);
+  assert.deepEqual(seen[0].data.roleIds, [instructorRole, chiefRole]);
+  assert.equal(seen[2].path, '/api/oc/service/training/enrollment');
+  assert.deepEqual(seen[2].data, { action: 'resume', pilotId: '301', program: 'rw', expected: enrollmentVersion,
+    operationId: interactionId, interactionId, guildId, discordUserId: actorId, roleIds: [chiefRole],
+    publicPilotId: 934, note: 'Synthetic private note', repeat: true });
+  assert.equal(createManagedBridge({ origin: 'http://crew.fixture.invalid', secret, guild: guildId }), null);
+  await assert.rejects(() => bridge('program', { guildId: actorId }), /authorize/);
+});
+
+test('a lost managed write or an invalid response cannot fall through to a native legacy action', async t => {
+  const { value } = interaction(t);
+  let requests = 0;
+  const bridge = createManagedBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64), guild: guildId,
+    fetchImpl: async () => { requests++; throw new Error('response was lost'); } });
+  const input = { action: 'enroll', pilot: { id: '301' }, program: 'rw', expected: null };
+  await assert.rejects(() => changeEnrollment(value, input, bridge), /check the current enrollment/i);
+  assert.equal(requests, 1);
+  await assert.rejects(() => changeEnrollment(value, input, async () => ({ managed: false })), /could not confirm/);
+  await assert.rejects(() => isManaged(value, 'rw', async () => ({})), /could not confirm/);
+});
+
+test('private confirmation takes a fresh member snapshot and agrees only with an exact live code', async t => {
+  const { value, calls } = interaction(t);
+  const bridge = async (operation, data) => {
+    assert.equal(operation, 'challenge');
+    assert.deepEqual(data, { code: 'aabbccddeeff', interactionId, guildId, discordUserId: actorId,
+      roleIds: [instructorRole, chiefRole] });
+    return { status: 'confirmed' };
+  };
+  await assert.rejects(() => confirmChallenge(value, 'not-an-allowed-code', bridge), /12-character/);
+  assert.equal(calls(), 0);
+  assert.deepEqual(await confirmChallenge(value, 'AABBCCDDEEFF', bridge), { status: 'confirmed' });
+  assert.equal(calls(), 1);
+  await assert.rejects(() => confirmChallenge({ ...value, guildId: actorId }, 'aabbccddeeff', bridge), /authorize/);
+});
+
+test('managed pilot preview denies ambiguous current native identity', async () => {
+  const p = { id: '301', pilot_id: '934', name: 'Synthetic pilot' };
+  const db = { execute: async (sql, values) => {
+    assert.match(sql, /deleted_at IS NULL LIMIT 2/);
+    assert.deepEqual(values, ['934']);
+    return [[p]];
+  } };
+  assert.equal(await findManagedPilot(db, 934), p);
+  await assert.rejects(() => findManagedPilot({ execute: async () => [[p, { ...p, id: '302' }]] }, 934), /one current/);
+});
+
+
+test('the existing enrollment command resumes through the managed adapter and never calls a native writer after failure', async t => {
+  const { value } = interaction(t);
+  const managed = require('../utils/training/managed');
+  const command = require('../commands/training');
+  const { TrainingError } = require('../utils/training/validation');
+  const replies = [];
+  const commands = [];
+  t.mock.method(managed, 'enabled', () => true);
+  t.mock.method(managed, 'isManaged', async (_interaction, program) => program === 'rw');
+  t.mock.method(managed, 'changeEnrollment', async (_interaction, input) => {
+    commands.push(input);
+    throw new TrainingError('Could not confirm the write. Check the current enrollment before retrying.');
+  });
+  const target = { id: '301', pilot_id: 934, name: 'Synthetic Trainee' };
+  const ctx = {
+    interaction: Object.assign(value, {
+      deferReply: async function () { this.deferred = true; },
+      editReply: async payload => {
+        replies.push(payload);
+        return { awaitMessageComponent: async ({ filter }) => {
+          const click = { isButton: () => true, guildId, user: { id: actorId },
+            customId: 'training:' + interactionId + ':confirm', deferUpdate: async () => {} };
+          assert.equal(filter(click), true);
+          return click;
+        } };
+      },
+      options: { getSubcommand: () => 'enroll', getInteger: field => field === 'pilot_id' ? 934 : null,
+        getBoolean: () => null, getString: field => field === 'track' ? 'rw' : null },
+    }),
+    db: {
+      execute: async sql => {
+        if (sql.includes('FROM users WHERE pilot_id')) return [[target]];
+        if (sql.includes('FROM vuscg_training_programs')) return [[{ program_id: 'rw', name: 'Rotary Wing' }]];
+        if (sql.includes('FROM vuscg_training_enrollments')) return [[{ active: 0, version: enrollmentVersion }]];
+        if (sql.includes('FROM discord_links')) return [[]];
+        assert.fail('Unexpected database work: ' + sql);
+      },
+    },
+    roles: {},
+    hasRole: () => false,
+  };
+  await command.execute(ctx);
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].action, 'resume');
+  assert.equal(commands[0].expected, enrollmentVersion);
+  assert.equal(commands[0].pilot, target);
+  assert.match(replies.at(-1).content, /check the current enrollment/i);
+});

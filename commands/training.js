@@ -2,6 +2,7 @@ const { acknowledge, logFailure } = require('../utils/interactionResponses');
 const { MessageFlags, EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const service = require('../utils/training/service');
 const { instruction } = require('../utils/training/instructions');
+const managed = require('../utils/training/managed');
 const { instructorProgram } = require('../utils/training/programPolicy');
 const { instructionGroup, commitInstruction } = require('../utils/training/operations');
 const { tryInstructionDelivery, deliverySummary } = require('../utils/training/instructionDelivery');
@@ -13,7 +14,7 @@ const {
   TrainingError, OUTCOMES, TEXT_LIMIT, code, text, recordId, durationLabel,
 } = require('../utils/training/validation');
 const {
-  noMentions, safe, pilotLabel, checkRate, progressEmbed, historyEmbed, HISTORY_PAGE_SIZE,
+  noMentions, safe, pilotLabel, checkRate, progressEmbed, historyEmbed, HISTORY_PAGE_SIZE, confirm,
 } = require('../utils/training/discord');
 
 const pilotOption = (option, required = true) => option.setName('pilot_id').setDescription('Public pilot number, for example 3250')
@@ -53,6 +54,13 @@ const definition = new SlashCommandBuilder()
     .addBooleanOption(o => o.setName('active').setDescription('True to start or resume (default), false to pause'))
     .addStringOption(noteOption)
     .addBooleanOption(o => o.setName('repeat').setDescription('Explicitly send new instructions to an already active trainee')))
+  .addSubcommand(sub => sub.setName('confirm').setDescription('Confirm a private Crew Center training action')
+    .addStringOption(o => o.setName('code').setDescription('12-character confirmation code in Training Center')
+      .setMinLength(12).setMaxLength(12).setRequired(true)))
+  .addSubcommand(sub => sub.setName('reopen').setDescription('Reopen completed training in a managed program')
+    .addIntegerOption(o => pilotOption(o))
+    .addStringOption(trackOption)
+    .addStringOption(o => o.setName('reason').setDescription('Reason for reopening the completed enrollment').setMaxLength(TEXT_LIMIT).setRequired(true)))
   .addSubcommand(sub => sub.setName('materials').setDescription('Share configured resources in a private training thread')
     .addIntegerOption(o => pilotOption(o))
     .addStringOption(o => o.setName('category').setDescription('Resource category code').setMaxLength(32).setRequired(true))
@@ -143,6 +151,51 @@ async function sendInstruction(ctx, staffPilot, pilotId, action) {
   });
 }
 
+async function managedEnrollment(ctx, pilotId, action, program) {
+  const { db, interaction } = ctx;
+  const options = interaction.options;
+  const pilot = await managed.findManagedPilot(db, pilotId);
+  const track = await service.getProgram(db, program);
+  const enrollment = await service.enrollment(db, pilot.id, program);
+  const completionEvent = enrollment?.completion_qualification_event_id ?? null;
+  const repeat = action === 'enroll' && options.getBoolean('repeat') === true;
+  const note = action === 'enroll' ? text(options.getString('note'), 'Instructor note') : null;
+  const reason = action === 'reopen' ? text(options.getString('reason'), 'Reopening reason', true) : null;
+  if (action === 'reopen' && !completionEvent) throw new TrainingError('This enrollment has no recorded completion to reopen.');
+  if (action === 'enroll' && completionEvent) throw new TrainingError('This enrollment is completed. Use /training reopen if the trainee needs to return to training.');
+  if (action === 'pause' && (options.getBoolean('repeat') || options.getString('note'))) {
+    throw new TrainingError('Pause requests cannot send instructional notes.');
+  }
+
+  const descriptions = {
+    enroll: enrollment?.active ? 'Review the existing active enrollment.' : 'Start or resume training under the published program.',
+    pause: 'Pause this enrollment. Existing training history remains available.',
+    reopen: 'Return this completed enrollment to active training. The previous completion stays in history.',
+  };
+  const summary = new EmbedBuilder().setTitle('Confirm managed training change').setDescription([
+    pilotLabel(pilot), safe(track.name), descriptions[action],
+    repeat && 'Send updated instructions for this active enrollment.',
+    note && 'Private instructor note: ' + safe(note),
+    reason && 'Reopening reason: ' + safe(reason),
+  ].filter(Boolean).join('\n'));
+  if (!await confirm(interaction, summary)) return;
+  const target = await managed.findManagedPilot(db, pilotId);
+  if (target.id !== pilot.id) throw new TrainingError('The pilot mapping changed. Review the pilot before confirming.');
+  const recipient = action !== 'enroll' ? null : await service.linkedDiscordForPilot(db, target.pilot_id);
+  const member = recipient ? await interaction.guild.members.fetch({ user: recipient, force: true }).catch(() => null) : null;
+  const transition = action === 'enroll' && enrollment && !enrollment.active ? 'resume' : action;
+  const result = await managed.changeEnrollment(interaction, {
+    action: transition, pilot: target, program, expected: enrollment?.version ?? null, traineeDiscordId: member ? recipient : null,
+    completionEvent: action === 'reopen' ? completionEvent : null, reason, note, repeat,
+  });
+  const delivered = result.eventId && action === 'enroll'
+    ? await tryInstructionDelivery(db, interaction.guild, result.eventId).catch(() => ({ state: 'pending' })) : { state: 'none' };
+  const outcome = result.status === 'unchanged' ? 'The enrollment already had the requested state.'
+    : { enroll: 'Managed enrollment recorded.', pause: 'Managed enrollment paused.', reopen: 'Managed enrollment reopened.' }[action];
+  await interaction.editReply({ content: (outcome + ' ' + deliverySummary(delivered)).trim(),
+    embeds: [], components: [], allowedMentions: noMentions });
+}
+
 async function inspectDelivery(ctx) {
   const { interaction, db } = ctx;
   const id = recordId(interaction.options.getString('event_id')?.toLowerCase());
@@ -223,11 +276,27 @@ async function execute(ctx) {
   const subcommand = interaction.options.getSubcommand();
   const action = subcommand === 'enroll' && interaction.options.getBoolean('active') === false ? 'pause' : subcommand;
   const pilotId = interaction.options.getInteger('pilot_id');
-  if (!canUse(action, pilotId != null, hasRole, roles)) return reply('You do not have permission to use that training command.');
+  const managedAction = ['enroll', 'pause', 'reopen'].includes(action) && managed.enabled();
+  if (action === 'confirm' && !managed.enabled()) return reply('Crew Center training confirmation is unavailable.');
+  if (!managedAction && action !== 'confirm' && !canUse(action, pilotId != null, hasRole, roles)) {
+    return reply('You do not have permission to use that training command.');
+  }
 
   try {
     checkRate(interaction.user.id);
     await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
+    if (action === 'confirm') {
+      const result = await managed.confirmChallenge(interaction, interaction.options.getString('code'));
+      const content = result.status === 'held' ? 'Confirmed. Training Center explains what still needs review before an assignment can be created.'
+        : 'Confirmed. Return to Training Center to review the current result.';
+      return await interaction.editReply({ content, allowedMentions: noMentions });
+    }
+    if (managedAction) {
+      const program = code(interaction.options.getString('track'), 'program');
+      if (await managed.isManaged(interaction, program)) return await managedEnrollment(ctx, pilotId, action, program);
+      if (action === 'reopen') throw new TrainingError('Use Reopen Training in /pilot manage for this unmanaged program.');
+      if (!canUse(action, pilotId != null, hasRole, roles)) throw new TrainingError('You do not have permission to use that training command.');
+    }
     if (['roster', 'stats', 'instructors'].includes(action)) return await showDashboard(ctx, action);
     if (action === 'delivery') {
       const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });

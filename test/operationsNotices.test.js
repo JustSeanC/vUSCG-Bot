@@ -100,3 +100,105 @@ test('forum creation and existing post send use bounded permissions and reject u
   await assert.rejects(() => transport.send(job, opened, { ...permit, message: { ...permit.message, content: '@everyone' } }), /invalid_message/);
   await assert.rejects(() => transport.resolve({ ...job, target: { method: 'forum', id: '999000000000000001' } }), /destination_missing/);
 });
+
+const trainingRoleId = '1186042519029555330';
+const studentId = '991000000000000021';
+const instructorId = '991000000000000022';
+const trainingJob = { ...identity, marker, audience: 'training', kind: 'training-requested', pilot: '934',
+  target: { method: 'training' } };
+const trainingPermit = { state: 'sending', tag: null, message: { embed: { title: 'Training request', footer: { text: marker } },
+  content: '<@&' + trainingRoleId + '>', mentions: { roles: [trainingRoleId], users: [] } } };
+
+function trainingNoticeFixture({ linked = true, archived = false, locked = false, roleAccess = true } = {}) {
+  const permissions = { has: () => true };
+  const parent = { id: forumId, guildId, type: ChannelType.GuildText,
+    threads: { fetchActive: async () => ({ threads: new Collection([[threadId, thread]]) }),
+      fetchArchived: async () => ({ threads: new Collection(), hasMore: false }) } };
+  const role = { id: trainingRoleId, mentionable: true };
+  const eligible = { id: instructorId, roles: { cache: new Collection([[trainingRoleId, role]]) } };
+  const thread = { id: threadId, guildId, type: ChannelType.PrivateThread, parentId: forumId,
+    name: 'Training Case for C934', archived, locked,
+    isThread: () => true, permissionsFor: subject => subject === role && !roleAccess ? null : permissions,
+    members: { fetch: async options => {
+      if (options.member) {
+        assert.equal(options.member, studentId);
+        assert.equal(options.force, true);
+        return { id: studentId };
+      }
+      return new Collection([[instructorId, { id: instructorId, guildMember: eligible }]]);
+    } },
+    messages: { fetch: async () => new Collection([[messageId, { id: messageId, author: { id: botId },
+      embeds: [{ footer: { text: marker } }] }]]) } };
+  const calls = [];
+  const guild = { id: guildId, members: { me: {}, fetch: async ({ user, force }) => {
+    assert.equal(force, true);
+    return user === instructorId ? eligible : { id: user };
+  } }, roles: { fetch: async id => id === trainingRoleId ? role : null }, channels: {
+    fetch: async id => id === forumId ? parent : id === threadId ? thread : null,
+  } };
+  const db = { query: async (_sql, args) => {
+    assert.deepEqual(args, ['934']);
+    return [linked ? [{ id: studentId }] : []];
+  } };
+  const rest = { post: async (url, data) => {
+    calls.push({ url, body: data.body });
+    return { id: messageId, channel_id: threadId };
+  } };
+  const transport = createDiscordNotices({ user: { id: botId }, users: { createDM: () => assert.fail('Private training must not fall back to DM') } },
+    db, guild, { rest, trainingParent: forumId });
+  return { transport, calls, thread };
+}
+
+test('one approved Instructor Pilot mention stays in the verified private thread and exact acknowledgment replays', async () => {
+  const { transport, calls } = trainingNoticeFixture();
+  const receipts = [];
+  await dispatchNotice(async (operation, payload) => {
+    if (operation === 'begin') {
+      assert.deepEqual(payload, { ...identity, recipient: studentId, thread: threadId });
+      return trainingPermit;
+    }
+    receipts.push(payload);
+    if (receipts.length === 1) throw new Error('Acknowledgment lost');
+    return { state: 'delivered' };
+  }, transport, trainingJob);
+  assert.deepEqual(receipts[0], receipts[1]);
+  assert.deepEqual(receipts[0].receipt, { status: 'delivered', thread: threadId, message: messageId });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/channels/' + threadId + '/messages');
+  assert.deepEqual(calls[0].body.allowed_mentions, { parse: [], users: [], roles: [trainingRoleId], replied_user: false });
+  const destination = await transport.resolve(trainingJob);
+  await assert.rejects(() => transport.send(trainingJob, destination, { ...trainingPermit, message: {
+    ...trainingPermit.message, content: '<@&' + instructorId + '>', mentions: { roles: [instructorId], users: [] },
+  } }), /invalid_message/);
+  await assert.rejects(() => transport.send({ ...trainingJob, kind: 'training-feedback' }, destination, trainingPermit), /invalid_message/);
+  assert.equal(calls.length, 1);
+});
+
+test('missing link, locked or archived thread and revoked instructor access cannot fall back to another destination', async () => {
+  for (const [options, expected] of [
+    [{ linked: false }, 'recipient_unlinked'], [{ archived: true }, 'thread_missing'],
+    [{ locked: true }, 'thread_missing'], [{ roleAccess: false }, 'permission_changed'],
+  ]) {
+    const { transport, calls } = trainingNoticeFixture(options);
+    await dispatchNotice(async (operation, payload) => {
+      assert.equal(operation, 'settle');
+      assert.equal(payload.receipt.failure, expected);
+    }, transport, trainingJob);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('training reconciliation finds the marker in its pinned thread after it closes or loses role mention rights', async () => {
+  const { transport, calls } = trainingNoticeFixture({ archived: true, locked: true, roleAccess: false });
+  const original = { ...trainingJob, reconcile: true, discordTarget: studentId, discordThread: threadId };
+  await dispatchNotice(async (operation, payload) => {
+    assert.equal(operation, 'settle');
+    assert.equal(payload.receipt.status, 'delivered');
+    assert.equal(payload.receipt.message, messageId);
+  }, transport, original);
+  await dispatchNotice(async (operation, payload) => {
+    assert.equal(operation, 'settle');
+    assert.deepEqual(payload.receipt, { status: 'ambiguous', failure: 'marker_not_found' });
+  }, transport, { ...original, discordThread: forumId });
+  assert.deepEqual(calls, []);
+});

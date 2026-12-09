@@ -3,6 +3,7 @@ const ops = require('../operations');
 const quals = require('../qualifications');
 const { isTrack, instructorProgram, enrollmentStatus, statusLabels, programForQualification } = require('../programPolicy');
 const lifecycle = require('../enrollmentLifecycle');
+const managed = require('../managed');
 const { deliverySummary, tryInstructionDelivery } = require('../instructionDelivery');
 const { signoffSummary, persistSignoff } = require('../signoff');
 const { safe, pilotLabel, pirepReference } = require('../discord');
@@ -235,6 +236,11 @@ function reviewReopening(state, program, rawReason, back) {
     'Reopening restores active training and retains the prior completion and qualification history.',
   ].join('\n')), { back });
   view.buttons(primary('Confirm Reopening', async interaction => {
+    if (managed.enabled() && await managed.isManaged(interaction, program.id)) {
+      await managed.changeEnrollment(interaction, { action: 'reopen', pilot: state.pilot, program: program.id,
+        expected: program.version, completionEvent: program.completion_qualification_event_id, reason });
+      return state.navigation.manage(state, 'Training reopened. Review the managed enrollment in Crew Center.');
+    }
     const id = await lifecycle.reopenEnrollment(state.db, { pilot: state.pilot, programId: program.id,
       qualificationEvent: program.completion_qualification_event_id, expectedVersion: program.version,
       actor: state.actor, requestId: interaction.id, reason });
@@ -273,6 +279,19 @@ function reviewInstruction(state, input, group, recipient, label, back, activati
   const view = screen(state, embed, { back });
   view.buttons((input.active === false ? danger : primary)('Confirm', async interaction => {
     if (await verifiedRecipient(state, input) !== recipient) throw new TrainingError('The verified account changed. Review the pilot before sending.');
+    if (input.source === 'enrollment' && managed.enabled() && await managed.isManaged(interaction, input.programId)) {
+      const action = input.active === false ? 'pause' : (input.expectedVersion && !input.repeat ? 'resume' : 'enroll');
+      const result = await managed.changeEnrollment(interaction, {
+        action, pilot: state.pilot, program: input.programId,
+        expected: input.expectedVersion, traineeDiscordId: recipient, note, repeat: input.repeat,
+      });
+      const delivered = result.eventId && input.active !== false
+        ? await tryInstructionDelivery(state.db, interaction.guild, result.eventId).catch(() => ({ state: 'pending' }))
+        : { state: 'none' };
+      const message = (label + (result.status === 'unchanged' ? ' was unchanged. ' : ' recorded in Crew Center. ') +
+        deliverySummary(delivered)).trim();
+      return activation ? enrollment(state, true, message) : state.navigation.manage(state, message);
+    }
     const event = await ops.commitInstruction(state.db, state.actor, {
       ...input, pilot: state.pilot, traineeDiscordId: recipient, note, interactionId: interaction.id, guildId: state.guildId,
     });

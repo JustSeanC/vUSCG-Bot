@@ -14,11 +14,11 @@ const pilot = { id: '10', pilot_id: 3250, name: 'Example Pilot' };
 const data = { programId: 'rw', lessonId: 'flight-4', date: '2025-11-05', outcome: 'passed', comments: 'Private notes' };
 const lesson = { name: 'Flight 4', program_name: 'Rotary Wing' };
 
-test('training slash definition exposes the six authorized workflows', () => {
+test('training slash definition retains existing workflows and exposes managed confirmation', () => {
   const definition = require('../commands').training.definition.toJSON();
   assert.equal(definition.name, 'training');
   assert.equal(definition.options[0].options.find(option => option.name === 'pirep_id').required, false);
-  assert.deepEqual(definition.options.map(({ name }) => name), ['record', 'progress', 'pilot', 'history', 'enroll', 'materials', 'delivery', 'void', 'duration', 'roster', 'stats', 'instructors']);
+  assert.deepEqual(definition.options.map(({ name }) => name), ['record', 'progress', 'pilot', 'history', 'enroll', 'confirm', 'reopen', 'materials', 'delivery', 'void', 'duration', 'roster', 'stats', 'instructors']);
   assert.equal(command.canUse('enroll', true, id => id === 'command', roles), true);
   assert.equal(command.canUse('void', true, id => id === 'instructor', roles), false);
   assert.equal(command.canUse('record', true, id => id === 'instructor', roles), true);

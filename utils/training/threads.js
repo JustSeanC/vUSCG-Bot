@@ -1,6 +1,6 @@
 const { ChannelType } = require('discord.js');
 
-async function findPrivateTrainingThreads(parent, pilotId) {
+async function findPrivateTrainingThreads(parent, pilotId, maxArchivePages = Infinity) {
   if (!parent?.threads || !/^\d{1,15}$/.test(String(pilotId))) return [];
   const name = `Training Case for C${pilotId}`;
   const matches = new Map();
@@ -15,7 +15,9 @@ async function findPrivateTrainingThreads(parent, pilotId) {
   const active = await parent.threads.fetchActive();
   collect(active.threads);
   let before;
+  let pages = 0;
   do {
+    if (++pages > maxArchivePages) throw new Error('Unable to verify a unique training thread within the lookup limit');
     if (matches.size > 1) return [...matches.values()];
     // Discord orders joined archived private threads by descending snowflake.
     const archived = await parent.threads.fetchArchived({ type: 'private', limit: 100, before });
@@ -29,9 +31,9 @@ async function findPrivateTrainingThreads(parent, pilotId) {
   return [...matches.values()];
 }
 
-async function findTrainingThread(parent, { pilotId, discordId }) {
+async function findTrainingThread(parent, { pilotId, discordId }, maxArchivePages) {
   if (!discordId) return null;
-  const matches = await findPrivateTrainingThreads(parent, pilotId);
+  const matches = await findPrivateTrainingThreads(parent, pilotId, maxArchivePages);
   if (matches.length !== 1) return null;
   const [thread] = matches;
   if (thread.locked || !(await thread.members.fetch({ member: discordId, force: true }))) return null;

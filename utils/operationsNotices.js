@@ -5,6 +5,8 @@ const { findTrainingThread } = require('./training/threads');
 
 const snowflake = value => typeof value === 'string' && /^[1-9][0-9]{15,19}$/.test(value);
 const markerPattern = /^OC-[a-f0-9]{24}$/;
+const trainingRequest = 'training-requested';
+const trainingRequestRole = '1186042519029555330';
 const kinds = new Map([
   [ChannelType.GuildText, 'text'], [ChannelType.GuildAnnouncement, 'announcement'],
   [ChannelType.PublicThread, 'thread'], [ChannelType.AnnouncementThread, 'thread'], [ChannelType.GuildForum, 'forum'],
@@ -51,7 +53,8 @@ function classify(error, sending) {
 
 async function dispatchNotice(bridge, discord, job) {
   if (!job || !/^\d{1,18}$/.test(job.id) || !/^[a-f0-9-]{36}$/.test(job.lease) || !markerPattern.test(job.marker) ||
-      !['public', 'individual', 'training', 'beta'].includes(job.audience)) return;
+      !['public', 'individual', 'training', 'beta'].includes(job.audience) ||
+      (job.kind === trainingRequest && (job.audience !== 'training' || job.target?.method !== 'training'))) return;
   const identity = { id: job.id, lease: job.lease };
   if (job.reconcile) {
     let found;
@@ -62,7 +65,14 @@ async function dispatchNotice(bridge, discord, job) {
   let destination;
   try { destination = await discord.resolve(job); }
   catch (error) { return settle(bridge, identity, classify(error, false)); }
-  const permit = await bridge('begin', { ...identity, recipient: destination.recipient ?? null });
+  const target = { ...identity, recipient: destination.recipient ?? null };
+  if (job.kind === trainingRequest) {
+    if (!snowflake(destination.channel?.id) || !snowflake(destination.recipient)) {
+      return settle(bridge, identity, { status: 'failed', failure: 'thread_missing' });
+    }
+    target.thread = destination.channel.id;
+  }
+  const permit = await bridge('begin', target);
   if (permit?.state !== 'sending') return;
   let receipt;
   try { receipt = { status: 'delivered', ...await discord.send(job, destination, permit) }; }
@@ -82,7 +92,9 @@ function allowedPayload(message, job) {
   if (!embed || typeof embed.title !== 'string' || typeof content !== 'string' || !embed.footer?.text?.endsWith(job.marker) ||
       !Array.isArray(mentions?.roles) || mentions.roles.length > 5 || !mentions.roles.every(authorized) ||
       !Array.isArray(mentions.users) || mentions.users.length > 1 || !mentions.users.every(snowflake) ||
-      ((job.audience === 'individual' || job.audience === 'training') && mentions.roles.length > 0) ||
+      (job.kind === trainingRequest ? (job.audience !== 'training' || mentions.roles.length !== 1 ||
+        mentions.roles[0] !== trainingRequestRole) :
+        (job.audience === 'individual' || job.audience === 'training') && mentions.roles.length > 0) ||
       (job.audience !== 'individual' && mentions.users.length > 0)) throw failure('invalid_message');
   if (content !== [...mentions.roles.map(id => `<@&${id}>`), ...mentions.users.map(id => `<@${id}>`)].join(' ')) throw failure('invalid_message');
   return { content, embeds: [embed], allowed_mentions: { parse: [], users: mentions.users, roles: mentions.roles, replied_user: false } };
@@ -122,6 +134,29 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
         (verifyWrite && (!permissions.has([need, Permissions.EmbedLinks]) || item.locked))) throw failure('permission_changed');
     return item;
   }
+  async function privateThreadPermissions(room, recipient) {
+    if (!scope(room) || room.type !== ChannelType.PrivateThread || room.parentId !== trainingParent ||
+        (await room.members.fetch({ member: recipient, force: true }))?.id !== recipient) throw failure('thread_missing');
+    const permissions = room.permissionsFor(await member());
+    if (!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory])) throw failure('permission_changed');
+    return permissions;
+  }
+  async function requestThreadAccess(room, recipient) {
+    if (room?.locked || room?.archived) throw failure('thread_missing');
+    const permissions = await privateThreadPermissions(room, recipient);
+    if (!permissions.has([Permissions.SendMessagesInThreads, Permissions.EmbedLinks])) throw failure('permission_changed');
+    const role = await guild.roles.fetch(trainingRequestRole, { force: true });
+    const rolePermissions = role && room.permissionsFor(role);
+    if (!role || role.id !== trainingRequestRole || role.managed || !rolePermissions?.has(Permissions.ViewChannel) ||
+        (!role.mentionable && !permissions.has(Permissions.MentionEveryone))) throw failure('permission_changed');
+    if (!rolePermissions.has(Permissions.ManageThreads)) {
+      const participants = await room.members.fetch({ withMember: true, limit: 100 });
+      const instructor = participants.find(participant => participant.guildMember?.roles.cache.has(role.id));
+      if (!instructor || !(await guild.members.fetch({ user: instructor.id, force: true })).roles.cache.has(role.id)) {
+        throw failure('permission_changed');
+      }
+    }
+  }
   async function privateTarget(job) {
     const recipient = await resolveLinkedRecipient(db, guild, job.pilot);
     if (job.target.method === 'dm' && job.audience === 'individual') {
@@ -129,8 +164,10 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       return { channel: dm, recipient };
     }
     if (job.target.method === 'training' && job.audience === 'training' && snowflake(trainingParent)) {
-      const thread = await findTrainingThread(await channel(trainingParent), { pilotId: job.pilot, discordId: recipient });
+      const thread = await findTrainingThread(await channel(trainingParent), { pilotId: job.pilot, discordId: recipient },
+        job.kind === trainingRequest ? 3 : undefined);
       if (!scope(thread) || thread.archived || thread.type !== ChannelType.PrivateThread) throw failure('thread_missing');
+      if (job.kind === trainingRequest) await requestThreadAccess(thread, recipient);
       return { channel: thread, recipient };
     }
     throw failure('thread_missing');
@@ -162,7 +199,11 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       return ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job), recipient: null } : privateTarget(job);
     },
     async send(job, destination, permit) {
-      const room = destination.channel;
+      const room = job.kind === trainingRequest ? await channel(destination.channel.id) : destination.channel;
+      if (job.kind === trainingRequest) {
+        if (await resolveLinkedRecipient(db, guild, job.pilot) !== destination.recipient) throw failure('recipient_unlinked');
+        await requestThreadAccess(room, destination.recipient);
+      }
       const payload = allowedPayload(permit.message, job);
       if (payload.allowed_mentions.users.some(id => id !== destination.recipient)) throw failure('recipient_unlinked');
       if (scope(room)) {
@@ -193,6 +234,15 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       return { thread: room.id, message: sent.id };
     },
     async find(job) {
+      if (job.kind === trainingRequest) {
+        if (!snowflake(job.discordThread)) throw failure('thread_missing');
+        const recipient = await resolveLinkedRecipient(db, guild, job.pilot);
+        if (recipient !== job.discordTarget) throw failure('recipient_unlinked');
+        const room = await channel(job.discordThread);
+        await privateThreadPermissions(room, recipient);
+        const message = await findMessage(room, job.marker);
+        return message && { thread: room.id, message: message.id };
+      }
       const target = ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job, false) } : await privateTarget(job);
       if (target.recipient && target.recipient !== job.discordTarget) throw failure('recipient_unlinked');
       const room = target.channel;

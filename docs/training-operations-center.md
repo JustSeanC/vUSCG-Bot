@@ -147,3 +147,12 @@ A future `crew.vuscg.com/training` interface can call a trusted server-side adap
 - Keep enrollment version and qualification event checks inside the existing transaction. Let the evaluation service enforce active enrollment, PIREP ownership/state, and uniqueness. Use the durable outbox for Discord delivery and let the existing worker own retries. The website should use these service contracts, including for edits and revocations, so concurrent actions share the same locks and receipts.
 
 This branch contains the Discord interface and service boundary. Web routes, staff role mappings and a browser implementation are future work.
+
+
+## P24D managed programs
+
+Managed enrollment and lifecycle actions use the Operations Center PHP writer. The isolated bot needs an approved HTTPS origin and a separate 64-character lowercase hexadecimal secret shared only with the managed-training service. Configure these with `OC_TRAINING_MANAGED_BRIDGE_ORIGIN` and `OC_TRAINING_MANAGED_BRIDGE_SECRET` through the protected environment. Keep `OC_TRAINING_MANAGED_BRIDGE_ENABLED=false` before the compatible backend, database writer fence and role mappings have been verified. The bridge requires the configured `GUILD_ID`.
+
+The bot fetches current guild membership and roles for each managed command. Staff use `/training confirm` to complete a reviewed Crew Center or Operations Center command with the code shown there. Existing enrollment commands use the reviewed enrollment version for managed writes. A lost managed response is an uncertain outcome. Check the authoritative enrollment or request before submitting a new command. Unmanaged programs retain their existing commands and instruction delivery. The database fence protects managed programs even if an older bot is restored.
+
+Private request notifications are independently controlled by the existing P23 worker and Crew Center's managed-notice settings. The one initial notice uses the pilot's verified private training thread and the approved Instructor Pilot role (1186042519029555330). A missing link, thread, current member or mention permission leaves the request available in Crew Center. Verify the installed role, training parent, private thread access and role approval in the Crew Center destination catalog before enabling delivery. There is no alternate destination for these requests.
