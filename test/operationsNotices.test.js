@@ -278,7 +278,7 @@ async function runEdit(fixture, delivery = ferryJob, approval = ferryPermit, opt
   return { result, history, receipt: history.at(-1)?.data.receipt };
 }
 
-test('lease negotiation signs the ferry edit capability and falls back only after explicit legacy rejection', async () => {
+test('lease negotiation signs both capabilities and falls back to ferry-only after explicit rejection', async () => {
   const bodies = [];
   const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
     environment: 'internal', guild: guildId, fetchImpl: async (_url, options) => {
@@ -287,7 +287,8 @@ test('lease negotiation signs the ferry edit capability and falls back only afte
         : { ok: true, json: async () => ({ deliveries: [] }) };
     } });
   assert.deepEqual(await leaseNotices(bridge), { deliveries: [] });
-  assert.deepEqual(bodies, [{ capabilities: ['ferry-message-edit-v1'] }, {}]);
+  assert.deepEqual(bodies, [{ capabilities: ['ferry-message-edit-v1', 'staff-storage-v1'] },
+    { capabilities: ['ferry-message-edit-v1'] }]);
 });
 
 test('lease negotiation cannot downgrade after auth, transport, malformed or unrelated service errors', async () => {

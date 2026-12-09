@@ -1,6 +1,6 @@
 const { createHmac, randomBytes, createHash } = require('node:crypto');
 const fetch = require('node-fetch');
-const { ChannelType, PermissionFlagsBits: Permissions, REST, Routes } = require('discord.js');
+const { ChannelType, OverwriteType, PermissionFlagsBits: Permissions, REST, Routes } = require('discord.js');
 const { findTrainingThread } = require('./training/threads');
 
 const snowflake = value => typeof value === 'string' && /^[1-9][0-9]{15,19}$/.test(value);
@@ -8,6 +8,8 @@ const markerPattern = /^OC-[a-f0-9]{24}$/;
 const trainingRequest = 'training-requested';
 const trainingRequestRole = '1186042519029555330';
 const ferryEditCapability = 'ferry-message-edit-v1';
+const staffCapability = 'staff-storage-v1';
+const staffKinds = new Set(['storage-capacity', 'staff-notice-test']);
 const kinds = new Map([
   [ChannelType.GuildText, 'text'], [ChannelType.GuildAnnouncement, 'announcement'],
   [ChannelType.PublicThread, 'thread'], [ChannelType.AnnouncementThread, 'thread'], [ChannelType.GuildForum, 'forum'],
@@ -42,11 +44,12 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
 }
 
 async function leaseNotices(bridge) {
-  try { return await bridge('lease', { capabilities: [ferryEditCapability] }); }
-  catch (error) {
-    // Only the old service's explicit schema rejection allows create-only fallback.
-    if (error.noticeServiceCode !== 'NOTICE_INVALID' || error.status !== 422) throw error;
-    return bridge('lease', {});
+  for (const data of [{ capabilities: [ferryEditCapability, staffCapability] }, { capabilities: [ferryEditCapability] }, {}]) {
+    try { return await bridge('lease', data); }
+    catch (error) {
+      // Only an explicit schema rejection may negotiate an older compatible worker contract.
+      if (error.noticeServiceCode !== 'NOTICE_INVALID' || error.status !== 422 || !data.capabilities) throw error;
+    }
   }
 }
 
@@ -69,9 +72,13 @@ function classify(error, sending) {
 
 async function dispatchNotice(bridge, discord, job) {
   if (!job || !/^\d{1,18}$/.test(job.id) || !/^[a-f0-9-]{36}$/.test(job.lease) || !markerPattern.test(job.marker) ||
-      !['public', 'individual', 'training', 'beta'].includes(job.audience) ||
+      !['public', 'individual', 'training', 'beta', 'staff'].includes(job.audience) ||
       (job.kind === trainingRequest && (job.audience !== 'training' || job.target?.method !== 'training'))) return;
   const identity = { id: job.id, lease: job.lease };
+  if (job.audience === 'staff' || staffKinds.has(job.kind)) {
+    try { staffJob(job); }
+    catch { return settle(bridge, identity, { status: 'failed', failure: 'invalid_message' }); }
+  }
   if (job.operation === 'edit') return dispatchEdit(bridge, discord, job, identity);
   // An unknown operation or incomplete edit must never become a new announcement.
   if (job.operation !== undefined || job.edit !== undefined || job.kind === 'ferry-status') {
@@ -79,8 +86,13 @@ async function dispatchNotice(bridge, discord, job) {
   }
   if (job.reconcile) {
     let found;
-    try { found = await discord.find(job); } catch { /* An unavailable read never proves that sending failed. */ }
-    const receipt = found ? { status: 'delivered', ...found } : { status: 'ambiguous', failure: 'marker_not_found' };
+    let problem = 'marker_not_found';
+    try { found = await discord.find(job); }
+    catch (error) {
+      // Read failures cannot authorize a resend. Keep a useful sanitized private-route classification.
+      if (job.audience === 'staff') problem = error.noticeFailure ?? (Number(error.status) === 403 ? 'permission_changed' : 'marker_not_found');
+    }
+    const receipt = found ? { status: 'delivered', ...found } : { status: 'ambiguous', failure: problem };
     return settle(bridge, identity, receipt);
   }
   let destination;
@@ -158,7 +170,55 @@ function allowedPayload(message, job) {
         (job.audience === 'individual' || job.audience === 'training') && mentions.roles.length > 0) ||
       (job.audience !== 'individual' && mentions.users.length > 0)) throw failure('invalid_message');
   if (content !== [...mentions.roles.map(id => `<@&${id}>`), ...mentions.users.map(id => `<@${id}>`)].join(' ')) throw failure('invalid_message');
+  if (job.audience === 'staff') {
+    staffJob(job);
+    if (embed.footer.text !== job.marker || JSON.stringify(mentions.roles) !== JSON.stringify(job.staff.pingRoles)) throw failure('invalid_message');
+    canonicalEmbed(embed);
+  }
   return { content, embeds: [embed], allowed_mentions: { parse: [], users: mentions.users, roles: mentions.roles, replied_user: false } };
+}
+
+function staffJob(job) {
+  const access = job.staff?.accessRoles;
+  const pings = job.staff?.pingRoles;
+  if (job.audience !== 'staff' || !staffKinds.has(job.kind) || job.operation !== undefined || job.edit !== undefined ||
+      job.target?.method !== 'post' || !snowflake(job.target.id) || job.target.tag != null || job.forumThread != null || job.pilot != null ||
+      !Array.isArray(access) || access.length < 1 || access.length > 16 || !access.every(snowflake) || new Set(access).size !== access.length ||
+      !Array.isArray(pings) || pings.length > 1 || pings.some(id => !access.includes(id)) ||
+      (job.kind === 'staff-notice-test' && pings.length)) throw failure('invalid_message');
+}
+
+function staffAccessProof(room, roles, botId, owner) {
+  const proof = { version: 1, everyoneDenied: false, memberAccess: false, ownerCovered: false, complete: false, roles: [] };
+  const overwrites = room.permissionOverwrites?.cache;
+  if (room.type !== ChannelType.GuildText || !roles || typeof roles.values !== 'function' || roles.size < 1 || roles.size > 300 ||
+      !overwrites || typeof overwrites.values !== 'function' || overwrites.size > 250 || !owner?.roles?.cache ||
+      owner.roles.cache.size > 300 || !roles.has(room.guildId)) return proof;
+  const everyone = overwrites.get(room.guildId);
+  proof.everyoneDenied = everyone?.type === OverwriteType.Role &&
+    everyone.deny?.has(Permissions.ViewChannel, false) === true && everyone.allow?.has(Permissions.ViewChannel, false) === false &&
+    roles.get(room.guildId)?.permissions?.has(Permissions.Administrator) === false;
+  for (const item of overwrites.values()) {
+    if (!snowflake(item.id) || ![OverwriteType.Role, OverwriteType.Member].includes(item.type) ||
+        typeof item.allow?.has !== 'function' || typeof item.deny?.has !== 'function' ||
+        (item.type === OverwriteType.Role && !roles.has(item.id))) return proof;
+    if (item.type === OverwriteType.Member && item.id !== botId && item.allow.has(Permissions.ViewChannel, false)) proof.memberAccess = true;
+  }
+  for (const role of roles.values()) {
+    if (!snowflake(role.id) || typeof role.permissions?.has !== 'function') return proof;
+    if (role.id === room.guildId || (role.managed && role.tags?.botId === botId)) continue;
+    if (role.permissions.has(Permissions.Administrator) || overwrites.get(role.id)?.allow.has(Permissions.ViewChannel, false)) proof.roles.push(role.id);
+  }
+  if (proof.roles.length > 32) { proof.roles = []; return proof; }
+  proof.roles.sort();
+  proof.ownerCovered = proof.roles.some(id => owner.roles.cache.has(id));
+  proof.complete = true;
+  return proof;
+}
+
+function staffProofAllows(proof, access) {
+  return proof.complete && proof.everyoneDenied && !proof.memberAccess && proof.ownerCovered &&
+    JSON.stringify(proof.roles) === JSON.stringify([...access].sort());
 }
 
 function canonicalEmbed(input) {
@@ -223,6 +283,25 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     const match = await guild.channels.fetch(id, { force: true });
     if (!scope(match)) throw failure('destination_missing');
     return match;
+  }
+  async function staffContext() {
+    const current = await guild.fetch();
+    if (current.id !== guild.id || !snowflake(current.ownerId)) throw failure('permission_changed');
+    const [roles, own, owner] = await Promise.all([current.roles.fetch(), current.members.fetchMe({ force: true }),
+      current.members.fetch({ user: current.ownerId, force: true })]);
+    if (own?.id !== client.user.id || owner?.id !== current.ownerId) throw failure('permission_changed');
+    return { roles, own, owner };
+  }
+  async function staffTarget(job, verifyWrite = true) {
+    staffJob(job);
+    const [room, context] = await Promise.all([channel(job.target.id), staffContext()]);
+    const proof = staffAccessProof(room, context.roles, client.user.id, context.owner);
+    if (!staffProofAllows(proof, job.staff.accessRoles) ||
+        room.permissionsFor(context.roles.get(guild.id))?.has(Permissions.ViewChannel) !== false) throw failure('permission_changed');
+    const permissions = room.permissionsFor(context.own);
+    if (!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory]) ||
+        (verifyWrite && !permissions.has([Permissions.SendMessages, Permissions.EmbedLinks]))) throw failure('permission_changed');
+    return room;
   }
   async function publicTarget(job, verifyWrite = true) {
     const parent = await channel(job.target.id);
@@ -305,22 +384,46 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     async catalog() {
       const own = await member();
       const [channels, active, roles] = await Promise.all([guild.channels.fetch(), guild.channels.fetchActiveThreads(), guild.roles.fetch()]);
+      let staff;
+      try { staff = await staffContext(); } catch { /* Optional staff observation cannot interrupt the legacy catalog. */ }
       const combined = new Map([...channels, ...active.threads]);
       return [
         ...[...combined.values()].filter(item => item && scope(item) && kinds.has(item.type)).map(item => {
           const kind = kinds.get(item.type);
-          const permissions = item.permissionsFor(own);
+          const permissions = item.permissionsFor(kind === 'text' && staff ? staff.own : own);
           const write = item.isThread() ? Permissions.SendMessagesInThreads : Permissions.SendMessages;
           const tags = Object.fromEntries((item.availableTags ?? []).filter(tag => !tag.moderated || permissions?.has(Permissions.ManageThreads))
             .slice(0, 20).map(tag => [tag.id, tag.name]));
           return { id: item.id, guild: guild.id, kind, label: item.name, category: base(item)?.parent?.name ?? '',
-            restricted: restricted(item), tags, usable: !!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory, write, Permissions.EmbedLinks]) && !item.locked };
+            restricted: restricted(item), tags, usable: !!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory, write, Permissions.EmbedLinks]) && !item.locked,
+            ...(kind === 'text' && staff ? { staff: staffAccessProof(item, staff.roles, client.user.id, staff.owner) } : {}) };
         }),
         ...[...roles.values()].filter(role => role.id !== guild.id && !role.managed).map(role => ({ id: role.id,
           guild: guild.id, kind: 'role', label: role.name, category: '', restricted: false, tags: {}, usable: true })),
       ].slice(0, 1100);
     },
+    async staffCatalog(ids) {
+      if (!Array.isArray(ids) || ids.length > 2 || ids.some(id => !snowflake(id)) || new Set(ids).size !== ids.length) throw failure('invalid_message');
+      if (!ids.length) return [];
+      const context = await staffContext();
+      const entries = [];
+      for (const id of ids) {
+        try {
+          const room = await channel(id);
+          const permissions = room.permissionsFor(context.own);
+          entries.push({ id, guild: guild.id, kind: kinds.get(room.type) ?? 'text', label: room.name, category: room.parent?.name ?? '',
+            restricted: restricted(room), tags: {}, usable: room.type === ChannelType.GuildText &&
+              !!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory, Permissions.SendMessages, Permissions.EmbedLinks]),
+            staff: staffAccessProof(room, context.roles, client.user.id, context.owner) });
+        } catch (error) {
+          if (![403, 404].includes(Number(error.status ?? error.statusCode)) && !error.noticeFailure) throw error;
+          entries.push({ id, guild: guild.id, kind: 'text', label: 'Unavailable staff destination', category: '', restricted: false, usable: false, tags: {} });
+        }
+      }
+      return entries;
+    },
     async resolve(job) {
+      if (job.audience === 'staff') return { channel: await staffTarget(job), recipient: null };
       return ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job), recipient: null } : privateTarget(job);
     },
     async resolveEdit(job) {
@@ -364,7 +467,9 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     },
     async send(job, destination, permit) {
       if (job.operation !== undefined || job.edit !== undefined || job.kind === 'ferry-status') throw failure('invalid_message');
-      const room = job.kind === trainingRequest ? await channel(destination.channel.id) : destination.channel;
+      const room = job.audience === 'staff' ? await staffTarget(job) :
+        (job.kind === trainingRequest ? await channel(destination.channel.id) : destination.channel);
+      if (job.audience === 'staff' && destination.channel?.id !== room.id) throw failure('destination_missing');
       if (job.kind === trainingRequest) {
         if (await resolveLinkedRecipient(db, guild, job.pilot) !== destination.recipient) throw failure('recipient_unlinked');
         await requestThreadAccess(room, destination.recipient);
@@ -381,7 +486,8 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
         }
         for (const id of payload.allowed_mentions.roles) {
           const role = await guild.roles.fetch(id, { force: true });
-          if (!role || role.managed || id === guild.id || (!role.mentionable && !room.permissionsFor(await member())?.has(Permissions.MentionEveryone))) {
+          const own = job.audience === 'staff' ? await guild.members.fetchMe({ force: true }) : await member();
+          if (!role || role.managed || id === guild.id || (!role.mentionable && !room.permissionsFor(own)?.has(Permissions.MentionEveryone))) {
             throw failure('permission_changed');
           }
         }
@@ -396,9 +502,21 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       const nonce = createHash('sha256').update(job.marker).digest('hex').slice(0, 25);
       const sent = await rest.post(Routes.channelMessages(room.id), { body: { ...payload, nonce, enforce_nonce: true } });
       if (!snowflake(sent?.id) || sent.channel_id !== room.id) throw new Error('Unconfirmed channel receipt');
+      if (job.audience === 'staff' && (sent.author?.id !== client.user.id || sent.webhook_id ||
+          sent.attachments?.length || sent.components?.length || !matchesEdit(sent, payload))) throw new Error('Unconfirmed staff receipt');
       return { thread: room.id, message: sent.id };
     },
     async find(job) {
+      if (job.audience === 'staff') {
+        const room = await staffTarget(job, false);
+        const payload = allowedPayload(job.expectedMessage, job);
+        const message = await findMessage(room, job.marker);
+        if (!message) return null;
+        if ((message.channelId ?? message.channel_id) !== room.id || message.webhookId || message.webhook_id ||
+            (message.attachments?.size ?? message.attachments?.length ?? 0) || message.components?.length ||
+            !matchesEdit(message, payload)) throw failure('message_changed');
+        return { thread: room.id, message: message.id };
+      }
       if (job.kind === trainingRequest) {
         if (!snowflake(job.discordThread)) throw failure('thread_missing');
         const recipient = await resolveLinkedRecipient(db, guild, job.pilot);
@@ -448,6 +566,12 @@ function startOperationsNotices(client, db, settings) {
       }
       const response = await leaseNotices(bridge);
       if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5) return;
+      if (response.staffTargets !== undefined) {
+        try {
+          const entries = await discord.staffCatalog(response.staffTargets);
+          if (entries.length) await bridge('catalog', { entries });
+        } catch { /* A missing fresh staff observation holds that route; ordinary leases still run. */ }
+      }
       for (const delivery of response.deliveries) {
         try { await dispatchNotice(bridge, discord, delivery); }
         catch { /* The server retains the lease and reconciles it without a blind resend. */ }
@@ -459,4 +583,5 @@ function startOperationsNotices(client, db, settings) {
   return () => { stopped = true; clearTimeout(timer); };
 }
 
-module.exports = { createNoticeBridge, leaseNotices, dispatchNotice, createDiscordNotices, startOperationsNotices, classify };
+module.exports = { createNoticeBridge, leaseNotices, dispatchNotice, createDiscordNotices, startOperationsNotices, classify,
+  staffAccessProof, staffProofAllows };

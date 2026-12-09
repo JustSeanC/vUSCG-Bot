@@ -33,13 +33,14 @@ audiences remain on their existing paths and cannot use this capability.
 The worker requests leases with the following signed `data`:
 
 ```json
-{"capabilities":["ferry-message-edit-v1"]}
+{"capabilities":["ferry-message-edit-v1","staff-storage-v1"]}
 ```
 
 The backend leases edits only to a worker that advertises that exact capability.
 An older worker continues to receive create-only jobs without an `operation`
-property. An updated worker retries an empty lease `data` object only after an
-HTTP 422 response whose parsed problem code is exactly `NOTICE_INVALID`. A
+property. After an HTTP 422 response whose parsed problem code is exactly
+`NOTICE_INVALID`, the worker retries ferry-only capabilities, then empty lease
+`data` only if that request receives the same explicit schema rejection. A
 timeout, malformed response, authorization error or unrelated service failure
 never triggers a downgrade. The next polling cycle advertises the capability
 again, so a later server upgrade does not require a persistent compatibility
@@ -144,3 +145,82 @@ the Operations Center PHP 8.1/8.3 + MySQL 5.7.44 lanes for the exact compatible
 source pair. Synthetic transport tests make no real Discord connection; they do
 not establish installed Discord acceptance. Record both source SHAs and the
 actual remaining qualification gaps in the UI05 handoff.
+
+## UI05 / FB-049 and FB-052: private staff alerts and controlled tests
+
+`staff-storage-v1` admits two fixed kinds, `storage-capacity` and
+`staff-notice-test`, with `audience: "staff"`. They use the existing signed
+service, lease, begin and settlement path. No new bot token, webhook, database
+grant or command is introduced. Both backend feature gates and their separate
+saved policies default off. Legacy and ferry-only requests cannot receive a
+staff job.
+
+The staff lease adds `staff: {accessRoles: [...], pingRoles: [...]}` and retains
+one exact approved `target` with `method: "post"`, a text-channel ID and a null
+tag. The optional storage ping is one approved access role; a test always has
+empty ping roles. There is no authored template, personal recipient, forum,
+thread, edit, cross-guild destination or public fallback. Storage rendering is
+owned by the backend and contains aggregate retained/reserved/allowance totals,
+current band and measurement time, without trainee identifiers, recording keys,
+URLs or credentials. The ledger does not claim to measure provider billing.
+
+### Current access checks
+
+The bot freshly fetches the guild, complete roles, its own member and guild
+owner, and the exact channel before resolution, again after `begin`, and during
+reconciliation. Its bounded proof requires all of the following:
+
+- The channel is a text channel in the configured guild, with explicit
+  `@everyone` View Channel deny and no `@everyone` Administrator permission.
+  Raw overwrite bits are checked without Administrator bitfield inference, and
+  current effective `@everyone` visibility is independently rejected.
+- Every role that grants channel visibility, including every Administrator
+  role, exactly matches the access roles the Administrator approved in the
+  staff policy. The bot's own managed role is treated as the required service
+  access. Another bot's managed role is not silently exempted.
+- The current guild owner holds one of those approved visible roles. Direct
+  member View Channel grants, except the current bot's own grant, hold delivery.
+- Current bot permissions allow viewing/history and, for a create, messages and
+  embeds. Optional mention permission is checked separately from role access.
+- At most 300 roles, 250 overwrites and 32 visible roles are inspected; policy
+  access roles are capped at 16. Missing metadata or an exceeded bound fails
+  closed. No member enumeration or private operational records are fetched.
+
+Catalog entries may include a versioned `staff` access proof with
+`everyoneDenied`, `memberAccess`, `ownerCovered`, `complete` and sorted `roles`.
+The backend requires a proof from the last five minutes at admission and begin.
+Staff-capable lease responses also return at most two saved `staffTargets` so
+the bot can refresh those configured destinations on each polling cycle,
+including paused policies. An unavailable destination clears usable staff
+evidence. A missing staff observation holds that route without preventing the
+worker from completing ordinary leases it already received.
+
+### Sending, ambiguity and tests
+
+A staff create uses the fixed stable marker, deterministic nonce and disabled
+transport retries. The response must identify the same channel, bot author and
+canonical permitted payload. A failed acknowledgment retries only the exact
+settlement. An uncertain response becomes ambiguous; it never triggers another
+create. Reconciliation checks at most the latest 35 messages in the same current
+restricted channel and requires the exact saved `expectedMessage`, including
+content and ordered embed fields. Marker-only matches are insufficient.
+
+An explicitly confirmed Administrator test has a separate policy and backend
+test gate. It can run with ordinary collection and the saved general dispatcher
+paused. The environment dispatch gate, current Administrator authority, current
+approved private route, five-minute preview expiry and global five-minute test
+cooldown still apply. An earlier pending or ambiguous test blocks another test.
+The action does not open ordinary admission or lease unrelated operations.
+
+The synthetic checks use no Discord network calls:
+
+```bash
+node --test test/operationsNotices.test.js test/operationsStaffNotices.test.js
+OC_STAFF_CONTRACT_FIXTURE=/absolute/path/to/staff-notice-v1.json node --test test/operationsStaffNotices.test.js
+```
+
+Generate that fixture with the backend's `backend/tests/staff-notice-portable.php
+--fixture <path>` under PHP 8.1. Both exact-source native Laravel/MySQL lanes and
+an explicitly authorized installed private test-channel acceptance remain
+separate gates. The owner-nominated live channel and actual Discord access have
+not been verified by these mocks.
