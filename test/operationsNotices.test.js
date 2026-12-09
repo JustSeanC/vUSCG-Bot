@@ -202,3 +202,50 @@ test('training reconciliation finds the marker in its pinned thread after it clo
   }, transport, { ...original, discordThread: forumId });
   assert.deepEqual(calls, []);
 });
+
+
+test('progression notices pin the original private destination and never mention a role', async () => {
+  for (const kind of ['training-assigned', 'training-next', 'training-repeat']) {
+    const { transport, calls } = trainingNoticeFixture({ roleAccess: false });
+    const job = { ...trainingJob, kind };
+    const permit = { ...trainingPermit, message: { embed: { title: 'Training Center', footer: { text: marker } },
+      content: '', mentions: { roles: [], users: [] } } };
+    const receipts = [];
+    await dispatchNotice(async (operation, payload) => {
+      if (operation === 'begin') {
+        assert.deepEqual(payload, { ...identity, recipient: studentId, thread: threadId });
+        return permit;
+      }
+      receipts.push(payload.receipt);
+      if (receipts.length === 1) throw new Error('Acknowledgment lost');
+      return { state: 'delivered' };
+    }, transport, job);
+    assert.deepEqual(receipts[0], receipts[1]);
+    assert.deepEqual(receipts[0], { status: 'delivered', thread: threadId, message: messageId });
+    assert.deepEqual(calls[0].body.allowed_mentions, { parse: [], users: [], roles: [], replied_user: false });
+    assert.equal(calls.length, 1);
+    const destination = await transport.resolve(job);
+    await assert.rejects(() => transport.send(job, destination, trainingPermit), /invalid_message/);
+    await dispatchNotice(async (operation, payload) => {
+      assert.equal(operation, 'settle');
+      assert.deepEqual(payload.receipt, { status: 'ambiguous', failure: 'marker_not_found' });
+    }, transport, { ...job, reconcile: true, discordTarget: studentId, discordThread: forumId });
+    await dispatchNotice(() => assert.fail('A training progression notice must have a private destination'), transport,
+      { ...job, audience: 'public' });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('progression notice fails safely if private thread closes between lease and send', async () => {
+  const { transport, calls, thread } = trainingNoticeFixture();
+  const job = { ...trainingJob, kind: 'training-next' };
+  await dispatchNotice(async (operation, payload) => {
+    if (operation === 'begin') {
+      thread.locked = true;
+      return { ...trainingPermit, message: { ...trainingPermit.message, content: '', mentions: { roles: [], users: [] } } };
+    }
+    assert.deepEqual(payload.receipt, { status: 'failed', failure: 'thread_missing' });
+    return { state: 'failed' };
+  }, transport, job);
+  assert.deepEqual(calls, []);
+});

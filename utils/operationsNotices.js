@@ -7,6 +7,7 @@ const snowflake = value => typeof value === 'string' && /^[1-9][0-9]{15,19}$/.te
 const markerPattern = /^OC-[a-f0-9]{24}$/;
 const trainingRequest = 'training-requested';
 const trainingRequestRole = '1186042519029555330';
+const pinnedTrainingNotice = kind => [trainingRequest, 'training-assigned', 'training-next', 'training-repeat'].includes(kind);
 const kinds = new Map([
   [ChannelType.GuildText, 'text'], [ChannelType.GuildAnnouncement, 'announcement'],
   [ChannelType.PublicThread, 'thread'], [ChannelType.AnnouncementThread, 'thread'], [ChannelType.GuildForum, 'forum'],
@@ -54,7 +55,7 @@ function classify(error, sending) {
 async function dispatchNotice(bridge, discord, job) {
   if (!job || !/^\d{1,18}$/.test(job.id) || !/^[a-f0-9-]{36}$/.test(job.lease) || !markerPattern.test(job.marker) ||
       !['public', 'individual', 'training', 'beta'].includes(job.audience) ||
-      (job.kind === trainingRequest && (job.audience !== 'training' || job.target?.method !== 'training'))) return;
+      (pinnedTrainingNotice(job.kind) && (job.audience !== 'training' || job.target?.method !== 'training'))) return;
   const identity = { id: job.id, lease: job.lease };
   if (job.reconcile) {
     let found;
@@ -66,7 +67,7 @@ async function dispatchNotice(bridge, discord, job) {
   try { destination = await discord.resolve(job); }
   catch (error) { return settle(bridge, identity, classify(error, false)); }
   const target = { ...identity, recipient: destination.recipient ?? null };
-  if (job.kind === trainingRequest) {
+  if (pinnedTrainingNotice(job.kind)) {
     if (!snowflake(destination.channel?.id) || !snowflake(destination.recipient)) {
       return settle(bridge, identity, { status: 'failed', failure: 'thread_missing' });
     }
@@ -141,10 +142,11 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     if (!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory])) throw failure('permission_changed');
     return permissions;
   }
-  async function requestThreadAccess(room, recipient) {
+  async function trainingThreadAccess(room, recipient, requireInstructorRole) {
     if (room?.locked || room?.archived) throw failure('thread_missing');
     const permissions = await privateThreadPermissions(room, recipient);
     if (!permissions.has([Permissions.SendMessagesInThreads, Permissions.EmbedLinks])) throw failure('permission_changed');
+    if (!requireInstructorRole) return;
     const role = await guild.roles.fetch(trainingRequestRole, { force: true });
     const rolePermissions = role && room.permissionsFor(role);
     if (!role || role.id !== trainingRequestRole || role.managed || !rolePermissions?.has(Permissions.ViewChannel) ||
@@ -165,9 +167,9 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     }
     if (job.target.method === 'training' && job.audience === 'training' && snowflake(trainingParent)) {
       const thread = await findTrainingThread(await channel(trainingParent), { pilotId: job.pilot, discordId: recipient },
-        job.kind === trainingRequest ? 3 : undefined);
+        pinnedTrainingNotice(job.kind) ? 3 : undefined);
       if (!scope(thread) || thread.archived || thread.type !== ChannelType.PrivateThread) throw failure('thread_missing');
-      if (job.kind === trainingRequest) await requestThreadAccess(thread, recipient);
+      if (pinnedTrainingNotice(job.kind)) await trainingThreadAccess(thread, recipient, job.kind === trainingRequest);
       return { channel: thread, recipient };
     }
     throw failure('thread_missing');
@@ -199,10 +201,11 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       return ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job), recipient: null } : privateTarget(job);
     },
     async send(job, destination, permit) {
-      const room = job.kind === trainingRequest ? await channel(destination.channel.id) : destination.channel;
-      if (job.kind === trainingRequest) {
+      const pinned = pinnedTrainingNotice(job.kind);
+      const room = pinned ? await channel(destination.channel.id) : destination.channel;
+      if (pinned) {
         if (await resolveLinkedRecipient(db, guild, job.pilot) !== destination.recipient) throw failure('recipient_unlinked');
-        await requestThreadAccess(room, destination.recipient);
+        await trainingThreadAccess(room, destination.recipient, job.kind === trainingRequest);
       }
       const payload = allowedPayload(permit.message, job);
       if (payload.allowed_mentions.users.some(id => id !== destination.recipient)) throw failure('recipient_unlinked');
@@ -234,7 +237,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       return { thread: room.id, message: sent.id };
     },
     async find(job) {
-      if (job.kind === trainingRequest) {
+      if (pinnedTrainingNotice(job.kind)) {
         if (!snowflake(job.discordThread)) throw failure('thread_missing');
         const recipient = await resolveLinkedRecipient(db, guild, job.pilot);
         if (recipient !== job.discordTarget) throw failure('recipient_unlinked');
