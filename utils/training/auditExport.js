@@ -68,7 +68,8 @@ async function readAudit(db, scope) {
       DATE_FORMAT(c.created_at,'%Y-%m-%d %H:%i:%s') AS completed_at,
       (SELECT COUNT(*) FROM vuscg_training_lessons l WHERE l.program_id=e.program_id AND l.active) AS configured,
       (SELECT COUNT(DISTINCT r.lesson_id) FROM vuscg_training_records r JOIN vuscg_training_lessons l USING(program_id,lesson_id)
-        WHERE r.user_id=e.user_id AND r.program_id=e.program_id AND l.active AND r.outcome='passed' AND r.voided_at IS NULL) AS passed,
+        WHERE r.user_id=e.user_id AND r.program_id=e.program_id AND l.active AND r.outcome='passed' AND r.voided_at IS NULL
+          AND r.source_key NOT LIKE 'p27:%') AS passed,
       (SELECT DATE_FORMAT(MIN(r.training_date),'%Y-%m-%d') FROM vuscg_training_records r
         WHERE r.user_id=e.user_id AND r.program_id=e.program_id AND r.voided_at IS NULL) AS training_start,
       (SELECT DATE_FORMAT(MAX(r.training_date),'%Y-%m-%d') FROM vuscg_training_records r
