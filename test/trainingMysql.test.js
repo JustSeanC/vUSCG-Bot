@@ -1280,7 +1280,7 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     await db.query(`INSERT INTO users (id,pilot_id,name,rank_id) VALUES
       (5701,5701,'Stage Zero only',12), (5702,5702,'Legacy track evidence',13), (5703,5703,'Historical MR only',12),
       (5704,5704,'Current Fixed Wing MR',12), (5705,5705,'Rank without rating',13), (5706,5706,'Rating without rank',12)`);
-    await db.execute('INSERT INTO discord_links VALUES (?,5702)', [trainee]);
+    await db.execute('INSERT INTO discord_links (discord_id,pilot_id) VALUES (?,5702)', [trainee]);
     await db.execute(`INSERT INTO vuscg_training_enrollments
       (user_id,program_id,active,created_at,updated_at,created_by_discord_id,created_by_pilot_id,updated_by_discord_id,updated_by_pilot_id)
       VALUES (5701,'stage-zero',FALSE,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,11,?,11)`, [staff.discordId, staff.discordId]);
