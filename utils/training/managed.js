@@ -25,7 +25,7 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     const body = JSON.stringify(data);
     const timestamp = String(Math.floor(Date.now() / 1000));
     const nonce = randomBytes(16).toString('hex');
-    const path = '/api/oc/service/training/' + operation;
+    const path = '/api/oc/v1/service/training/' + operation;
     const signature = createHmac('sha256', secret).update(['POST', path, timestamp, nonce, body].join('\n')).digest('hex');
     try {
       const response = await fetchImpl(new URL(path, root), {

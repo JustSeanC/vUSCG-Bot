@@ -53,7 +53,7 @@ test('training bridge signs an exact command path, body, timestamp and nonce for
   assert.equal(calls(), 3);
   assert.notEqual(seen[0].nonce, seen[1].nonce);
   assert.deepEqual(seen[0].data.roleIds, [instructorRole, chiefRole]);
-  assert.equal(seen[2].path, '/api/oc/service/training/enrollment');
+  assert.equal(seen[2].path, '/api/oc/v1/service/training/enrollment');
   assert.deepEqual(seen[2].data, { action: 'resume', pilotId: '301', program: 'rw', expected: enrollmentVersion,
     operationId: interactionId, interactionId, guildId, discordUserId: actorId, roleIds: [chiefRole],
     publicPilotId: 934, note: 'Synthetic private note', repeat: true });
