@@ -6,6 +6,17 @@ const { programForQualification } = require('./programPolicy');
 
 const instructorAwards = new Set(['mr', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip']);
 
+function vipAwardOutboxEnabled() {
+  return process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED === 'true';
+}
+
+function vipAwardDeliveryDescription(change) {
+  if (change.qualification !== 'vip' || change.source) return '';
+  return vipAwardOutboxEnabled()
+    ? 'The native VIP Rated award update will be queued for separate delivery.'
+    : 'Native VIP Rated award delivery is paused. The qualification decision will be recorded in Training Manager.';
+}
+
 function canChange(role, action, qualification) {
   if (!['grant', 'revoke'].includes(action)) return false;
   return role === 'command_staff' ||
@@ -153,7 +164,7 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
         WHERE user_id = ? AND qualification_id = ? AND program_id = ?`, [active, eventId, ...identity]);
       if (active) await completeFromGrant(connection, { userId: target.id, qualification: change.qualification,
         program: change.program, qualificationEvent: eventId, actor });
-      if (!importId && change.qualification !== 'vip') {
+      if (!importId && (change.qualification !== 'vip' || vipAwardOutboxEnabled())) {
         const targets = ['award'];
         if (change.qualification === 'ip') targets.push('ip_role');
         if (['mr', 'blackjack', 'mq9'].includes(change.qualification)) targets.push('type_rating');
@@ -225,4 +236,5 @@ async function history(db, userId, limit, offset) {
   return rows;
 }
 
-module.exports = { canChange, authorize, catalogEntry, catalog, state, preview, commitChange, commitConfirmedChange, activeAwards, history };
+module.exports = { canChange, authorize, catalogEntry, catalog, state, preview, commitChange, commitConfirmedChange,
+  activeAwards, history, vipAwardOutboxEnabled, vipAwardDeliveryDescription };

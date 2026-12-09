@@ -5,7 +5,13 @@ namespace Illuminate\Console {
     abstract class Command
     {
         public const SUCCESS = 0, FAILURE = 1;
-        public function option(string $name): ?string { return null; }
+        public array $options = [];
+        public array $tables = [];
+        public function option(string $name): string|bool|null { return $this->options[$name] ?? null; }
+        public function table(array $headers, iterable $rows): void
+        {
+            $this->tables[] = [$headers, is_array($rows) ? $rows : iterator_to_array($rows)];
+        }
         public function line(string $message): void {}
         public function warn(string $message): void {}
         public function error(string $message): void { throw new \RuntimeException($message); }
@@ -21,6 +27,8 @@ namespace App\Models {
 
     class User extends Model
     {
+        use \Illuminate\Database\Eloquent\SoftDeletes;
+
         public static string $variant = User::class;
         public static array $flushes = [];
         public static bool $failFlush = false;
@@ -63,7 +71,15 @@ namespace App\Models {
     class Award extends Model {}
     class UserAward extends Model
     {
+        public static bool $interruptSave = false;
         public $timestamps = false;
+
+        public function save(array $options = [])
+        {
+            $saved = parent::save($options);
+            if (self::$interruptSave) throw new \RuntimeException('Fixture interruption after award insert');
+            return $saved;
+        }
     }
     class Typerating extends Model { protected $table = 'typeratings'; }
     class OlderCacheUser extends User
@@ -94,7 +110,7 @@ namespace App\Models {
 }
 
 namespace {
-    use App\Models\{BothCacheUser, InvalidCacheUser, NewerCacheUser, OlderCacheUser, ProtectedCacheUser, RequiredArgumentCacheUser, User};
+    use App\Models\{BothCacheUser, InvalidCacheUser, NewerCacheUser, OlderCacheUser, ProtectedCacheUser, RequiredArgumentCacheUser, User, UserAward};
     use Illuminate\Config\Repository;
     use Illuminate\Container\Container;
     use Illuminate\Database\Connectors\ConnectionFactory;
@@ -140,7 +156,7 @@ namespace {
     check(DB::table('information_schema.tables')->where('TABLE_SCHEMA', $server->name)->count(), 0, 'Fresh database');
     check($server->mode, '', 'Fixture starts with empty global modes');
     foreach ([
-        'users (id INT PRIMARY KEY, pilot_id INT)',
+        'users (id INT PRIMARY KEY, pilot_id INT, deleted_at DATETIME NULL)',
         'roles (id INT PRIMARY KEY, name VARCHAR(80))',
         'awards (id INT PRIMARY KEY, name VARCHAR(80))',
         'user_awards (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT, award_id INT,
@@ -175,20 +191,24 @@ namespace {
     $queue = fn (string $event) => DB::table('vuscg_training_qualification_sync')->where(['event_id' => $event, 'target' => 'ip_role']);
     $attempt = fn (string $event) => DB::table('vuscg_training_qualification_sync_attempts')->where('event_id', $event)
         ->orderByDesc('seq')->value('result');
-    $enqueue = static function (string $action, string $qualification = 'ip', string $program = '', string $target = 'ip_role'): string {
+    $enqueue = static function (string $action, string $qualification = 'ip', string $program = '', ?string $target = 'ip_role',
+        string $role = 'command_staff', int $user = 4, array $overrides = []): string {
         static $sequence = 0;
         $event = sprintf('00000000-0000-0000-0000-%012d', ++$sequence);
-        $scope = ['user_id' => 4, 'qualification_id' => $qualification, 'program_id' => $program];
-        DB::table('vuscg_training_qualification_events')->insert($scope + [
-            'event_id' => $event, 'public_pilot_id' => 2075, 'action' => $action, 'effective_date' => '2000-01-01',
-            'reviewer_role' => 'command_staff', 'reviewer_discord_id' => '100000000000000001',
+        $scope = ['user_id' => $user, 'qualification_id' => $qualification, 'program_id' => $program];
+        DB::table('vuscg_training_qualification_events')->insert($scope + $overrides + [
+            'event_id' => $event, 'public_pilot_id' => DB::table('users')->where('id', $user)->value('pilot_id'),
+            'action' => $action, 'effective_date' => '2000-01-01',
+            'reviewer_role' => $role, 'reviewer_discord_id' => '100000000000000001',
         ]);
         DB::table('vuscg_training_qualification_status')->updateOrInsert($scope, [
             'active' => $action === 'grant', 'last_event_id' => $event,
         ]);
-        DB::table('vuscg_training_qualification_sync')->insert([
-            'event_id' => $event, 'target' => $target, 'state' => 'pending', 'next_attempt_at' => '2000-01-01',
-        ]);
+        if ($target !== null) {
+            DB::table('vuscg_training_qualification_sync')->insert([
+                'event_id' => $event, 'target' => $target, 'state' => 'pending', 'next_attempt_at' => '2000-01-01',
+            ]);
+        }
         return $event;
     };
 
@@ -364,5 +384,137 @@ namespace {
     check($attempt($finalAwardRevoke), 'removed_managed', 'Verified mapping resumes the owned-only revocation');
     check($mr()->count(), 0, 'Last scoped revocation removes the integration award');
     check($awards()->count(), 1, 'Unrelated manual award remains');
-    echo "Qualification role cache, ordering and owned award/rating cleanup passed on MySQL {$server->version}.\n";
+    $vipAward = ['user_id' => 4, 'award_id' => 21];
+    $vip = fn () => DB::table('user_awards')->where($vipAward);
+    $vipJob = fn (string $event) => DB::table('vuscg_training_qualification_sync')->where(['event_id' => $event, 'target' => 'award']);
+    $ready = static fn (string $event) => $vipJob($event)->update(['next_attempt_at' => '2000-01-01']);
+    $mapping = ['vip' => ['id' => 21, 'name' => 'VIP Rated'], 'mr' => ['id' => 92, 'name' => 'Fixture MR']];
+    $setting = static function (bool $enabled, array $map) use ($awardConfig): void {
+        config(['vuscg_qualifications' => array_replace($awardConfig, [
+            'vip_award_enabled' => $enabled, 'awards' => json_encode($map, JSON_THROW_ON_ERROR),
+        ])]);
+    };
+    DB::table('awards')->insert(['id' => 21, 'name' => 'VIP Rated']);
+    $setting(false, $mapping);
+    $disabled = $enqueue('grant', 'vip', '', 'award', 'instructor_pilot');
+    $sync();
+    check($vipJob($disabled)->value('state'), 'pending', 'Disabled VIP job remains pending');
+    check((int) $vipJob($disabled)->value('attempts'), 0, 'Disabled VIP job uses no attempts');
+    check($attempt($disabled), null, 'Disabled VIP writes no attempt receipt');
+    check($vip()->count(), 0, 'Disabled VIP grants no award');
+
+    DB::table('user_awards')->insert($vipAward);
+    $setting(true, $mapping);
+    $sync();
+    check($attempt($disabled), 'preserved_existing', 'A verified IP may grant VIP while the existing manual award is preserved');
+    check($vip()->value('vuscg_qualification_owner'), null, 'The worker cannot claim a manual VIP award');
+    $manualRevoke = $enqueue('revoke', 'vip', '', 'award');
+    $sync();
+    check($attempt($manualRevoke), 'preserved_existing', 'Command Staff revocation preserves the manual VIP award');
+    check($vip()->count(), 1, 'Manual VIP award survives revocation');
+    $vip()->delete();
+
+    $olderGrant = $enqueue('grant', 'vip', '', 'award', 'instructor_pilot');
+    $currentRevoke = $enqueue('revoke', 'vip', '', 'award');
+    $badMapping = array_replace($mapping, ['vip' => ['id' => 93, 'name' => 'Other award']]);
+    $setting(true, $badMapping);
+    $sync();
+    check($attempt($olderGrant), 'superseded', 'A stale VIP grant resolves before bad mapping validation');
+    check($attempt($currentRevoke), 'verified_award_id_mismatch', 'The current VIP revoke rejects a different configured award ID');
+    check($vip()->count(), 0, 'The stale VIP grant cannot restore a revoked award');
+    $setting(true, $mapping);
+    $ready($currentRevoke);
+    $sync();
+    check($attempt($currentRevoke), 'already_absent', 'The matching mapping retries the current revocation');
+
+    $olderRevoke = $enqueue('revoke', 'vip', '', 'award');
+    $currentGrant = $enqueue('grant', 'vip', '', 'award', 'instructor_pilot');
+    DB::table('awards')->where('id', 21)->update(['name' => 'Different native award name']);
+    $sync();
+    check($attempt($olderRevoke), 'superseded', 'Old revocation is inert after a newer grant');
+    check($attempt($currentGrant), 'award_mapping_mismatch', 'The worker independently checks the installed award name');
+    check($vip()->count(), 0, 'A native name mismatch has no effect');
+
+    DB::table('awards')->where('id', 21)->update(['name' => 'VIP Rated']);
+    $ready($currentGrant);
+    UserAward::$interruptSave = true;
+    $sync();
+    check($attempt($currentGrant), 'native_database_or_model_error', 'An interruption leaves a durable retry receipt');
+    check($vip()->count(), 0, 'The failed native insert rolls back');
+    check($vipJob($currentGrant)->value('state'), 'retry', 'Interrupted award remains retryable');
+    UserAward::$interruptSave = false;
+    $ready($currentGrant);
+    $sync();
+    $marker = hash('sha256', 'vuscg-qualification-v1:4:vip:award');
+    check($attempt($currentGrant), 'inserted', 'Retry applies the approved VIP award');
+    check($vip()->value('vuscg_qualification_owner'), $marker, 'The existing native ownership marker is used');
+    $sync();
+    check($vip()->count(), 1, 'A completed job does not duplicate the award');
+
+    DB::table('user_awards')->insert($vipAward);
+    $managedRevoke = $enqueue('revoke', 'vip', '', 'award');
+    $sync();
+    check($attempt($managedRevoke), 'removed_managed', 'Command Staff removes exactly the owned VIP award');
+    check($vip()->count(), 1, 'An overlapping manual VIP award survives managed revocation');
+    check($vip()->value('vuscg_qualification_owner'), null, 'Overlapping manual ownership is unchanged');
+    check($awards()->where('award_id', 93)->count(), 1, 'Unrelated native award is unchanged');
+
+    $wrongScope = $enqueue('grant', 'vip', 'rw', 'award');
+    DB::table('user_awards')->insert($vipAward + ['vuscg_qualification_owner' => $marker]);
+    $ambiguousRevoke = $enqueue('revoke', 'vip', '', 'award');
+    $sync();
+    check($attempt($wrongScope), 'invalid_vip_award_target', 'A program-scoped VIP job is rejected');
+    check($attempt($ambiguousRevoke), 'invalid_vip_award_target', 'Ambiguous VIP scope blocks organization-wide removal');
+    check($vip()->where('vuscg_qualification_owner', $marker)->count(), 1, 'The managed award survives an inconsistent ledger');
+    DB::table('vuscg_training_qualification_status')->where('last_event_id', $wrongScope)->delete();
+    $ready($ambiguousRevoke);
+    $sync();
+    check($attempt($ambiguousRevoke), 'removed_managed', 'Retry applies the verified organization-wide revocation');
+    $wrongTarget = $enqueue('grant', 'vip', '', 'ip_role');
+    $sync();
+    check($attempt($wrongTarget), 'invalid_vip_award_target', 'VIP cannot project a native role');
+    check($pivot()->count(), 0, 'No role was created by VIP');
+    $history = $enqueue('grant', 'vip', '', 'award', user: 4, overrides: ['candidate_id' => 10]);
+    $sync();
+    check($attempt($history), 'historical_audit_only', 'Injected historical VIP job stays audit-only');
+    check($vip()->count(), 1, 'Historical VIP does not change the manual association');
+
+    // The preview sees existing decisions with no job, never admits work, and works while the worker gate is paused.
+    DB::table('users')->insert([
+        ['id' => 5, 'pilot_id' => 2076], ['id' => 6, 'pilot_id' => 2077],
+        ['id' => 7, 'pilot_id' => 2078], ['id' => 8, 'pilot_id' => 2079],
+    ]);
+    $reviewGrant = $enqueue('grant', 'vip', '', null, user: 5);
+    $preservedGrant = $enqueue('grant', 'vip', '', null, user: 6);
+    DB::table('user_awards')->insert(['user_id' => 6, 'award_id' => 21]);
+    $reviewRemoval = $enqueue('revoke', 'vip', '', null, user: 7);
+    DB::table('user_awards')->insert(['user_id' => 7, 'award_id' => 21,
+        'vuscg_qualification_owner' => hash('sha256', 'vuscg-qualification-v1:7:vip:award')]);
+    $deletedPilotGrant = $enqueue('grant', 'vip', '', null, user: 8);
+    DB::table('users')->where('id', 8)->update(['deleted_at' => '2000-01-01 00:00:00']);
+    $setting(false, $mapping);
+    $previewSnapshot = static function (): array {
+        $keys = ['user_awards' => 'id', 'role_user' => 'user_id', 'typerating_user' => 'typerating_id',
+            'vuscg_training_qualification_events' => 'event_id', 'vuscg_training_qualification_status' => 'last_event_id',
+            'vuscg_training_qualification_sync' => 'event_id', 'vuscg_training_qualification_sync_attempts' => 'seq'];
+        return array_map(static fn ($table, $key) => DB::table($table)->orderBy($key)->get()
+            ->map(static fn ($row) => (array) $row)->all(), array_keys($keys), array_values($keys));
+    };
+    $beforePreview = $previewSnapshot();
+    $preview = new SyncQualifications();
+    $preview->options = ['preview-vip' => true, 'after-user' => '4'];
+    check($preview->handle(), 0, 'Scoped preview command succeeds with the VIP worker disabled');
+    check(DB::getDefaultConnection(), 'website', 'Preview restores the website connection');
+    check($previewSnapshot(), $beforePreview, 'Preview changes no native associations, decisions, jobs, or receipts');
+    check(count($preview->tables), 1, 'Preview returns one bounded table');
+    [$columns, $rows] = $preview->tables[0];
+    check($columns, ['Native user', 'Current event', 'Decision', 'Native award', 'Award job', 'Review'], 'Preview columns');
+    $reviewReasons = array_column($rows, 5, 1);
+    check($reviewReasons[$reviewGrant] ?? null, 'Needs review to queue grant', 'Review-only missing award is visible');
+    check($reviewReasons[$preservedGrant] ?? null, 'Preserve existing native award', 'Manual award is described without claiming ownership');
+    check($reviewReasons[$reviewRemoval] ?? null, 'Needs review to queue removal', 'Owned award after revocation is visible');
+    check($reviewReasons[$deletedPilotGrant] ?? null, 'Review ledger or native identity mismatch', 'A soft-deleted pilot cannot be proposed for award work');
+    check(isset($reviewReasons[$history]), false, 'Preview honors the native user cursor');
+
+    echo "Qualification role cache, ordering, owned award/rating cleanup and VIP delivery/preview passed on MySQL {$server->version}.\n";
 }

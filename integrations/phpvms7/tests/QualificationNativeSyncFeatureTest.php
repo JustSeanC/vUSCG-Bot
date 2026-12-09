@@ -3,10 +3,13 @@
 namespace Tests\Feature;
 
 use App\Events\AwardAwarded;
+use App\Models\Award;
 use App\Models\User;
 use App\Models\UserAward;
+use App\Notifications\Messages\Broadcast\AwardAwarded as NativeAwardAnnouncement;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Modules\VuscgCustom\Services\NativeSyncDatabase;
 use Tests\TestCase;
@@ -62,6 +65,65 @@ final class QualificationNativeSyncFeatureTest extends TestCase
         } finally {
             DB::rollBack();
         }
+    }
+
+    public function test_vip_award_uses_the_existing_native_announcement_setting(): void
+    {
+        $modelConnection = (new UserAward())->getConnectionName();
+        config([
+            'repository.cache.enabled' => false,
+            'vuscg_qualifications.awards' => '{"vip":{"id":21,"name":"VIP Rated"}}',
+            'vuscg_qualifications.vip_award_enabled' => false,
+        ]);
+        Notification::fake();
+        $events = [];
+        Event::listen(AwardAwarded::class, function (AwardAwarded $event) use (&$events): void {
+            $events[] = $event;
+        });
+        NativeSyncDatabase::run(function () use (&$events, $modelConnection): void {
+            $pivot = fn () => UserAward::query()->where(['user_id' => $this->pilot->id, 'award_id' => 21]);
+            $setting = 'notifications.discord_award_awarded';
+            DB::beginTransaction();
+            try {
+                $this->assertSame('VIP Rated', Award::query()->findOrFail(21)->name);
+                $this->assertFalse($pivot()->exists(), 'Use the dedicated synthetic pilot without the VIP award.');
+                $this->updateSetting($setting, '1');
+                $this->assertTrue(setting($setting));
+                $grant = $this->event('vip', 'grant', 'award', 'instructor_pilot');
+                $this->sync($grant);
+                $this->assertFalse($pivot()->exists());
+                $this->assertDatabaseHas('vuscg_training_qualification_sync', ['event_id' => $grant, 'state' => 'pending']);
+                Notification::assertNothingSent();
+
+                config(['vuscg_qualifications.vip_award_enabled' => true]);
+                $this->sync($grant);
+                $this->sync($grant);
+                $this->assertSame(1, $pivot()->count());
+                $award = $pivot()->firstOrFail();
+                $this->assertNotEmpty($award->vuscg_qualification_owner);
+                $this->assertCount(1, $events);
+                $this->assertEquals($award->id, $events[0]->userAward->id);
+                $this->assertSame($modelConnection, $events[0]->userAward->getConnectionName());
+                Notification::assertCount(1);
+                Notification::assertSentTo($award, NativeAwardAnnouncement::class,
+                    fn (NativeAwardAnnouncement $notice, array $channels) => $channels === ['discord_webhook']
+                        && (string) $notice->toArray($award)['user_id'] === (string) $this->pilot->id);
+
+                $this->sync($this->event('vip', 'revoke', 'award'));
+                $this->assertFalse($pivot()->exists());
+                $this->assertCount(1, $events);
+                Notification::assertCount(1);
+
+                $this->updateSetting($setting, '0');
+                $this->assertFalse(setting($setting, true));
+                $this->sync($this->event('vip', 'grant', 'award', 'instructor_pilot'));
+                $this->assertSame(1, $pivot()->count());
+                $this->assertCount(2, $events);
+                Notification::assertCount(1);
+            } finally {
+                DB::rollBack();
+            }
+        });
     }
 
     public function test_ip_role_requires_enabled_mapping_and_removes_only_owned_role(): void
@@ -129,7 +191,7 @@ final class QualificationNativeSyncFeatureTest extends TestCase
         $this->artisan('vuscg:sync-qualifications', ['--event' => $id])->assertExitCode(0);
     }
 
-    private function event(string $qualification, string $action, string $target): string
+    private function event(string $qualification, string $action, string $target, string $role = 'command_staff'): string
     {
         $id = (string) Str::uuid();
         $identity = ['user_id' => $this->pilot->id, 'qualification_id' => $qualification, 'program_id' => ''];
@@ -137,7 +199,7 @@ final class QualificationNativeSyncFeatureTest extends TestCase
             'event_id' => $id, 'public_pilot_id' => $this->pilot->pilot_id, 'action' => $action,
             'effective_date' => DB::raw('UTC_DATE()'), 'reviewer_user_id' => $this->pilot->id,
             'reviewer_pilot_id' => $this->pilot->pilot_id, 'reviewer_discord_id' => '123456789012345678',
-            'reviewer_role' => 'command_staff', 'reason' => 'Automated staging fixture',
+            'reviewer_role' => $role, 'reason' => 'Automated staging fixture',
             'created_at' => DB::raw('UTC_TIMESTAMP()'), 'interaction_id' => (string) random_int(100000000000000000, 999999999999999999),
         ]);
         DB::table('vuscg_training_qualification_status')->updateOrInsert($identity, [

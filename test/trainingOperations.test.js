@@ -245,7 +245,13 @@ test('invalid PIREP messages and an acceptance change at commit fail safely', as
   assert.match(h.renders.at(-1).content, /submitted PIREP/);
 });
 
-test('the dashboard filters grants by role and confirms VIP through the existing audit service', async t => {
+test('the dashboard filters grants by role and previews separate VIP award delivery', async t => {
+  const previousVip = process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED;
+  process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED = 'true';
+  t.after(() => {
+    if (previousVip === undefined) delete process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED;
+    else process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED = previousVip;
+  });
   const h = harness('manage');
   setup(t, h);
   t.mock.method(qualifications, 'catalog', async () => [
@@ -269,7 +275,7 @@ test('the dashboard filters grants by role and confirms VIP through the existing
   await h.pick('VIP');
   await h.click('Add Audit Reason');
   await h.submit({ note: 'Reviewed' });
-  assert.match(h.embed().description, /recorded locally/);
+  assert.match(h.embed().description, /native VIP Rated award update will be queued for separate delivery/);
   await h.click('Grant Qualification');
   assert.equal(committed.mock.calls.length, 1);
   assert.match(h.renders.at(-1).content, /audit-id/);

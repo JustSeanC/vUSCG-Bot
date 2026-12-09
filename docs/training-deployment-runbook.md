@@ -140,3 +140,56 @@ If any competing writer fails the check, keep the bridge gate closed. An exclusi
 2. Smoke-test correct registration, audit visibility, account linkage, private access, CGAS and normal rank behavior. Observe native award/rating/permission checks for approved test pilots and reconcile audit evidence. Validate PIREP accounting from authorized observations. Monitor queue backlog, retries, Discord rate limits, unexpected side effects and native logs.
 3. For immediate shutdown, stop the bot and qualification scheduler, set graduation and award/rating/IP flags false, and keep bridge decisions false. Refresh Laravel configuration and reload or drain old workers. Disable decision ingress if needed. Verify effects have stopped, retain queues, cached PIREP message references and audit data, and reconcile in-flight jobs.
 4. For rollback, restore the reviewed previous bot and module/config files, then register the previous command payload with workers and legacy promotion disabled until the overlap risk is addressed. Preserve schemas, marker columns, qualification history and backups. Fetch native effect evidence for partly delivered jobs and resolve with Command Staff. Preserve replay nonces through their retention window. Require an approved restoration plan before dropping columns, discarding history, restoring an old database snapshot or reactivating the legacy writer.
+## I02 · VIP advanced training and native award delivery
+
+VIP is advanced training. A current Rotary Wing or Fixed Wing Mission Ready
+qualification is required to enroll, resume, repeat instruction or reopen VIP
+training. A valid track backed by the authoritative qualification ledger, or by
+the established legacy rank and exact native track rating, is sufficient.
+Stage Zero does not substitute for Mission Ready. Guild commands delegated to
+Operations Center use its existing managed training writer. The compatible
+bot also checks this prerequisite in the existing unmanaged enrollment
+transaction. Confirm that no older direct Discord writer can still enroll
+unmanaged VIP trainees before relying on this policy.
+
+Verify the bot's existing native reads for the ledger, users, ranks,
+typeratings and typerating_user. Use the same existing
+VUSCG_TYPE_RATING_CODE_COLUMN (type or code) as Crew Center. No runtime grant
+changes are included. For an existing enrollment without verified current
+Mission Ready, use the Operations Center read-only
+oc:training-admission:preview-vip command before a separate authorized review.
+Existing VIP qualifications and native credit remain intact.
+
+VIP continues to be an organization-wide Training Manager decision. Newly committed,
+non-import decisions may queue the existing native award job when the bot process
+has `VUSCG_VIP_AWARD_OUTBOX_ENABLED=true`. PHP applies it only when both
+`VUSCG_QUALIFICATION_SYNC_ENABLED` and `VUSCG_VIP_AWARD_SYNC_ENABLED` are enabled.
+The two new controls default to off. Add the `vip_award_enabled` key to the
+installed qualification config when updating it. The package preserves an
+existing configuration file.
+
+Before authorizing delivery, verify the configured award mapping is unique and
+uses the native ID 21 and exact name VIP Rated. Verify the existing writer,
+ownership marker and allowed roles. The normal native award event and its
+installed notification settings apply on insert. I02 adds no VIP Discord role,
+training notice or type-rating mapping. Review the existing native announcement
+destination in the installed configuration before enabling delivery.
+
+Use this command to review existing current VIP decisions in the approved
+phpVMS checkout. It does not write even when delivery is enabled and requires no
+VIP gate changes. The output contains native IDs and should stay in protected
+operational evidence.
+
+    php artisan vuscg:sync-qualifications --preview-vip
+
+Use the printed `--after-user` cursor for subsequent pages. A missing job is
+a reconciliation item for staff. Historical imports stay audit-only, and
+unmarked native awards are preserved. Use neither a normal worker run nor
+`--event` as a preview or a way to backfill an absent job.
+
+Use the verified companion PHP worker before separately enabling bot enqueue.
+An older PHP worker may process a queued Command Staff VIP job using its
+existing global award switch. Before reverting to such a worker, pause enqueue
+and stop or drain every older native invocation path, including manual runs.
+Review pending VIP jobs and managed markers with Command Staff. Do not delete
+outbox records, rewrite decision history or remove manual awards to roll back.

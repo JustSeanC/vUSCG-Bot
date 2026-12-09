@@ -90,6 +90,7 @@ async function execute(ctx) {
       `Reviewer C${actor.pilotId}`,
       change.graduateDiscordId && `Graduation will queue native award, rating, rank, and Discord updates for verified Discord ID ${change.graduateDiscordId}.`,
       change.qualification === 'mr' && change.action === 'revoke' && 'Review existing rank and Discord roles separately. This revocation does not change them.',
+      qualifications.vipAwardDeliveryDescription(change),
       change.source && `Audit-only historical entry. Source: ${safe(change.source.provenance.dataset)}/${safe(change.source.provenance.sourceId)}\nReview: ${safe(change.source.provenance.review)}`,
       change.reason && `Reason: ${safe(change.reason)}`,
     ].filter(Boolean).join('\n'));

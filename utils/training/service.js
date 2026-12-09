@@ -4,6 +4,7 @@ const { readReport, reportState, PIREP_STATE } = require('../pirepEvidence');
 const { resolvePilot } = require('../pilotStats');
 const { requireTrainingIntegrity } = require('./schema');
 const { enrollmentStatus } = require('./programPolicy');
+const { requireEnrollmentAdmission } = require('./enrollmentAdmission');
 const { managedEvaluationError, isManagedEvaluationFence } = require('./coveredReview');
 const { TrainingError, pilotNumber, code, snowflake, recordId, text, evaluation } = require('./validation');
 
@@ -110,7 +111,7 @@ async function previewEvaluation(db, pilotId, input) {
 }
 
 // Call with the user's primary row locked. This shares lock ordering with native delivery.
-async function writeEnrollment(connection, { userId, programId, active, actor, expectedVersion }) {
+async function writeEnrollment(connection, { userId, programId, active, actor, expectedVersion, repeat = false }) {
   const discordId = snowflake(actor.discordId);
   const instructor = pilotNumber(actor.pilotId);
   const program = await getProgram(connection, programId, true);
@@ -119,6 +120,7 @@ async function writeEnrollment(connection, { userId, programId, active, actor, e
     throw new TrainingError('The enrollment changed after you opened this form. Review its current status.');
   }
   if (existing?.completion_qualification_event_id) throw new TrainingError('This enrollment is completed. Use Reopen Training in /pilot manage.');
+  if (active && (!existing?.active || repeat)) await requireEnrollmentAdmission(connection, userId, program.program_id);
   if (!existing) {
     if (!active) throw new TrainingError('This pilot has no enrollment in that program to pause.');
     await connection.execute(`INSERT INTO vuscg_training_enrollments

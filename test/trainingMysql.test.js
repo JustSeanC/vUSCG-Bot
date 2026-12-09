@@ -432,9 +432,11 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     await assert.rejects(db.execute(eventInsert, ['ip', 'revoke', actor.discordId, 'command_staff', '  ', actor.discordId]), integrityError);
     assert.equal((await db.query('SELECT COUNT(*) AS total FROM vuscg_training_qualification_events'))[0][0].total, 0);
     await db.query(`
-      ALTER TABLE users ADD rank_id INT NOT NULL DEFAULT 12;
+      ALTER TABLE users ADD rank_id INT NOT NULL DEFAULT 12, ADD deleted_at DATETIME NULL;
       CREATE TABLE ranks (id INT PRIMARY KEY, name VARCHAR(80));
       INSERT INTO ranks VALUES (13, 'LTJG');
+      CREATE TABLE typeratings (id INT UNSIGNED PRIMARY KEY, type VARCHAR(16), active BOOLEAN NOT NULL);
+      INSERT INTO typeratings VALUES (100, 'HELI_USCG', TRUE), (101, 'FW_CG', TRUE);
       INSERT INTO users (id, pilot_id, name, flight_time) VALUES (50, 55, 'Command Reviewer', 0);
       INSERT INTO discord_links VALUES ('100000000000000325', 3250), ('100000000000000055', 55);
     `);
@@ -974,8 +976,15 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
 
   await t.test('migration 009 preserves audit history and enforces VIP authorization and scope', async tt => {
     const previousGuild = process.env.GUILD_ID;
+    const previousVip = process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED;
     process.env.GUILD_ID = '123456789012348888';
-    tt.after(() => { if (previousGuild === undefined) delete process.env.GUILD_ID; else process.env.GUILD_ID = previousGuild; });
+    delete process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED;
+    tt.after(() => {
+      if (previousGuild === undefined) delete process.env.GUILD_ID;
+      else process.env.GUILD_ID = previousGuild;
+      if (previousVip === undefined) delete process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED;
+      else process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED = previousVip;
+    });
     const [[before]] = await db.query('SELECT COUNT(*) AS count FROM vuscg_training_qualification_events');
     await assert.rejects(requireTrainingIntegrity(db, { qualifications: true, vip: true }), /require|migration/);
     const migration = await phaseSql('009_training_vip.sql');
@@ -1002,8 +1011,13 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal(outbox.count, 0);
     const revoked = { ...(await change('revoke')), expectedEventId: receipt.id };
     await assert.rejects(qualifications.commitChange(db, revoked, instructor, request(instructor, '02')), /require Command Staff/);
-    await qualifications.commitChange(db, revoked, command, request(command, '03'));
+    const revokeReceipt = await qualifications.commitChange(db, revoked, command, request(command, '03'));
     await assert.rejects(qualifications.commitChange(db, grant, instructor, request(instructor, '04')), /changed after/);
+    process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED = 'true';
+    assert.deepEqual(await qualifications.commitChange(db, grant, instructor, request(instructor, '01')), replay);
+    const [[historicalOutbox]] = await db.execute('SELECT COUNT(*) AS count FROM vuscg_training_qualification_sync WHERE event_id IN (?, ?)',
+      [receipt.id, revokeReceipt.id]);
+    assert.equal(historicalOutbox.count, 0, 'Enabling the queue does not backfill previously recorded decisions');
     assert.ok((await qualifications.history(db, target.id, 50, 0)).some(row => row.name === 'VIP' && row.action === 'revoke'));
 
     const insert = (action, role, program, code, number, reason = 'Reviewed') => db.execute(`INSERT INTO vuscg_training_qualification_events
@@ -1016,6 +1030,86 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     await assert.rejects(insert('grant', 'command_staff', 'rw', 'vip', '06'), { code: denied });
     await assert.rejects(insert('grant', 'instructor_pilot', '', 'ip', '07'), { code: denied });
     await assert.rejects(insert('revoke', 'command_staff', '', 'vip', '08', ''), { code: denied });
+  });
+
+  await t.test('enabled VIP outbox queues one award per authorized new decision and rolls back atomically', async tt => {
+    const previousVip = process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED;
+    process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED = 'true';
+    tt.after(() => {
+      if (previousVip === undefined) delete process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED;
+      else process.env.VUSCG_VIP_AWARD_OUTBOX_ENABLED = previousVip;
+    });
+    const instructor = { id: '30', role: 'instructor_pilot', discordId: '123456789012345678', pilotId: '11' };
+    const command = { ...instructor, role: 'command_staff' };
+    const request = (reviewer, suffix) => ({ requestId: `2751000000000000${suffix}`, authorizeActor: async () => reviewer,
+      verifyIdentity: async () => true });
+    await db.query(`INSERT INTO users (id,pilot_id,name) VALUES
+      (5620,5620,'Live VIP fixture'), (5621,5621,'Rollback VIP fixture'), (5622,5622,'Historical VIP fixture')`);
+    const preview = (pilotId, action) => qualifications.preview(db, {
+      pilotId, action, qualification: 'vip', reason: 'Verified fixture decision',
+    });
+    const targets = async id => (await db.execute('SELECT target FROM vuscg_training_qualification_sync WHERE event_id=?', [id]))[0]
+      .map(job => job.target);
+
+    const grant = await preview(5620, 'grant');
+    const grantRequests = [request(instructor, '01'), request(instructor, '02')];
+    const competing = await Promise.allSettled(grantRequests.map(input => qualifications.commitChange(db, grant, instructor, input)));
+    const won = competing.findIndex(outcome => outcome.status === 'fulfilled');
+    assert.ok(won >= 0);
+    const grantId = competing[won].value.id;
+    assert.equal(competing[won].value.created, true);
+    assert.equal(competing[1 - won].status, 'rejected');
+    assert.match(competing[1 - won].reason.message, /already active|changed after/);
+    assert.deepEqual(await targets(grantId), ['award']);
+    assert.deepEqual(await qualifications.commitChange(db, grant, instructor, grantRequests[won]), { id: grantId, created: false });
+    assert.deepEqual(await targets(grantId), ['award']);
+    const revoked = await preview(5620, 'revoke');
+    await assert.rejects(qualifications.commitChange(db, revoked, instructor, request(instructor, '03')), /require Command Staff/);
+    const { id: revokeId } = await qualifications.commitChange(db, revoked, command, request(command, '04'));
+    assert.deepEqual(await targets(revokeId), ['award']);
+    assert.deepEqual((await qualifications.history(db, '5620', 10, 0)).map(event => event.action).sort(), ['grant', 'revoke']);
+
+    await db.execute('UPDATE users SET rank_id=13 WHERE id=5621');
+    await db.execute('INSERT INTO typerating_user (user_id,typerating_id) VALUES (5621,100)');
+    await training.setEnrollment(db, { userId: '5621', programId: 'vip', active: true, actor: instructor });
+    const failedGrant = await preview(5621, 'grant');
+    const interruptedRequest = request(instructor, '05');
+    let failedEventId;
+    const interrupt = { execute: db.execute.bind(db), async getConnection() {
+      const real = await db.getConnection();
+      return new Proxy(real, { get(resource, key) {
+        if (key === 'execute') return async (query, params) => {
+          const result = await resource.execute(query, params);
+          if (query.startsWith('INSERT INTO vuscg_training_qualification_sync')) {
+            failedEventId = params[0];
+            throw new Error('fixture failure after award queue insertion');
+          }
+          return result;
+        };
+        const value = resource[key];
+        return typeof value === 'function' ? value.bind(resource) : value;
+      } });
+    } };
+    await assert.rejects(qualifications.commitChange(interrupt, failedGrant, instructor, interruptedRequest),
+      /fixture failure after award queue insertion/);
+    assert.ok(failedEventId);
+    assert.deepEqual(await targets(failedEventId), []);
+    assert.equal(await qualifications.state(db, '5621', 'vip', ''), undefined);
+    assert.deepEqual(await qualifications.history(db, '5621', 10, 0), []);
+    const vipEnrollment = (await operations.enrollments(db, '5621')).find(entry => entry.id === 'vip');
+    assert.equal(vipEnrollment.status, 'active');
+    assert.equal(vipEnrollment.completion_qualification_event_id, null);
+
+    const [staged] = await importQualifications(db, [{ source_id: 'historical-vip', pilot_id: 5622,
+      qualification_id: 'vip', tracker_label: 'VIP', flag: 'YES', date: '2025-11-20', review: 'Reviewed fixture evidence',
+    }], { dataset: 'i02-fixture', stage: true });
+    assert.equal(staged.status, 'staged');
+    const historical = await qualifications.preview(db, { candidateId: staged.candidateId, reason: 'Verified staff review' });
+    const { id: historicalId } = await qualifications.commitChange(db, historical, command, request(command, '06'));
+    assert.deepEqual(await targets(historicalId), []);
+    const [audit] = await qualifications.history(db, '5622', 10, 0);
+    assert.equal(audit.candidate_id, staged.candidateId);
+    assert.equal(audit.delivery, null);
   });
 
   await t.test('roster and operations use bounded SQL pages and reject stale enrollment changes', async () => {
@@ -1167,6 +1261,92 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.ok(!(await reconciliation.candidates(db, target.pilot_id)).some(row => row.program_id === 'dlq'));
   });
 
+  await t.test('VIP starts, resumes and reopenings require current scoped Mission Ready evidence', async tt => {
+    const staff = { ...actor, id: '30', pilotId: '11', role: 'instructor_pilot' };
+    const command = { ...staff, role: 'command_staff' };
+    const trainee = '260000000000005702';
+    let sequence = 0;
+    const request = () => '2600000000000058' + String(++sequence).padStart(2, '0');
+    const auth = reviewer => ({ requestId: request(), authorizeActor: async () => reviewer,
+      verifyIdentity: async () => true });
+    const enroll = userId => training.setEnrollment(db, { userId, programId: 'vip', active: true, actor: staff });
+    const held = /VIP training requires a current Rotary Wing or Fixed Wing Mission Ready qualification/;
+    const priorGuild = process.env.GUILD_ID;
+    process.env.GUILD_ID = '123456789012348888';
+    tt.after(() => {
+      if (priorGuild === undefined) delete process.env.GUILD_ID;
+      else process.env.GUILD_ID = priorGuild;
+    });
+    await db.query(`INSERT INTO users (id,pilot_id,name,rank_id) VALUES
+      (5701,5701,'Stage Zero only',12), (5702,5702,'Legacy track evidence',13), (5703,5703,'Historical MR only',12),
+      (5704,5704,'Current Fixed Wing MR',12), (5705,5705,'Rank without rating',13), (5706,5706,'Rating without rank',12)`);
+    await db.execute('INSERT INTO discord_links VALUES (?,5702)', [trainee]);
+    await db.execute(`INSERT INTO vuscg_training_enrollments
+      (user_id,program_id,active,created_at,updated_at,created_by_discord_id,created_by_pilot_id,updated_by_discord_id,updated_by_pilot_id)
+      VALUES (5701,'stage-zero',FALSE,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,11,?,11)`, [staff.discordId, staff.discordId]);
+    await db.execute('INSERT INTO typerating_user (user_id,typerating_id) VALUES (5702,100), (5706,100)');
+
+    for (const id of ['5701', '5705', '5706']) await assert.rejects(enroll(id), held);
+    for (const programId of ['dlq', 'hitron', 'blackjack', 'mq9']) {
+      assert.equal((await training.setEnrollment(db, { userId: '5701', programId, active: true, actor: staff })).kind, 'start');
+    }
+
+    const [candidate] = await importQualifications(db, [{ source_id: 'historical-mr-vip-admission', pilot_id: 5703,
+      qualification_id: 'mr', program: 'fw', tracker_label: 'MR', flag: 'YES', date: '2025-11-20', review: 'Historical evidence',
+    }], { dataset: 'i02-vip-admission', stage: true });
+    assert.equal(candidate.status, 'staged');
+    const historical = await qualifications.preview(db, { candidateId: candidate.candidateId, reason: 'Verified historical record' });
+    await qualifications.commitChange(db, historical, staff, auth(staff));
+    await assert.rejects(enroll('5703'), held);
+
+    async function scopedDecision(userId, track, action, offset) {
+      await db.execute(`INSERT INTO vuscg_training_qualification_events
+        (event_id,user_id,public_pilot_id,qualification_id,program_id,action,effective_date,reviewer_user_id,reviewer_pilot_id,
+         reviewer_discord_id,reviewer_role,reason,created_at,interaction_id)
+        VALUES (UUID(),?,?,'mr',?,?,UTC_DATE(),30,11,?,'command_staff','Reviewed fixture',DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ? SECOND),?)`,
+      [userId, userId, track, action, command.discordId, offset, request()]);
+      const [[event]] = await db.execute(`SELECT event_id FROM vuscg_training_qualification_events
+        WHERE user_id=? AND qualification_id='mr' AND program_id=? ORDER BY created_at DESC, event_id DESC LIMIT 1`, [userId, track]);
+      await db.execute(`INSERT INTO vuscg_training_qualification_status (user_id,qualification_id,program_id,active,last_event_id)
+        VALUES (?,'mr',?,?,?) ON DUPLICATE KEY UPDATE active=VALUES(active),last_event_id=VALUES(last_event_id)`,
+      [userId, track, action === 'grant', event.event_id]);
+    }
+
+    await scopedDecision(5704, 'fw', 'grant', -10);
+    assert.equal((await enroll('5704')).kind, 'start');
+
+    const pilot = await training.findPilot(db, '5702');
+    const input = { source: 'enrollment', pilot, programId: 'vip', interactionId: request(),
+      guildId: process.env.GUILD_ID, traineeDiscordId: trainee, active: true };
+    const initial = await operations.commitInstruction(db, staff, input);
+    assert.equal(initial.kind, 'start');
+    assert.equal(initial.rating_state, null);
+    await scopedDecision(5702, 'rw', 'revoke', -5);
+    assert.equal((await operations.commitInstruction(db, staff, input)).event_id, initial.event_id,
+      'The exact previous receipt survives a later loss of eligibility');
+    assert.equal((await enroll('5702')).kind, 'unchanged', 'An active historical enrollment remains visible and unchanged');
+    await assert.rejects(operations.commitInstruction(db, staff, { ...input, interactionId: request(), repeat: true }), held);
+    await training.setEnrollment(db, { userId: pilot.id, programId: 'vip', active: false, actor: command });
+    await assert.rejects(enroll(pilot.id), held);
+
+    await db.execute("INSERT INTO typerating_user (user_id,typerating_id) VALUES (5702,101)");
+    assert.equal((await enroll(pilot.id)).kind, 'resume', 'The other independently verified track may satisfy the gate');
+    const grant = await qualifications.preview(db, { pilotId: pilot.pilot_id, qualification: 'vip',
+      action: 'grant', reason: 'Reviewed successful training fixture' });
+    const receipt = await qualifications.commitChange(db, grant, staff, auth(staff));
+    const completed = await training.enrollment(db, pilot.id, 'vip');
+    assert.equal(completed.completion_qualification_event_id, receipt.id);
+    await db.execute('DELETE FROM typerating_user WHERE user_id=5702 AND typerating_id=101');
+    const reopen = { pilot, programId: 'vip', qualificationEvent: receipt.id, expectedVersion: completed.version,
+      actor: staff, reason: 'Recurrent training fixture', requestId: request() };
+    await assert.rejects(lifecycle.reopenEnrollment(db, reopen), held);
+    assert.equal((await training.enrollment(db, pilot.id, 'vip')).completion_qualification_event_id, receipt.id);
+    await scopedDecision(5702, 'fw', 'grant', -1);
+    const reopened = await lifecycle.reopenEnrollment(db, reopen);
+    assert.equal(await lifecycle.reopenEnrollment(db, reopen), reopened);
+    assert.equal((await training.enrollment(db, pilot.id, 'vip')).active, 1);
+  });
+
   await t.test('reviewed historical reconciliation leaves paused, unrelated and changed enrollment rows alone', async () => {
     const staff = { ...actor, id: '30', pilotId: '11', role: 'instructor_pilot' };
     const target = { id: '5110', pilot_id: 5310 };
@@ -1176,10 +1356,14 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
       vip: '057afddd-4c6f-4a84-9e71-a16125195ab2',
       hitron: '057afddd-4c6f-4a84-9e71-a16125195ab3',
     };
-    for (const programId of ['fw', 'rw', 'vip', 'hitron']) {
+    for (const programId of ['fw', 'rw', 'hitron']) {
       await training.setEnrollment(db, { userId: target.id, programId, active: true, actor: staff });
     }
     await training.setEnrollment(db, { userId: target.id, programId: 'hitron', active: false, actor: staff });
+    // This row predates the VIP admissions requirement. No fixture approval should be inferred.
+    await db.execute(`INSERT INTO vuscg_training_enrollments
+      (user_id,program_id,active,created_at,updated_at,created_by_discord_id,created_by_pilot_id,updated_by_discord_id,updated_by_pilot_id)
+      VALUES (5110,'vip',TRUE,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,11,?,11)`, [staff.discordId, staff.discordId]);
     for (const [i, [program, event]] of Object.entries(eventIds).entries()) {
       const [qualification, scope] = program === 'fw' ? ['mr', 'fw'] : [program, ''];
       // Historical grants predate this service and lack a lifecycle record.

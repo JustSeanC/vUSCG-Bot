@@ -75,4 +75,32 @@ rejects(fn () => Plan::target($event, 'type_rating', $settings), 'unmapped_type_
 $event->qualification_id = 'mq9';
 same(Plan::target($event, 'type_rating', $settings), ['qualified' => 'UAV', 'trainee' => null]);
 
-echo "Native qualification mapping, ownership, and IP restrictions passed.\n";
+$vip = (object) ['action' => 'grant', 'qualification_id' => 'vip', 'program_id' => '',
+    'reviewer_role' => 'instructor_pilot', 'reviewer_discord_id' => '123456789012345678', 'user_id' => '16'];
+$vipSettings = ['awards' => '{"vip":{"id":21,"name":"VIP Rated"}}'];
+rejects(fn () => Plan::target($vip, 'award', $vipSettings), 'vip_award_disabled');
+$vipSettings['vip_award_enabled'] = true;
+same(Plan::target($vip, 'award', $vipSettings), ['id' => '21', 'name' => 'VIP Rated']);
+foreach (['ip_role', 'type_rating', 'graduation'] as $target) {
+    rejects(fn () => Plan::target($vip, $target, $vipSettings), 'invalid_vip_award_target');
+}
+$vip->program_id = 'rw';
+rejects(fn () => Plan::target($vip, 'award', $vipSettings), 'invalid_vip_award_target');
+$vip->program_id = '';
+$vip->action = 'revoke';
+rejects(fn () => Plan::target($vip, 'award', $vipSettings), 'unauthorized_event');
+$vip->reviewer_role = 'command_staff';
+same(Plan::target($vip, 'award', $vipSettings), ['id' => '21', 'name' => 'VIP Rated']);
+$vip->reviewer_discord_id = '';
+rejects(fn () => Plan::target($vip, 'award', $vipSettings), 'unauthorized_event');
+$vip->reviewer_discord_id = '123456789012345678';
+foreach ([
+    '{"vip":{"id":22,"name":"VIP Rated"}}' => 'verified_award_id_mismatch',
+    '{"vip":{"id":21,"name":"VIP rated"}}' => 'verified_vip_award_name_mismatch',
+    '{"vip":{"id":21,"name":"VIP Rated"},"mr":{"id":21,"name":"Duplicate"}}' => 'nonunique_award_mapping',
+] as $awards => $error) {
+    rejects(fn () => Plan::target($vip, 'award', array_replace($vipSettings, ['awards' => $awards])), $error);
+}
+same(Plan::marker($vip, 'award'), hash('sha256', 'vuscg-qualification-v1:16:vip:award'));
+
+echo "Native qualification mapping, ownership, IP restrictions, and VIP award-only checks passed.\n";

@@ -13,9 +13,18 @@ final class QualificationNativePlan
         $validAction = in_array($event->action, ['grant', 'revoke'], true);
         $allowed = $event->reviewer_role === 'command_staff' ||
             ($event->reviewer_role === 'instructor_pilot' && $event->action === 'grant'
-                && in_array($event->qualification_id, ['mr', 'dlq', 'hitron', 'blackjack', 'mq9'], true));
+                && in_array($event->qualification_id, ['mr', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip'], true));
         if (!$validAction || !$allowed || !$event->reviewer_discord_id) {
             throw new DomainException('unauthorized_event');
+        }
+
+        if ($event->qualification_id === 'vip') {
+            if ($target !== 'award' || $event->program_id !== '') {
+                throw new DomainException('invalid_vip_award_target');
+            }
+            if (($settings['vip_award_enabled'] ?? false) !== true) {
+                throw new DomainException('vip_award_disabled');
+            }
         }
 
         if ($target === 'ip_role') {
@@ -41,6 +50,11 @@ final class QualificationNativePlan
             throw new DomainException('invalid_target');
         }
 
+        return self::awardMapping($event->qualification_id, $settings);
+    }
+
+    public static function awardMapping(string $qualification, array $settings): array
+    {
         try {
             $awards = json_decode($settings['awards'] ?? '{}', true, 8, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
@@ -57,10 +71,13 @@ final class QualificationNativePlan
             }
             $nativeIds[$map['id']] = true;
         }
-        $mapped = self::mapping($awards[$event->qualification_id] ?? null);
-        $fixed = ['hitron' => '7', 'blackjack' => '8'];
-        if (isset($fixed[$event->qualification_id]) && $mapped['id'] !== $fixed[$event->qualification_id]) {
+        $mapped = self::mapping($awards[$qualification] ?? null);
+        $fixed = ['hitron' => '7', 'blackjack' => '8', 'vip' => '21'];
+        if (isset($fixed[$qualification]) && $mapped['id'] !== $fixed[$qualification]) {
             throw new DomainException('verified_award_id_mismatch');
+        }
+        if ($qualification === 'vip' && $mapped['name'] !== 'VIP Rated') {
+            throw new DomainException('verified_vip_award_name_mismatch');
         }
         return $mapped;
     }

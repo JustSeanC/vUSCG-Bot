@@ -154,7 +154,7 @@ async function reviewAward(state, item, reason, back) {
     change.reason && `Reason: ${safe(change.reason)}`,
     change.action === 'grant' && programForQualification(change.qualification, change.program) &&
       'The matching enrollment will be completed if one exists.',
-    change.qualification === 'vip' ? 'VIP is recorded locally with an audit event.' :
+    change.qualification === 'vip' ? quals.vipAwardDeliveryDescription(change) :
       'Native awards, ratings, roles, and graduation are subject to their separate delivery controls.',
   ].filter(Boolean).join('\n'));
   const view = screen(state, embed, { back: () => awardDetails(state, item, back) });

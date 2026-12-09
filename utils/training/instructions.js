@@ -54,7 +54,7 @@ async function saveInstruction(db, input) {
       let label;
       if (program) {
         const result = await writeEnrollment(connection, { userId: current.id, programId: program, active, actor,
-          expectedVersion: input.expectedVersion });
+          expectedVersion: input.expectedVersion, repeat });
         kind = result.kind === 'unchanged' && active && repeat ? 'instruction' : result.kind;
         if (kind === 'unchanged' && note) throw new TrainingError('The enrollment is already active. Use repeat:true to send a new note and materials.');
         label = result.program.name;

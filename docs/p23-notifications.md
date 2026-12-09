@@ -1,6 +1,6 @@
 # P23 · Operations Center notification worker
 
-`main` includes the deployed baseline `676187a741d3d2398ad2877d9caf19d971a624c9` by fast-forward. The previous branch, `codex/r06b-operational-reliability`, is retained. The existing native bridge, manual filing, pending PIREP review, training and role synchronization use their original paths.
+`main` includes the deployed baseline `676187a741d3d2398ad2877d9caf19d971a624c9` by fast-forward. The original R06B source remains reachable from both shared bot branches. [Exact R06B source](https://github.com/JustSeanC/vUSCG-Bot/commit/676187a741d3d2398ad2877d9caf19d971a624c9) The existing native bridge, manual filing, pending PIREP review, training and role synchronization use their original paths.
 
 The existing bot can use a dedicated signed HTTP scope for Crew Center communications. Configure `OC_NOTICE_WORKER_ENABLED`, `OC_NOTICE_ORIGIN`, `OC_NOTICE_ENVIRONMENT` and a dedicated `OC_NOTICE_SERVICE_SECRET` through the existing protected deployment mechanism during a separately authorized rollout. Use the installed guild identity from `GUILD_ID`. The worker is off by default. The PHP service also has separate settings for source admission and dispatch. Use distinct service credentials, origins and guilds for the isolated test and live environments. A standard development push does not deploy or start the bot.
 
@@ -15,8 +15,7 @@ Use the existing Node 22 and MySQL fixture scripts and the signed service mock t
 ## UI05 / FB-048: edit the original public ferry announcement
 
 [UI05](https://github.com/JustSeanC/vUSCG-Operations-Center/issues/7) assigns a
-compatible companion worker on `fix/v0.6.0-ui05-notices`, starting from
-`dev-0.6.0` at `9851399534b216eb08f498ca35f8fd9f18adbdc7`. This addition uses
+compatible companion worker from the shared training baseline. [Exact contributor head a86abd7](https://github.com/JustSeanC/vUSCG-Bot/commit/a86abd7ed4402ac15c8f3f62b7c01ad5ba0e58ae) This addition uses
 the existing signed notification scope and outbox. It introduces no bot command,
 database grant, token, deployment, or production activation.
 

@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const { first, transaction, findPilot, enrollment, getProgram } = require('./service');
 const { programForQualification, instructorProgram } = require('./programPolicy');
+const { requireEnrollmentAdmission } = require('./enrollmentAdmission');
 const { TrainingError, code, recordId, text, snowflake, pilotNumber } = require('./validation');
 
 async function completeEnrollment(connection, { userId, programId, qualificationEvent, actor, origin = 'grant', reason = '' }) {
@@ -53,6 +54,7 @@ async function reopenEnrollment(db, { pilot, programId, qualificationEvent, expe
       if (current?.completion_qualification_event_id !== completedBy || current.version !== expectedVersion) {
         throw new TrainingError('This enrollment changed. Review its current status before reopening.');
       }
+      await requireEnrollmentAdmission(connection, pilot.id, program);
       const id = randomUUID();
       await connection.execute(`INSERT INTO vuscg_training_enrollment_events
         (event_id,user_id,program_id,qualification_event_id,action,origin,actor_discord_id,actor_pilot_id,request_id,reason,created_at)

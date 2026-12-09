@@ -1,11 +1,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { canChange, authorize } = require('../utils/training/qualifications');
+const { canChange, authorize, vipAwardOutboxEnabled, vipAwardDeliveryDescription } = require('../utils/training/qualifications');
 const { followupDays, dateRange } = require('../utils/training/dashboard');
 const { updateDiscord } = require('../utils/training/graduation');
 
 test('instructors can grant each operational qualification, and only Command Staff can grant IP or revoke', () => {
-  for (const code of ['mr', 'dlq', 'hitron', 'blackjack', 'mq9', 'ip']) {
+  for (const code of ['mr', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip', 'ip']) {
     assert.equal(canChange('instructor_pilot', 'grant', code), code !== 'ip');
     assert.equal(canChange('instructor_pilot', 'revoke', code), false);
     assert.equal(canChange('command_staff', 'grant', code), true);
@@ -13,6 +13,30 @@ test('instructors can grant each operational qualification, and only Command Sta
     assert.equal(canChange(null, 'grant', code), false);
   }
   assert.equal(canChange('instructor_pilot', 'grant', 'custom'), false);
+});
+
+test('VIP award queue requires explicit enablement and confirmation distinguishes the pending projection', t => {
+  const key = 'VUSCG_VIP_AWARD_OUTBOX_ENABLED';
+  const original = process.env[key];
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  });
+  const decision = { qualification: 'vip' };
+  delete process.env[key];
+  assert.equal(vipAwardOutboxEnabled(), false);
+  assert.equal(vipAwardDeliveryDescription(decision),
+    'Native VIP Rated award delivery is paused. The qualification decision will be recorded in Training Manager.');
+  for (const value of ['', 'false', 'TRUE', '1', 'true ']) {
+    process.env[key] = value;
+    assert.equal(vipAwardOutboxEnabled(), false);
+  }
+  process.env[key] = 'true';
+  assert.equal(vipAwardOutboxEnabled(), true);
+  assert.equal(vipAwardDeliveryDescription(decision),
+    'The native VIP Rated award update will be queued for separate delivery.');
+  assert.equal(vipAwardDeliveryDescription({ ...decision, source: { candidate_id: 'fixture' } }), '');
+  assert.equal(vipAwardDeliveryDescription({ qualification: 'mr' }), '');
 });
 
 test('authorization refreshes roles and requires an authenticated phpVMS mapping', async () => {

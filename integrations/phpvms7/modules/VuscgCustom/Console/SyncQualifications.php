@@ -20,12 +20,30 @@ use Throwable;
 
 final class SyncQualifications extends Command
 {
-    protected $signature = 'vuscg:sync-qualifications {--event= : Process only this qualification event ID}';
+    protected $signature = 'vuscg:sync-qualifications
+        {--event= : Process only this qualification event ID}
+        {--preview-vip : Review current VIP award alignment without writing anything}
+        {--after-user= : Continue a VIP preview after this native user ID}';
     protected $description = 'Deliver audited vUSCG qualification changes to verified native associations';
 
     public function handle(): int
     {
         $settings = config('vuscg_qualifications', []);
+        $eventId = $this->option('event');
+        $after = $this->option('after-user');
+        if ($this->option('preview-vip')) {
+            if ($eventId !== null || ($after !== null && !preg_match('/\A[1-9][0-9]{0,19}\z/', $after))) {
+                $this->error('Preview VIP without --event. Use a positive native user ID for --after-user.');
+                return self::FAILURE;
+            }
+
+            return NativeSyncDatabase::run(fn () => $this->previewVip($settings, $after));
+        }
+        if ($after !== null) {
+            $this->error('Use --after-user with --preview-vip.');
+            return self::FAILURE;
+        }
+
         $qualifications = ($settings['enabled'] ?? false) === true;
         $trainees = TraineeRatingPlan::enabled($settings);
         if (!$qualifications && !$trainees) {
@@ -33,12 +51,117 @@ final class SyncQualifications extends Command
             return self::SUCCESS;
         }
 
-        $eventId = $this->option('event');
         if ($eventId !== null && !preg_match('/\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z/', $eventId)) {
             $this->error('Use a qualification event UUID.');
             return self::FAILURE;
         }
         return NativeSyncDatabase::run(fn () => $this->sync($settings, $qualifications, $trainees, $eventId));
+    }
+
+    private function previewVip(array $settings, ?string $after): int
+    {
+        // The preview can run while delivery is disabled. A MySQL read-only transaction also
+        // prevents accidental writes and keeps the ledger, queue and native rows in one snapshot.
+        DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        return DB::transaction(function () use ($settings, $after): int {
+            try {
+                $award = $this->verifiedAward(Plan::awardMapping('vip', $settings), false);
+            } catch (DomainException $error) {
+                $this->error('VIP award preview unavailable: '.$error->getMessage());
+                return self::FAILURE;
+            }
+
+            $pilots = User::query()->select('id', 'pilot_id');
+            if ($pilots->getModel()->getConnection() !== DB::connection()) {
+                $this->error('VIP award preview requires the native user model on the verified writer connection.');
+                return self::FAILURE;
+            }
+            $scopes = DB::table('vuscg_training_qualification_status as s')
+                ->leftJoin('vuscg_training_qualification_events as e', function ($join): void {
+                    $join->on('e.event_id', '=', 's.last_event_id')->on('e.user_id', '=', 's.user_id')
+                        ->on('e.qualification_id', '=', 's.qualification_id')->on('e.program_id', '=', 's.program_id');
+                })
+                ->leftJoinSub($pilots->toBase(), 'u', 'u.id', '=', 's.user_id')
+                ->leftJoin('vuscg_training_qualification_sync as q', function ($join): void {
+                    $join->on('q.event_id', '=', 'e.event_id')->where('q.target', 'award');
+                })
+                ->where('s.qualification_id', 'vip')->where('s.program_id', '')
+                ->when($after, fn ($query) => $query->where('s.user_id', '>', $after))
+                ->select('s.*', 'e.event_id', 'e.action', 'e.candidate_id', 'e.public_pilot_id', 'e.reviewer_role',
+                    'e.reviewer_discord_id', 'u.pilot_id as native_pilot_id', 'q.state as job_state')
+                ->selectRaw('e.effective_date <= UTC_DATE() AS effective')
+                ->selectRaw("EXISTS (SELECT 1 FROM vuscg_training_qualification_status AS extra
+                    WHERE extra.user_id = s.user_id AND extra.qualification_id = s.qualification_id
+                    AND extra.program_id <> '') AS extra_scope")
+                ->orderBy('s.user_id')->limit(51)->get();
+
+            $page = $scopes->take(50);
+            $markers = $page->mapWithKeys(fn ($scope) => [$scope->user_id => Plan::marker($scope, 'award')]);
+            $owned = DB::table('user_awards')->whereIn('vuscg_qualification_owner', $markers->values())
+                ->get(['user_id', 'award_id', 'vuscg_qualification_owner'])->keyBy('vuscg_qualification_owner');
+            $present = DB::table('user_awards')->where('award_id', $award->id)->whereIn('user_id', $page->pluck('user_id'))
+                ->distinct()->pluck('user_id')->flip();
+            $rows = [];
+            foreach ($page as $scope) {
+                $owner = $owned->get($markers->get($scope->user_id));
+                $ownsAward = $owner && (string) $owner->user_id === (string) $scope->user_id
+                    && (string) $owner->award_id === (string) $award->id;
+                $native = match (true) {
+                    (bool) $ownsAward => 'Managed',
+                    (bool) $owner => 'Ownership marker attached elsewhere',
+                    $present->has($scope->user_id) => 'Existing association',
+                    default => 'Absent',
+                };
+                $rows[] = [
+                    $scope->user_id, $scope->last_event_id ?? 'None', $scope->action ?? 'Unknown',
+                    $native, $scope->job_state ?? 'None', $this->vipPreviewAction($scope, $native, $settings),
+                ];
+            }
+            $this->line('Read-only preview for award 21 (VIP Rated). Review differences before any separate reconciliation.');
+            $this->table(['Native user', 'Current event', 'Decision', 'Native award', 'Award job', 'Review'], $rows);
+            if ($scopes->count() > $page->count()) {
+                $this->line('Next page: --preview-vip --after-user='.$page->last()->user_id);
+            }
+            return self::SUCCESS;
+        });
+    }
+
+    private function vipPreviewAction(object $scope, string $native, array $settings): string
+    {
+        if (!$scope->event_id || (bool) $scope->extra_scope || $scope->native_pilot_id === null
+            || (string) $scope->public_pilot_id !== (string) $scope->native_pilot_id
+            || !in_array($scope->action, ['grant', 'revoke'], true)
+            || (string) $scope->active !== ($scope->action === 'grant' ? '1' : '0')) {
+            return 'Review ledger or native identity mismatch';
+        }
+        if ($scope->candidate_id !== null) {
+            return 'Historical import only';
+        }
+        if ((string) $scope->effective !== '1') {
+            return 'Not yet effective UTC';
+        }
+        // Evaluate the decision independently of the paused delivery setting.
+        $settings['vip_award_enabled'] = true;
+        try {
+            Plan::target($scope, 'award', $settings);
+        } catch (DomainException $error) {
+            return 'Review qualification event authority';
+        }
+        if ($native === 'Ownership marker attached elsewhere') {
+            return 'Review ownership mapping';
+        }
+        if ($native === 'Existing association') {
+            return 'Preserve existing native award';
+        }
+        $grant = $scope->action === 'grant';
+        if ($grant === ($native === 'Managed')) {
+            return 'In sync';
+        }
+        return match ($scope->job_state) {
+            'pending', 'retry' => 'Review queued delivery',
+            'complete' => 'Review completed delivery and current award',
+            default => $grant ? 'Needs review to queue grant' : 'Needs review to queue removal',
+        };
     }
 
     private function sync(array $settings, bool $qualifications, bool $trainees, ?string $eventId): int
@@ -49,6 +172,10 @@ final class SyncQualifications extends Command
         }
         $jobs = !$qualifications ? [] : DB::table('vuscg_training_qualification_sync')->whereIn('state', ['pending', 'retry'])
             ->whereIn('target', ['award', 'ip_role', 'type_rating'])
+            ->when(($settings['vip_award_enabled'] ?? false) !== true, fn ($query) => $query->whereNotExists(
+                fn ($event) => $event->selectRaw('1')->from('vuscg_training_qualification_events as e')
+                    ->whereColumn('e.event_id', 'vuscg_training_qualification_sync.event_id')->where('e.qualification_id', 'vip')
+            ))
             ->when($eventId, fn ($query) => $query->where('event_id', $eventId))
             ->where('next_attempt_at', '<=', DB::raw('UTC_TIMESTAMP()'))
             ->orderBy('next_attempt_at')->orderBy('event_id')->orderBy('target')->limit(50)->get();
@@ -65,7 +192,7 @@ final class SyncQualifications extends Command
                         $this->record($queue, 'historical_audit_only', null, false);
                         return null;
                     }
-                    $mapping = Plan::target($event, $job->target, $settings);
+                    $mapping = $event->qualification_id === 'vip' ? null : Plan::target($event, $job->target, $settings);
                     $nativeId = $mapping['id'] ?? null;
                     $user = User::query()->whereKey($event->user_id)->lockForUpdate()->first();
                     if (!$user || $user->getConnection() !== DB::connection() || (string) $user->pilot_id !== (string) $event->public_pilot_id) {
@@ -84,6 +211,9 @@ final class SyncQualifications extends Command
                         $this->record($queue, 'superseded', $nativeId, false);
                         return null;
                     }
+                    if ($event->qualification_id === 'vip' && ($scope->program_id !== '' || $scopes->count() !== 1)) {
+                        throw new DomainException('invalid_vip_award_target');
+                    }
                     foreach ($scopes as $current) {
                         if ((string) $current->public_pilot_id !== (string) $user->pilot_id
                             || !in_array($current->action, ['grant', 'revoke'], true)
@@ -94,6 +224,8 @@ final class SyncQualifications extends Command
                             throw new DomainException('qualification_not_effective');
                         }
                     }
+                    $mapping ??= Plan::target($event, $job->target, $settings);
+                    $nativeId = $mapping['id'] ?? null;
                     $desired = $scopes->contains(fn ($current) => $current->action === 'grant' && $current->candidate_id === null);
                     $marker = Plan::marker($event, $job->target);
                     if ($job->target === 'type_rating') {
@@ -219,13 +351,19 @@ final class SyncQualifications extends Command
         ]);
     }
 
-    private function syncAward(User $user, array $mapping, string $marker, bool $active): string
+    private function verifiedAward(array $mapping, bool $lock): Award
     {
-        $award = Award::query()->whereKey($mapping['id'])->sharedLock()->first();
-        if (!$award || $award->name !== $mapping['name'] || (new UserAward())->getTable() !== 'user_awards'
-            || (new UserAward())->getConnection() !== DB::connection()) {
+        $award = Award::query()->whereKey($mapping['id'])->when($lock, fn ($query) => $query->sharedLock())->first();
+        if (!$award || $award->name !== $mapping['name'] || $award->getConnection() !== DB::connection()
+            || (new UserAward())->getTable() !== 'user_awards' || (new UserAward())->getConnection() !== DB::connection()) {
             throw new DomainException('award_mapping_mismatch');
         }
+        return $award;
+    }
+
+    private function syncAward(User $user, array $mapping, string $marker, bool $active): string
+    {
+        $award = $this->verifiedAward($mapping, true);
         $identity = ['user_id' => $user->id, 'award_id' => $award->id];
 
         return $this->syncAssociation('user_awards', $identity, $marker, $active, function () use ($identity, $marker): void {
