@@ -88,6 +88,8 @@ Shows a private, paginated list of airports visited through **arrivals on accept
 Command Staff and Instructor Pilots may use `/myairports user:@Pilot` or `/myairports pilot_id:3015`. A Discord target must have a `discord_links` row; nicknames are never used to infer someone else's identity. Pagination remains controlled by the staff requester.
 
 ### `/mycgas` — Anyone
+
+The v0.7.0 dual-tour candidate is disabled by default. Review the [FB-057 catalog, commands and transition proposal](docs/fb057-dual-tours.md) before changing a tour worker or registering new commands. The instructions below describe the legacy CGAS workflow.
 Shows private CGAS completion progress. An arrival on an accepted PIREP earns credit; departures do not, and aliases for one station never award duplicate station credit. Returning to an airport on another accepted flight remains a valid arrival and updates the latest visit.
 
 The command displays progress against the current version. Command Staff and Instructor Pilots may use `/mycgas user:@Pilot` or `/mycgas pilot_id:3015`; these lookups only read the shared progress calculation and cannot award or announce completion.

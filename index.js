@@ -17,6 +17,7 @@ const { startActivity90DayReporter } = require('./utils/activity90Day');
 const { loadTour } = require('./utils/cgas');
 const cgasConfig = require('./config/cgasStations');
 const { startCgasTourChecker } = require('./utils/cgasTourChecker');
+const { runAviationTours, hasBaseline } = require('./utils/aviationTourAchievements');
 const { startOperationsNotices } = require('./utils/operationsNotices');
 
 const commands = require('./commands');
@@ -199,18 +200,33 @@ client.once('ready', () => {
     db,
     channelId: '1507352324194959360',
   });
-  startCgasTourChecker({
-    client,
-    db,
-    tour: loadTour(cgasConfig),
-    settings: {
-      guildId: process.env.GUILD_ID,
-      channelId: process.env.CGAS_TOUR_CHANNEL_ID,
-      roleId: process.env.CGAS_TOUR_ROLE_ID || null,
-      awardId: process.env.CGAS_TOUR_AWARD_ID || null,
-      intervalSeconds: process.env.CGAS_TOUR_CHECK_INTERVAL_SECONDS || 300,
-    },
-  });
+  const cgasSettings = {
+    guildId: process.env.GUILD_ID,
+    channelId: process.env.CGAS_TOUR_CHANNEL_ID,
+    roleId: process.env.CGAS_TOUR_ROLE_ID || null,
+    awardId: process.env.CGAS_TOUR_AWARD_ID || null,
+    intervalSeconds: process.env.CGAS_TOUR_CHECK_INTERVAL_SECONDS || 300,
+  };
+  if (process.env.AVIATION_DUAL_TOURS_ENABLED === 'true') {
+    startCgasTourChecker({
+      client, db,
+      settings: {
+        guildId: cgasSettings.guildId,
+        intervalSeconds: cgasSettings.intervalSeconds,
+        cgas: cgasSettings,
+        base: {
+          channelId: process.env.BASE_TOUR_CHANNEL_ID,
+          roleId: process.env.BASE_TOUR_ROLE_ID || null,
+          awardId: process.env.BASE_TOUR_AWARD_ID || null,
+        },
+      },
+    }, runAviationTours);
+  } else {
+    startCgasTourChecker({
+      client, db, tour: loadTour(cgasConfig), settings: cgasSettings,
+      pauseIntake: hasBaseline,
+    });
+  }
 
   const runRankSync = () => syncRanks(client, db, process.env.GUILD_ID)
     .catch(error => logFailure('Rank sync failed', error));
