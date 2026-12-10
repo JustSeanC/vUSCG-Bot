@@ -238,9 +238,15 @@ function staffProofAllows(proof, access) {
     JSON.stringify(proof.roles) === JSON.stringify([...access].sort());
 }
 
-function canonicalEmbed(input) {
+function canonicalEmbed(input, { observed = false } = {}) {
   const embed = typeof input?.toJSON === 'function' ? input.toJSON() : input;
-  if (!embed || Object.keys(embed).some(key => !['type', 'title', 'description', 'color', 'footer', 'fields'].includes(key)) ||
+  const keys = ['type', 'title', 'description', 'color', 'footer', 'fields'];
+  if (observed && Object.hasOwn(embed ?? {}, 'content_scan_version')) {
+    // Discord reports the scan version in REST responses and fetched SDK embeds.
+    if (!Number.isSafeInteger(embed.content_scan_version) || embed.content_scan_version < 1) throw failure('invalid_message');
+    keys.push('content_scan_version');
+  }
+  if (!embed || Object.keys(embed).some(key => !keys.includes(key)) ||
       typeof embed.title !== 'string' || (embed.description !== undefined && typeof embed.description !== 'string') ||
       (embed.color !== undefined && (!Number.isInteger(embed.color) || embed.color < 0 || embed.color > 0xffffff)) ||
       typeof embed.footer?.text !== 'string' || Object.keys(embed.footer).some(key => key !== 'text') ||
@@ -276,7 +282,7 @@ function observedRevision(message, marker) {
 function matchesEdit(message, payload) {
   try {
     return message.content === payload.content && message.embeds?.length === 1 &&
-      JSON.stringify(canonicalEmbed(message.embeds[0])) === JSON.stringify(canonicalEmbed(payload.embeds[0]));
+      JSON.stringify(canonicalEmbed(message.embeds[0], { observed: true })) === JSON.stringify(canonicalEmbed(payload.embeds[0]));
   } catch { return false; }
 }
 
@@ -476,6 +482,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
         throw error;
       }
       if (result?.id !== edit.messageId || result.channel_id !== room.id || result.author?.id !== client.user.id ||
+          result.webhook_id || result.attachments?.length || result.components?.length ||
           !matchesEdit(result, payload)) throw new Error('Unconfirmed edit receipt');
       return { thread: room.id, message: edit.messageId };
     },

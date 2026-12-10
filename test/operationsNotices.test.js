@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
-const { Collection, ChannelType } = require('discord.js');
+const { Collection, ChannelType, Embed } = require('discord.js');
 const { createNoticeBridge, leaseNotices, dispatchNotice, createDiscordNotices, classify } = require('../utils/operationsNotices');
 
 const guildId = '991000000000000001';
@@ -369,7 +369,8 @@ function editNoticeFixture(options = {}) {
       state.fetches++;
       if (state.missing) throw { code: 10008, status: 404 };
       if (state.readError) throw state.readError;
-      return structuredClone(state.current);
+      const current = structuredClone(state.current);
+      return state.sdkFetch ? { ...current, embeds: current.embeds.map(data => new Embed(data)) } : current;
     } },
   };
   if (state.wrongParent) room.parentId = '991000000000000098';
@@ -382,7 +383,9 @@ function editNoticeFixture(options = {}) {
     assert.equal(url, `/channels/${channelKey}/messages/${messageKey}`);
     const result = { id: messageKey, channel_id: channelKey, author: { id: authorKey }, content: input.body.content,
       embeds: input.body.embeds.map(embed => ({ type: 'rich', ...structuredClone(embed),
-        fields: (embed.fields ?? []).map(field => ({ inline: false, ...field })) })) };
+        fields: (embed.fields ?? []).map(field => ({ inline: false, ...field })),
+        ...(Object.hasOwn(state, 'scanVersion') ? { content_scan_version: state.scanVersion } : {}) })) };
+    Object.assign(result, state.responseChanges);
     if (!state.patchError || state.applyBeforeError) state.current = structuredClone(result);
     if (state.patchError) throw state.patchError;
     return state.patchResponse ?? result;
@@ -465,6 +468,27 @@ test('ferry status edits the exact original message in a forum without new annou
   assert.equal(fixture.calls[0].body.content, '');
   assert.deepEqual(fixture.calls[0].body.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false });
   assert.equal(fixture.calls[0].body.embeds[0].footer.text, `${marker}\nFerry update 1`);
+});
+
+test('Discord REST accepts provider scan metadata only when the authorized ferry receipt still matches', async () => {
+  const match = editNoticeFixture({ scanVersion: 4 });
+  assert.deepEqual((await runEdit(match)).receipt, { status: 'delivered', thread: threadId, message: messageId });
+  assert.equal(match.calls.length, 1);
+  assert.equal(Object.hasOwn(match.calls[0].body.embeds[0], 'content_scan_version'), false);
+
+  for (const scanVersion of ['4', 0, -1, 1.5, null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+    const invalid = editNoticeFixture({ scanVersion });
+    assert.deepEqual((await runEdit(invalid)).receipt, { status: 'ambiguous', failure: 'uncertain_edit' });
+    assert.equal(invalid.calls.length, 1);
+  }
+  for (const responseChanges of [
+    { author: { id: studentId } }, { id: studentId }, { channel_id: forumId },
+    { webhook_id: studentId }, { attachments: [{}] }, { components: [{}] },
+  ]) {
+    const invalid = editNoticeFixture({ scanVersion: 4, responseChanges });
+    assert.deepEqual((await runEdit(invalid)).receipt, { status: 'ambiguous', failure: 'uncertain_edit' });
+    assert.equal(invalid.calls.length, 1);
+  }
 });
 
 test('plain channel ferry status edits retain the same destination and message', async () => {
@@ -550,6 +574,7 @@ test('an edit permit cannot change identity, regress revision, replace the same-
     { message: { ...ferryPermit.message, mentions: { roles: [trainingRoleId], users: [] } } },
     { message: { ...ferryPermit.message, mentions: { roles: [], users: [studentId] } } },
     { message: { ...ferryPermit.message, embed: { ...ferryPermit.message.embed, footer: { text: marker } } } },
+    { message: { ...ferryPermit.message, embed: { ...ferryPermit.message.embed, content_scan_version: 4 } } },
   ];
   for (const variant of variants) {
     const fixture = editNoticeFixture();
@@ -592,8 +617,9 @@ test('lost edit acknowledgment replays the exact receipt and never repeats the P
   assert.equal(fixture.calls.length, 1);
 });
 
-test('uncertain applied edit reconciles the exact rendered snapshot rather than the original marker', async () => {
-  const fixture = editNoticeFixture({ patchError: Error('Response interrupted'), applyBeforeError: true });
+test('uncertain applied edit with SDK scan metadata reconciles the exact snapshot by GET only', async () => {
+  const fixture = editNoticeFixture({ patchError: Error('Response interrupted'), applyBeforeError: true,
+    sdkFetch: true, scanVersion: 4 });
   assert.equal((await runEdit(fixture)).receipt.failure, 'uncertain_edit');
   const delivery = { ...ferryJob, reconcile: true, expectedMessage: ferryPermit.message };
   const { receipt, history } = await runEdit(fixture, delivery);
@@ -602,6 +628,35 @@ test('uncertain applied edit reconciles the exact rendered snapshot rather than 
   assert.equal(fixture.calls.length, 1);
   fixture.state.current.embeds[0].fields[1].value = 'KJFK';
   assert.deepEqual((await runEdit(fixture, delivery)).receipt, { status: 'ambiguous', failure: 'message_changed' });
+  assert.equal(fixture.calls.length, 1);
+});
+
+test('SDK scan metadata does not conceal changes or enter the expected ferry snapshot', async () => {
+  const fixture = editNoticeFixture({ sdkFetch: true, scanVersion: 4 });
+  assert.equal((await runEdit(fixture)).receipt.status, 'delivered');
+  const original = structuredClone(fixture.state.current);
+  const reconcile = { ...ferryJob, reconcile: true, expectedMessage: ferryPermit.message };
+  for (const [change, failure] of [
+    [message => { message.content = 'Changed content'; }, 'message_changed'],
+    [message => { message.embeds[0].title = 'Changed title'; }, 'message_changed'],
+    [message => { message.embeds[0].description = 'Changed details'; }, 'message_changed'],
+    [message => { message.embeds[0].color++; }, 'message_changed'],
+    [message => { message.embeds[0].fields.reverse(); }, 'message_changed'],
+    [message => { message.embeds[0].fields[0].inline = true; }, 'message_changed'],
+    [message => { message.embeds[0].footer.text = marker + '\nFerry update 2'; }, 'stale_edit'],
+    [message => { message.embeds[0].footer.icon_url = 'https://fixture.invalid/icon.png'; }, 'message_changed'],
+    [message => { message.embeds[0].url = 'https://fixture.invalid'; }, 'message_changed'],
+    [message => { message.embeds[0].content_scan_version = '4'; }, 'message_changed'],
+  ]) {
+    fixture.state.current = structuredClone(original);
+    change(fixture.state.current);
+    assert.deepEqual((await runEdit(fixture, reconcile)).receipt, { status: 'ambiguous', failure });
+  }
+  fixture.state.current = original;
+  const expectedMessage = structuredClone(ferryPermit.message);
+  expectedMessage.embed.content_scan_version = 4;
+  const rejected = await runEdit(fixture, { ...reconcile, expectedMessage });
+  assert.deepEqual(rejected.receipt, { status: 'ambiguous', failure: 'invalid_message' });
   assert.equal(fixture.calls.length, 1);
 });
 
