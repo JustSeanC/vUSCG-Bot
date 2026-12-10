@@ -10,7 +10,7 @@ const date = v => v ? `<t:${Math.floor(new Date(v).getTime() / 1000)}:d>` : '—
 module.exports = { name: 'mycgas', async execute({ interaction, db, hasRole, roles }) {
   await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
   const tour = loadTour(config);
-  if (!tour.valid) return interaction.editReply(`ℹ️ The CGAS tour is not configured safely: ${tour.errors.join('; ')}.`);
+  if (!tour.valid) return interaction.editReply(`ℹ️ The Base Tour is not configured safely: ${tour.errors.join('; ')}.`);
   let pilot;
   try { pilot = await resolveCommandPilot(db, interaction, hasRole, roles); }
   catch (error) { logFailure('CGAS pilot lookup failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
@@ -28,6 +28,6 @@ module.exports = { name: 'mycgas', async execute({ interaction, db, hasRole, rol
   const pages = Math.ceil(results.length / PAGE_SIZE);
   return sendEphemeralPages(interaction, { pageCount: pages, id: `mycgas:${interaction.id}`, render: async page => {
     const lines = results.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(s => `${s.visited ? '✅' : '⬜'} **${s.name}** (${s.airportCodes.join(' / ')})\nFirst: ${date(s.firstVisit)} · latest: ${date(s.lastVisit)}`);
-    return { embeds: [new EmbedBuilder().setTitle(`${pilot.name || 'Pilot'} (C${pilot.pilot_id}) — CGAS Tour ${tour.version}`).setColor(0x1f8b4c).setDescription(`**${completed}/${results.length} (${Math.round(completed / results.length * 100)}%) complete**\nAn accepted PIREP arrival counts; departures do not.\n\n${lines.join('\n\n')}`).setFooter({ text: `Page ${page + 1}/${pages}` })] };
+    return { embeds: [new EmbedBuilder().setTitle(`${pilot.name || 'Pilot'} (C${pilot.pilot_id}) — Base Tour ${tour.version}`).setColor(0x1f8b4c).setDescription(`**${completed}/${results.length} (${Math.round(completed / results.length * 100)}%) complete**\nAn accepted PIREP arrival counts; departures do not.\n\n${lines.join('\n\n')}`).setFooter({ text: `Page ${page + 1}/${pages}` })] };
   }});
 }};

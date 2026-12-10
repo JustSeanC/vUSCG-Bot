@@ -33,9 +33,9 @@ module.exports = {
   fetchCgasLeaderboard,
   async execute({ interaction, db, hasRole, roles }) {
     await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
-    if (!isStaff(hasRole, roles)) return interaction.editReply('❌ Only Command Staff and Instructor Pilots may view the CGAS leaderboard.');
+    if (!isStaff(hasRole, roles)) return interaction.editReply('❌ Only Command Staff and Instructor Pilots may view the Base Tour leaderboard.');
     const tour = loadTour(config);
-    if (!tour.valid) return interaction.editReply(`ℹ️ The CGAS tour is not configured safely: ${tour.errors.join('; ')}.`);
+    if (!tour.valid) return interaction.editReply(`ℹ️ The Base Tour is not configured safely: ${tour.errors.join('; ')}.`);
     let pilots;
     try { pilots = await fetchCgasLeaderboard(db, tour); }
     catch (error) { logFailure('CGAS leaderboard query failed:', error); return interaction.editReply('❌ The pilot database could not be queried. Please try again later.'); }
@@ -47,8 +47,8 @@ module.exports = {
         const complete = pilot.visited === tour.stations.length ? ' 🏆' : '';
         return `**${offset + index + 1}. ${pilot.name || 'Pilot'} (C${pilot.pilot_id})** — ${pilot.visited}/${tour.stations.length}${complete}`;
       });
-      return { embeds: [new EmbedBuilder().setColor(0x1f8b4c).setTitle(`CGAS Tour ${tour.version} — Pilot Progress`)
-        .setDescription(lines.join('\n')).setFooter({ text: `Page ${page + 1}/${pageCount} · Most stations visited first` })] };
+      return { embeds: [new EmbedBuilder().setColor(0x1f8b4c).setTitle(`Base Tour ${tour.version} — Pilot Progress`)
+        .setDescription(lines.join('\n')).setFooter({ text: `Page ${page + 1}/${pageCount} · Most bases visited first` })] };
     }});
   },
 };
