@@ -1,11 +1,22 @@
-const { acknowledge, logFailure } = require('../utils/interactionResponses');
+const { acknowledge, logFailure, privateReply } = require('../utils/interactionResponses');
 const { EmbedBuilder } = require('discord.js');
+const { generatePreview, renderDiscordPreview } = require('../utils/missionPreview');
 
 module.exports = {
   name: 'mission',
 
   async execute(ctx) {
-    const { interaction, db, geoBounds, flavorTexts, helpers } = ctx;
+    const { interaction } = ctx;
+    if (interaction.options.getBoolean?.('preview') === true) {
+      if (process.env.MISSION_SYNTHETIC_PREVIEW_ENABLED !== 'true') {
+        return privateReply(interaction, 'Private simulation previews are not enabled. Nothing was assigned or filed.');
+      }
+      const preview = generatePreview({ type: interaction.options.getString('type'),
+        aircraft: interaction.options.getString('aircraft'), base: interaction.options.getString('base'),
+        duration: interaction.options.getString('duration') || 'medium' });
+      return privateReply(interaction, renderDiscordPreview(preview).content);
+    }
+    const { db, geoBounds, flavorTexts, helpers } = ctx;
     const { isPointInAnyPolygon, checkIfWaterSmart, sleep } = helpers;
 
     const missionType = interaction.options.getString('type');
