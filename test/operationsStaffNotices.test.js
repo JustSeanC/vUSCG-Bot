@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const { Collection, ChannelType, OverwriteType, PermissionsBitField, PermissionFlagsBits: P } = require('discord.js');
+const { Collection, ChannelType, Embed, OverwriteType, PermissionsBitField, PermissionFlagsBits: P } = require('discord.js');
 const { createDiscordNotices, dispatchNotice, leaseNotices, staffAccessProof, staffProofAllows } = require('../utils/operationsNotices');
 
 const ids = { guild: '991000000000000001', channel: '991000000000000002', message: '991000000000000004',
@@ -213,6 +213,30 @@ test('staff create receipt requires exact bot ownership, destination and expecte
     assert.deepEqual((await run(fixture)).receipt, { status: 'ambiguous', failure: 'uncertain_send' });
     assert.equal(fixture.state.posts.length, 1);
   }
+});
+
+test('private staff receipt accepts observed scan metadata without relaxing content or privacy', async () => {
+  const providerEmbed = { type: 'rich', ...structuredClone(basePermit.message.embed), content_scan_version: 4 };
+  const fixture = staffFixture({ responseChanges: { embeds: [providerEmbed] } });
+  assert.deepEqual((await run(fixture)).receipt, { status: 'delivered', thread: ids.channel, message: ids.message });
+  assert.equal(Object.hasOwn(fixture.state.posts[0].embeds[0], 'content_scan_version'), false);
+
+  const job = { ...baseJob, reconcile: true, expectedMessage: basePermit.message };
+  const message = fixture.state.messages.get(ids.message);
+  message.embeds = [new Embed(providerEmbed)];
+  assert.equal((await run(fixture, job)).receipt.status, 'delivered');
+  message.embeds = [new Embed({ ...providerEmbed, content_scan_version: '4' })];
+  assert.deepEqual((await run(fixture, job)).receipt, { status: 'ambiguous', failure: 'message_changed' });
+  message.embeds = [new Embed(providerEmbed)];
+  fixture.roles.set(ids.other, role(ids.other, [P.Administrator]));
+  assert.deepEqual((await run(fixture, job)).receipt, { status: 'ambiguous', failure: 'permission_changed' });
+  assert.equal(fixture.state.posts.length, 1);
+
+  const altered = structuredClone(basePermit);
+  altered.message.embed.content_scan_version = 4;
+  const denied = staffFixture();
+  assert.equal((await run(denied, baseJob, altered)).receipt.failure, 'invalid_message');
+  assert.equal(denied.state.posts.length, 0);
 });
 
 test('ambiguous staff reconciliation reads exact expected content and cannot replay a create', async () => {
