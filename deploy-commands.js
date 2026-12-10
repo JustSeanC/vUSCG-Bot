@@ -123,6 +123,8 @@ new SlashCommandBuilder()
         { name: 'Long', value: 'long' }
       )
   )
+  .addBooleanOption(option => option.setName('preview')
+    .setDescription('Opt in to a private synthetic exercise preview').setRequired(false))
   .toJSON(),
 
 // Jumpseat command
