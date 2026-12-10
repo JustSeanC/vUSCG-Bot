@@ -1,3 +1,5 @@
+const { cgastour, bases, mybases, baseleaderboard } = require('./aviationTours');
+
 module.exports = {
   forceranksync: require('./forceranksync'),
   activate: require('./activate'),
@@ -10,6 +12,10 @@ module.exports = {
   myairports: require('./myairports'),
   mycgas: require('./mycgas'),
   cgasleaderboard: require('./cgasleaderboard'),
+  cgastour,
+  bases,
+  mybases,
+  baseleaderboard,
   help: require('./help'),
   training: require('./training'),
   'training-config': require('./trainingConfig'),

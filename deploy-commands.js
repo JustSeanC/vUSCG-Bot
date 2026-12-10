@@ -1,5 +1,6 @@
 const { REST, Routes, SlashCommandBuilder } = require('discord.js');
 const { logFailure } = require('./utils/interactionResponses');
+const { mycgas, mybases, cgasleaderboard, baseleaderboard, cgastour, bases } = require('./commands/aviationTours');
 require('dotenv').config();
 
 const commands = [
@@ -13,10 +14,7 @@ const commands = [
   new SlashCommandBuilder().setName('myairports').setDescription('Show airports visited through accepted PIREP arrivals')
     .addUserOption(o => o.setName('user').setDescription('Staff: linked Discord member to view').setRequired(false))
     .addIntegerOption(o => o.setName('pilot_id').setDescription('Staff: public numeric vUSCG Pilot ID').setRequired(false).setMinValue(1)).toJSON(),
-  new SlashCommandBuilder().setName('mycgas').setDescription('Show Coast Guard air station visit progress')
-    .addUserOption(o => o.setName('user').setDescription('Staff: linked Discord member to view').setRequired(false))
-    .addIntegerOption(o => o.setName('pilot_id').setDescription('Staff: public numeric vUSCG Pilot ID').setRequired(false).setMinValue(1)).toJSON(),
-  new SlashCommandBuilder().setName('cgasleaderboard').setDescription('Staff: rank active pilots by CGAS tour progress').toJSON(),
+  ...[mycgas, mybases, cgasleaderboard, baseleaderboard, cgastour, bases].map(command => command.definition.toJSON()),
   new SlashCommandBuilder().setName('help').setDescription('Show bot commands available to you').toJSON(),
   new SlashCommandBuilder()
   .setName('activate')

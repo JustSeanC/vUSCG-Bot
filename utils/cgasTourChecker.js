@@ -34,8 +34,8 @@ async function fetchPilotVisits(db, userIds, codes) {
   return rows;
 }
 
-async function scanEligiblePilots(db, tour, onCompletion) {
-  const codes = [...new Set(tour.stations.flatMap(s => s.airportCodes))];
+async function scanPilotVisits(db, stations, onPilot) {
+  const codes = [...new Set(stations.flatMap(s => s.airportCodes))];
   let after = 0;
   while (true) {
     const [pilots] = await db.query(
@@ -47,12 +47,18 @@ async function scanEligiblePilots(db, tour, onCompletion) {
     const byUser = new Map();
     for (const row of visits) (byUser.get(String(row.user_id)) || byUser.set(String(row.user_id), []).get(String(row.user_id))).push(row);
     for (const pilot of pilots) {
-      const completion = completionFromVisits(tour, byUser.get(String(pilot.id)) || []);
-      if (completion.complete) await onCompletion(pilot, completion);
+      await onPilot(pilot, byUser.get(String(pilot.id)) || []);
     }
     after = pilots[pilots.length - 1].id;
     if (pilots.length < BATCH_SIZE) break;
   }
+}
+
+async function scanEligiblePilots(db, tour, onCompletion) {
+  return scanPilotVisits(db, tour.stations, async (pilot, visits) => {
+    const completion = completionFromVisits(tour, visits);
+    if (completion.complete) await onCompletion(pilot, completion);
+  });
 }
 
 async function ensureVersion(db, tour) {
@@ -156,170 +162,212 @@ async function resolveRecipient(db, client, guildId, userId) {
   return { user, discordId, member };
 }
 
-function completionEmbed(job, recipient, stationCount) {
+function completionEmbed(job, recipient, stationCount, tour) {
   const safeName = abbreviatedPilotName(recipient.user?.name);
   // A Discord mention is rendered with the member's full server display name,
   // so it cannot enforce the tour announcement's first-name/last-initial
   // privacy format. Use the authoritative phpVMS identity consistently.
   const identity = `**${safeName} (C${recipient.user?.pilot_id ?? 'unknown'})**`;
   const timestamp = Math.floor(new Date(job.completed_at).getTime() / 1000);
-  return new EmbedBuilder().setColor(0xf1c40f).setTitle('🏆 CGAS Tour Complete!')
-    .setDescription(`Congratulations to ${identity} for visiting every station on the vUSCG CGAS Tour!`)
+  const title = tour ? `${tour.name} Complete!` : 'CGAS Tour Complete!';
+  const tourName = tour?.name || 'CGAS Tour';
+  return new EmbedBuilder().setColor(0xf1c40f).setTitle(`🏆 ${title}`)
+    .setDescription(`Congratulations to ${identity} for visiting every required destination on the vUSCG ${tourName}!`)
     .addFields(
       { name: '📍 Final stop', value: String(job.final_station_name).slice(0, 1024), inline: true },
       { name: '🚁 Stations visited', value: `${stationCount}/${stationCount}`, inline: true },
       { name: '📅 Completed', value: `<t:${timestamp}:d>`, inline: true },
-    ).setFooter({ text: "Think you're getting close? Check your progress with /mycgas!" });
+    ).setFooter({ text: `Think you're getting close? Check your progress with /${tour?.progressCommand || 'mycgas'}!` });
 }
 
-function announcementMatches(message, job) {
+function announcementMatches(message, job, tour) {
   const embed = message.embeds?.[0];
-  if (!embed || embed.title !== '🏆 CGAS Tour Complete!') return false;
+  const titles = tour ? [`🏆 ${tour.name} Complete!`] : ['🏆 CGAS Tour Complete!'];
+  // PR #30 used a second heading for the old 26-stop CGAS achievement.
+  if (!tour && job.tour_version === '2026.1') titles.push('🏆 Base Tour Complete!');
+  if (!titles.includes(embed?.title)) return false;
   const completed = Math.floor(new Date(job.completed_at).getTime() / 1000);
   return embed.fields?.some(field => field.name === '📍 Final stop' && field.value === String(job.final_station_name).slice(0, 1024))
     && embed.fields?.some(field => field.name === '📅 Completed' && field.value === `<t:${completed}:d>`)
     && embed.description?.includes(`(C${job.pilot_id})`);
 }
 
-async function reconcileSending(db, channel) {
-  const [jobs] = await db.query(`SELECT c.id, c.completed_at, c.final_station_name, u.pilot_id
-    FROM bot_cgas_completions c JOIN users u ON u.id=c.user_id
-    WHERE c.announcement_status = 'sending' LIMIT 25`);
+function deliveryScope(tour, field, value) {
+  if (!tour) return { table: 'bot_cgas_completions', where: '', params: [] };
+  return {
+    table: 'bot_aviation_tour_completions',
+    where: ` AND tour_id=? AND ${field}=?`,
+    params: [tour.id, value],
+  };
+}
+
+async function reconcileSending(db, channel, tour, botId) {
+  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', channel.id);
+  const [jobs] = await db.query(`SELECT c.id, c.tour_version, c.completed_at, c.final_station_name, u.pilot_id
+    FROM ${table} c JOIN users u ON u.id=c.user_id
+    WHERE c.announcement_status = 'sending'${where} ORDER BY c.id LIMIT 25`, params);
   if (!jobs.length) return;
   let messages;
+  let reason = 'A prior send may have succeeded but was not found in the latest 100 channel messages; manual reconciliation required.';
   try { messages = await channel.messages.fetch({ limit: 100 }); }
   catch (error) {
-    await db.query(`UPDATE bot_cgas_completions SET announcement_status = 'uncertain', announcement_last_error = ?
-      WHERE announcement_status = 'sending'`, ['Could not reconcile Discord history: ' + JSON.stringify(failureCategory(error))]);
-    return;
+    reason = 'Could not reconcile Discord history: ' + JSON.stringify(failureCategory(error));
   }
   for (const job of jobs) {
-    const found = messages.find(message => announcementMatches(message, job));
-    if (found) await db.query(`UPDATE bot_cgas_completions SET announcement_status='sent', announcement_message_id=?,
+    const found = messages?.find(message => (!botId || message.author?.id === botId) && announcementMatches(message, job, tour));
+    if (found) await db.query(`UPDATE ${table} SET announcement_status='sent', announcement_message_id=?,
       announcement_channel_id=?, announcement_last_error=NULL WHERE id=? AND announcement_status='sending'`,
       [found.id, found.channelId, job.id]);
-    else await db.query(`UPDATE bot_cgas_completions SET announcement_status='uncertain', announcement_last_error=?
-      WHERE id=? AND announcement_status='sending'`, ['A prior send may have succeeded but was not found in the latest 100 channel messages; manual reconciliation required.', job.id]);
+    else await db.query(`UPDATE ${table} SET announcement_status='uncertain', announcement_last_error=?
+      WHERE id=? AND announcement_status='sending'`, [reason, job.id]);
   }
 }
 
-async function deliverAnnouncements(db, client, settings, stationCount) {
-  if (!settings.channelId) { console.error('CGAS_TOUR_CHANNEL_ID is not configured; announcements remain pending.'); return; }
+function definiteSendRejection(error) {
+  return (Number(error.status) >= 400 && Number(error.status) < 500 && Number(error.status) !== 408)
+    || [50013, 10003].includes(Number(error.code));
+}
+
+async function deliverAnnouncements(db, client, settings, stationCount, tour) {
+  if (!settings.channelId) return;
   let channel;
   try { channel = await client.channels.fetch(settings.channelId); }
-  catch (error) { logFailure('Cannot access CGAS tour channel; announcements remain pending', error); return; }
-  if (!channel?.isTextBased()) { console.error(`CGAS tour channel ${settings.channelId} is not text based; announcements remain pending.`); return; }
-  await reconcileSending(db, channel);
-  const [jobs] = await db.query(`SELECT * FROM bot_cgas_completions WHERE announcement_status='pending'
+  catch (error) { logFailure('Cannot access tour channel; announcements remain pending', error); return; }
+  if (!channel?.isTextBased() || (tour && (channel.id !== settings.channelId || channel.guildId !== settings.guildId))) {
+    console.error('Tour announcement channel unavailable or outside the configured guild; announcements remain pending.');
+    return;
+  }
+  await reconcileSending(db, channel, tour, client.user?.id);
+  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', settings.channelId);
+  const [jobs] = await db.query(`SELECT * FROM ${table} WHERE announcement_status='pending'${where}
     AND announcement_attempts < ? AND (announcement_next_attempt_at IS NULL OR announcement_next_attempt_at <= UTC_TIMESTAMP())
-    ORDER BY id LIMIT 10`, [MAX_ATTEMPTS]);
+    ORDER BY id LIMIT 10`, [...params, MAX_ATTEMPTS]);
   for (const job of jobs) {
-    // Resolve all database-backed content before claiming/sending. A database failure
-    // therefore leaves the durable job pending rather than falsely ambiguous.
+    // Fetch content before claiming so a read error does not make delivery ambiguous.
     const recipient = await resolveRecipient(db, client, settings.guildId, job.user_id);
-    const [claim] = await db.query(`UPDATE bot_cgas_completions SET announcement_status='sending', announcement_attempts=announcement_attempts+1
+    const embed = completionEmbed(job, recipient, stationCount, tour);
+    const [claim] = await db.query(`UPDATE ${table} SET announcement_status='sending', announcement_attempts=announcement_attempts+1
       WHERE id=? AND announcement_status='pending'`, [job.id]);
     if (claim.affectedRows !== 1) continue;
+    let sent;
     try {
-      const sent = await channel.send({ embeds: [completionEmbed(job, recipient, stationCount)],
-        allowedMentions: { parse: [], users: [] } });
-      await db.query(`UPDATE bot_cgas_completions SET announcement_status='sent', announcement_channel_id=?,
-        announcement_message_id=?, announcement_last_error=NULL WHERE id=? AND announcement_status='sending'`,
-      [sent.channelId, sent.id, job.id]);
+      sent = await channel.send({ embeds: [embed], allowedMentions: { parse: [], users: [] } });
     } catch (error) {
-      const definite = Boolean(error.status || error.code === 50013 || error.code === 10003);
-      if (definite) await db.query(`UPDATE bot_cgas_completions SET announcement_status='pending', announcement_last_error=?,
+      if (definiteSendRejection(error)) await db.query(`UPDATE ${table} SET announcement_status='pending', announcement_last_error=?,
         announcement_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=? AND announcement_status='sending'`,
       [JSON.stringify(failureCategory(error)), waitMinutes(job.announcement_attempts), job.id]);
-      else await db.query(`UPDATE bot_cgas_completions SET announcement_status='uncertain', announcement_last_error=?
+      else await db.query(`UPDATE ${table} SET announcement_status='uncertain', announcement_last_error=?
         WHERE id=? AND announcement_status='sending'`, ['Ambiguous Discord send: ' + JSON.stringify(failureCategory(error)), job.id]);
+      continue;
     }
+    // A database failure after a Discord acknowledgement leaves 'sending' for
+    // reconciliation. It cannot change the outcome into a retryable send.
+    await db.query(`UPDATE ${table} SET announcement_status='sent', announcement_channel_id=?,
+      announcement_message_id=?, announcement_last_error=NULL WHERE id=? AND announcement_status='sending'`,
+    [sent.channelId, sent.id, job.id]);
   }
 }
 
-async function awardRoles(db, client, settings) {
+async function awardRoles(db, client, settings, tour) {
   if (!settings.roleId || !settings.guildId) return;
-  const [jobs] = await db.query(`SELECT * FROM bot_cgas_completions WHERE role_status IN ('pending','failed')
-    AND role_attempts < ? AND (role_next_attempt_at IS NULL OR role_next_attempt_at <= UTC_TIMESTAMP()) ORDER BY id LIMIT 10`, [MAX_ATTEMPTS]);
+  const { table, where, params } = deliveryScope(tour, 'role_id', settings.roleId);
+  const [jobs] = await db.query(`SELECT * FROM ${table} WHERE role_status IN ('pending','failed')${where}
+    AND role_attempts < ? AND (role_next_attempt_at IS NULL OR role_next_attempt_at <= UTC_TIMESTAMP()) ORDER BY id LIMIT 10`,
+  [...params, MAX_ATTEMPTS]);
   for (const job of jobs) {
     const recipient = await resolveRecipient(db, client, settings.guildId, job.user_id);
-    if (!recipient.member) { await db.query(`UPDATE bot_cgas_completions SET role_status='not_linked', role_last_error=? WHERE id=?`, ['No linked guild member', job.id]); continue; }
+    if (!recipient.member) {
+      await db.query(`UPDATE ${table} SET role_status='not_linked', role_last_error=? WHERE id=?`, ['No linked guild member', job.id]);
+      continue;
+    }
     try {
-      await recipient.member.roles.add(settings.roleId, `CGAS tour ${job.tour_version} completion`);
-      await db.query(`UPDATE bot_cgas_completions SET role_status='awarded', role_attempts=role_attempts+1, role_last_error=NULL WHERE id=?`, [job.id]);
+      await recipient.member.roles.add(settings.roleId, `${tour?.name || 'CGAS tour'} ${job.tour_version} completion`);
+      await db.query(`UPDATE ${table} SET role_status='awarded', role_attempts=role_attempts+1, role_last_error=NULL WHERE id=?`, [job.id]);
     } catch (error) {
-      await db.query(`UPDATE bot_cgas_completions SET role_status='failed', role_attempts=role_attempts+1, role_last_error=?,
+      await db.query(`UPDATE ${table} SET role_status='failed', role_attempts=role_attempts+1, role_last_error=?,
         role_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=?`,
       [JSON.stringify(failureCategory(error)), waitMinutes(job.role_attempts), job.id]);
     }
   }
 }
 
-async function awardPhpVmsAwards(db, settings) {
+async function findPhpVmsAwardPivot(db) {
+  // phpVMS installations can use either name. Only return an allowlisted SQL identifier.
+  for (const candidate of ['user_awards', 'award_user']) {
+    const [tables] = await db.query('SHOW TABLES LIKE ?', [candidate]);
+    if (tables.some(row => Object.values(row).includes(candidate))) return candidate;
+  }
+  return null;
+}
+
+async function awardPhpVmsAwards(db, settings, tour) {
   if (!settings.awardId) return;
   const awardId = Number(settings.awardId);
   if (!Number.isSafeInteger(awardId) || awardId < 1) {
-    console.error('CGAS_TOUR_AWARD_ID must be a positive numeric phpVMS award ID.');
+    console.error('Tour award ID must be a positive numeric phpVMS award ID.');
     return;
   }
-  // phpVMS installations in the wild use both the current `user_awards`
-  // name and Laravel's conventional `award_user` name. Detect, don't guess.
-  let pivotTable;
-  for (const candidate of ['user_awards', 'award_user']) {
-    const [tables] = await db.query('SHOW TABLES LIKE ?', [candidate]);
-    if (tables.length) { pivotTable = candidate; break; }
-  }
+  const pivotTable = await findPhpVmsAwardPivot(db);
   if (!pivotTable) {
-    console.error('CGAS phpVMS award delivery disabled for this run: neither user_awards nor award_user exists.');
+    console.error('Tour phpVMS award delivery paused: neither user_awards nor award_user exists.');
     return;
   }
-  const [jobs] = await db.query(`SELECT id, user_id, award_attempts FROM bot_cgas_completions
-    WHERE award_status IN ('pending','failed') AND award_attempts < ?
+  const { table, where, params } = deliveryScope(tour, 'award_id', awardId);
+  const [jobs] = await db.query(`SELECT id, user_id, award_attempts FROM ${table}
+    WHERE award_status IN ('pending','failed')${where} AND award_attempts < ?
       AND (award_next_attempt_at IS NULL OR award_next_attempt_at <= UTC_TIMESTAMP())
-    ORDER BY id LIMIT 10`, [MAX_ATTEMPTS]);
+    ORDER BY id LIMIT 10`, [...params, MAX_ATTEMPTS]);
   for (const job of jobs) {
     try {
       const [award] = await db.query('SELECT id FROM awards WHERE id=? LIMIT 1', [awardId]);
       if (!award.length) throw new Error(`phpVMS award ${awardId} does not exist`);
       await db.query(`INSERT IGNORE INTO ${pivotTable} (award_id, user_id, created_at, updated_at)
-        VALUES (?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())`, [awardId, job.user_id]);
-      await db.query(`UPDATE bot_cgas_completions SET award_status='awarded', award_attempts=award_attempts+1,
+        SELECT ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP()
+        WHERE NOT EXISTS (SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=?)`,
+      [awardId, job.user_id, awardId, job.user_id]);
+      await db.query(`UPDATE ${table} SET award_status='awarded', award_attempts=award_attempts+1,
         award_last_error=NULL WHERE id=?`, [job.id]);
     } catch (error) {
-      await db.query(`UPDATE bot_cgas_completions SET award_status='failed', award_attempts=award_attempts+1,
+      await db.query(`UPDATE ${table} SET award_status='failed', award_attempts=award_attempts+1,
         award_last_error=?, award_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=?`,
       [JSON.stringify(failureCategory(error)), waitMinutes(job.award_attempts), job.id]);
     }
   }
 }
 
-async function runChecker({ db: pool, client, tour, settings }) {
-  if (!tour.valid) throw new Error(`Invalid CGAS tour configuration: ${tour.errors.join('; ')}`);
+async function withTourLock(pool, work) {
   const db = pool.getConnection ? await pool.getConnection() : pool;
   let locked = false;
   try {
     const [lockRows] = await db.query('SELECT GET_LOCK(?, 0) AS acquired', [LOCK_NAME]);
     locked = Number(lockRows[0]?.acquired) === 1;
-    if (!locked) return { skipped: 'overlap' };
-    const wasBaseline = await baseline(db, tour, Boolean(settings.roleId));
-    if (!wasBaseline) await detectNew(db, tour, Boolean(settings.roleId));
-    await deliverAnnouncements(db, client, settings, tour.stations.length);
-    await awardRoles(db, client, settings);
-    await awardPhpVmsAwards(db, settings);
-    return { baselined: wasBaseline };
+    return locked ? await work(db) : { skipped: 'overlap' };
   } finally {
     if (locked) try { await db.query('SELECT RELEASE_LOCK(?)', [LOCK_NAME]); } catch {}
     if (db !== pool) db.release();
   }
 }
 
-function startCgasTourChecker(options) {
+async function runChecker({ db: pool, client, tour, settings, pauseIntake }) {
+  if (!tour.valid) throw new Error(`Invalid CGAS tour configuration: ${tour.errors.join('; ')}`);
+  return withTourLock(pool, async db => {
+    const intakePaused = pauseIntake && await pauseIntake(db);
+    const wasBaseline = intakePaused ? false : await baseline(db, tour, Boolean(settings.roleId));
+    if (!intakePaused && !wasBaseline) await detectNew(db, tour, Boolean(settings.roleId));
+    await deliverAnnouncements(db, client, settings, tour.stations.length);
+    await awardRoles(db, client, settings);
+    await awardPhpVmsAwards(db, settings);
+    return { baselined: wasBaseline };
+  });
+}
+
+function startCgasTourChecker(options, check = runChecker) {
   const seconds = Math.max(60, Number(options.settings.intervalSeconds) || 300);
   let running = false;
   const tick = async () => {
     if (running) return;
     running = true;
-    try { await runChecker(options); } catch (error) { logFailure('CGAS tour checker failed:', error); }
+    try { await check(options); } catch (error) { logFailure('CGAS tour checker failed:', error); }
     finally { running = false; }
   };
   void tick();
@@ -334,6 +382,7 @@ module.exports = {
   abbreviatedPilotName,
   announcementMatches,
   fetchPilotVisits,
+  scanPilotVisits,
   scanEligiblePilots,
   ensureVersion,
   insertCompletion,
@@ -345,6 +394,8 @@ module.exports = {
   deliverAnnouncements,
   awardRoles,
   awardPhpVmsAwards,
+  findPhpVmsAwardPivot,
+  withTourLock,
   runChecker,
   startCgasTourChecker,
 };

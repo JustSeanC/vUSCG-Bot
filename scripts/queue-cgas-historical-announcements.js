@@ -2,7 +2,8 @@ const mysql = require('mysql2/promise');
 require('dotenv').config();
 const config = require('../config/cgasStations');
 const { loadTour } = require('../utils/cgas');
-const { queueHistoricalAnnouncements } = require('../utils/cgasTourChecker');
+const { queueHistoricalAnnouncements, withTourLock } = require('../utils/cgasTourChecker');
+const { hasBaseline } = require('../utils/aviationTourAchievements');
 
 async function main() {
   const requestedVersion = process.argv[2];
@@ -17,7 +18,13 @@ async function main() {
     database: process.env.DB_NAME, timezone: 'Z',
   });
   try {
-    const result = await queueHistoricalAnnouncements(db, tour);
+    const result = await withTourLock(db, async connection => {
+      if (await hasBaseline(connection)) {
+        throw new Error('A dual-tour baseline exists. Retrospective announcements require a separately reviewed reconciliation.');
+      }
+      return queueHistoricalAnnouncements(connection, tour);
+    });
+    if (result.skipped) throw new Error('Tour checker is busy. Try again after the current scan.');
     if (result.alreadyQueued) {
       console.log(`Historical announcements for CGAS tour ${tour.version} were already queued; no records changed.`);
     } else {
