@@ -88,11 +88,11 @@ Shows a private, paginated list of airports visited through **arrivals on accept
 Command Staff and Instructor Pilots may use `/myairports user:@Pilot` or `/myairports pilot_id:3015`. A Discord target must have a `discord_links` row; nicknames are never used to infer someone else's identity. Pagination remains controlled by the staff requester.
 
 ### `/mycgas` — Anyone
-Shows private CGAS completion progress. An arrival on an accepted PIREP earns credit; departures do not, and aliases for one station never award duplicate station credit. Returning to an airport on another accepted flight remains a valid arrival and updates the latest visit.
+Shows private Base Tour completion progress. An arrival on an accepted PIREP earns credit; departures do not, and aliases for one station never award duplicate station credit. Returning to an airport on another accepted flight remains a valid arrival and updates the latest visit.
 
 The command displays progress against the current version. Command Staff and Instructor Pilots may use `/mycgas user:@Pilot` or `/mycgas pilot_id:3015`; these lookups only read the shared progress calculation and cannot award or announce completion.
 
-#### Configure the CGAS roster
+#### Configure the Base Tour roster
 
 The authoritative, versioned roster is `config/cgasStations.js`:
 
@@ -237,7 +237,9 @@ File a manual report directly from Discord. Give the aircraft registration, depa
 
 ## Background Processes
 
-### CGAS tour completion checker
+### Base Tour completion checker
+
+Base Tour is the display name. The existing slash commands, `CGAS_TOUR_*` settings, database tables, roster version, and configured phpVMS award name are unchanged.
 
 The checker runs at startup and every `CGAS_TOUR_CHECK_INTERVAL_SECONDS` (default 300 seconds). An in-process guard and a MySQL named lock prevent overlapping runs. It scans every active phpVMS user (`users.state = 1`) in bounded batches and aggregates qualifying arrivals in SQL rather than loading individual PIREPs.
 
@@ -265,7 +267,7 @@ Set optional `CGAS_TOUR_ROLE_ID` to award new, linked guild members a completion
 
 Set `CGAS_TOUR_AWARD_ID=16` to grant the phpVMS **CGAS Grand Tour** award shown at `/admin/awards/16/`. First apply `migrations/003_cgas_phpvms_awards.sql`. Award delivery is idempotent (`INSERT IGNORE` into the detected phpVMS `user_awards` or `award_user` pivot), retried and tracked separately from Discord delivery. Existing stored completions are intentionally queued by migration 003 so previously earned tours appear on the website too. Confirm that award 16 exists in the same phpVMS database before enabling it; leave the setting empty to disable website grants.
 
-The public completion embed uses the pilot's first name and last initial (plus public Pilot ID), not a Discord mention or full surname. Its footer contains only the `/mycgas` prompt; reconciliation compares the persisted pilot ID, final stop, and completion date instead of displaying an internal identifier.
+The public completion embed uses the pilot's first name and last initial (plus public Pilot ID), not a Discord mention or full surname. Its footer contains only the `/mycgas` prompt; reconciliation accepts both the historical CGAS Tour title and the new Base Tour title, while still comparing the persisted pilot ID, final stop, and completion date. No historical messages are edited or reposted.
 
 Command Staff and Instructor Pilots can run the ephemeral `/cgasleaderboard` command. It lists every active pilot, ordered from most current-tour stations visited to least, marks completed tours with 🏆, paginates ten pilots at a time, and restricts buttons to the staff requester. It is read-only and does not grant awards or trigger announcements.
 

@@ -156,6 +156,9 @@ async function resolveRecipient(db, client, guildId, userId) {
   return { user, discordId, member };
 }
 
+const BASE_TOUR_COMPLETION_TITLE = '🏆 Base Tour Complete!';
+const LEGACY_TOUR_COMPLETION_TITLE = '🏆 CGAS Tour Complete!';
+
 function completionEmbed(job, recipient, stationCount) {
   const safeName = abbreviatedPilotName(recipient.user?.name);
   // A Discord mention is rendered with the member's full server display name,
@@ -163,18 +166,18 @@ function completionEmbed(job, recipient, stationCount) {
   // privacy format. Use the authoritative phpVMS identity consistently.
   const identity = `**${safeName} (C${recipient.user?.pilot_id ?? 'unknown'})**`;
   const timestamp = Math.floor(new Date(job.completed_at).getTime() / 1000);
-  return new EmbedBuilder().setColor(0xf1c40f).setTitle('🏆 CGAS Tour Complete!')
-    .setDescription(`Congratulations to ${identity} for visiting every station on the vUSCG CGAS Tour!`)
+  return new EmbedBuilder().setColor(0xf1c40f).setTitle(BASE_TOUR_COMPLETION_TITLE)
+    .setDescription(`Congratulations to ${identity} for visiting every base on the vUSCG Base Tour!`)
     .addFields(
       { name: '📍 Final stop', value: String(job.final_station_name).slice(0, 1024), inline: true },
-      { name: '🚁 Stations visited', value: `${stationCount}/${stationCount}`, inline: true },
+      { name: '🚁 Bases visited', value: `${stationCount}/${stationCount}`, inline: true },
       { name: '📅 Completed', value: `<t:${timestamp}:d>`, inline: true },
     ).setFooter({ text: "Think you're getting close? Check your progress with /mycgas!" });
 }
 
 function announcementMatches(message, job) {
   const embed = message.embeds?.[0];
-  if (!embed || embed.title !== '🏆 CGAS Tour Complete!') return false;
+  if (!embed || (embed.title !== BASE_TOUR_COMPLETION_TITLE && embed.title !== LEGACY_TOUR_COMPLETION_TITLE)) return false;
   const completed = Math.floor(new Date(job.completed_at).getTime() / 1000);
   return embed.fields?.some(field => field.name === '📍 Final stop' && field.value === String(job.final_station_name).slice(0, 1024))
     && embed.fields?.some(field => field.name === '📅 Completed' && field.value === `<t:${completed}:d>`)

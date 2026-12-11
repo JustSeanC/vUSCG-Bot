@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { loadTour, completionFromVisits } = require('../utils/cgas');
 const { resolveCommandPilot } = require('../utils/pilotStats');
 const { baseline, ensureVersion, insertCompletion, queueHistoricalAnnouncements, deliverAnnouncements, awardRoles, tokenFor,
-  abbreviatedPilotName, completionEmbed, awardPhpVmsAwards } = require('../utils/cgasTourChecker');
+  abbreviatedPilotName, completionEmbed, announcementMatches, awardPhpVmsAwards } = require('../utils/cgasTourChecker');
 const { fetchCgasLeaderboard } = require('../commands/cgasleaderboard');
 const { sendEphemeralPages } = require('../utils/pagination');
 
@@ -52,6 +52,8 @@ test('completion announcements abbreviate pilot names and contain no reconciliat
     completed_at: '2026-01-02', final_station_name: 'CGAS B', announcement_token: token,
   }, { user: { name: 'Jane Coast Guard', pilot_id: 42 } }, 2).toJSON();
 
+  assert.equal(embed.title, '🏆 Base Tour Complete!');
+  assert.match(embed.description, /every base on the vUSCG Base Tour/);
   assert.match(embed.description, /Jane G\. \(C42\)/);
   assert.equal(embed.footer.text.startsWith("Think you're getting close? Check your progress with /mycgas!"), true);
   assert.equal(embed.footer.text, "Think you're getting close? Check your progress with /mycgas!");
@@ -250,4 +252,45 @@ test('a failed historical campaign rolls back and remains retryable', async () =
   };
   await assert.rejects(() => queueHistoricalAnnouncements(db, config(stations)), /write failed/);
   assert.deepEqual(events, ['begin', 'rollback']);
+});
+
+test('Base Tour reconciliation keeps the same identity checks for both titles', () => {
+  const job = { completed_at: '2026-01-02', final_station_name: 'HITRON Jacksonville', pilot_id: 42 };
+  const fresh = completionEmbed(job, { user: { name: 'Jane Coast Guard', pilot_id: 42 } }, 2).toJSON();
+  const historical = { ...fresh, title: '🏆 CGAS Tour Complete!', description: 'Congratulations to **Jane G. (C42)** for visiting every station on the vUSCG CGAS Tour!' };
+  for (const embed of [historical, fresh]) {
+    const message = { embeds: [embed] };
+    assert.equal(announcementMatches(message, job), true);
+    for (const changed of [
+      { pilot_id: 43 }, { completed_at: '2026-01-03' }, { final_station_name: 'CGAS B' },
+    ]) assert.equal(announcementMatches(message, { ...job, ...changed }), false);
+  }
+  assert.equal(announcementMatches({ embeds: [{ ...fresh, title: 'Unrelated tour' }] }, job), false);
+});
+
+test('interrupted Base Tour sends reconcile historical and current messages without reposting', async () => {
+  const job = { id: 7, completed_at: '2026-01-02', final_station_name: 'HITRON Jacksonville', pilot_id: 42 };
+  const fresh = completionEmbed(job, { user: { name: 'Jane Coast Guard', pilot_id: 42 } }, 2).toJSON();
+  const historical = { ...fresh, title: '🏆 CGAS Tour Complete!' };
+  for (const [embeds, matched] of [[[historical], true], [[fresh], true], [[{ ...fresh, description: 'Other pilot (C43)' }], false]]) {
+    let sendingJob = job;
+    const writes = [];
+    const db = { query: async (sql, args) => {
+      if (sql.includes("announcement_status = 'sending' LIMIT")) return [sendingJob ? [sendingJob] : []];
+      if (sql.includes('SELECT *') && sql.includes("announcement_status='pending'")) return [[]];
+      assert.match(sql, /UPDATE bot_cgas_completions/);
+      assert.match(sql, /WHERE id=\? AND announcement_status='sending'/);
+      writes.push({ sql, args }); sendingJob = null;
+      return [{ affectedRows: 1 }];
+    }};
+    const channel = { isTextBased: () => true,
+      messages: { fetch: async () => [{ id: 'existing', channelId: 'tour', embeds }] },
+      send: async () => assert.fail('reconciliation must not resend'),
+    };
+    const client = { channels: { fetch: async () => channel } };
+    for (let n = 0; n < 2; n++) await deliverAnnouncements(db, client, { channelId: 'tour' }, 2);
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0].sql.includes(matched ? "announcement_status='sent'" : "announcement_status='uncertain'"));
+    if (matched) assert.deepEqual(writes[0].args, ['existing', 'tour', job.id]);
+  }
 });
