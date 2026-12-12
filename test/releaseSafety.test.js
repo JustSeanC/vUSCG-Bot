@@ -23,6 +23,42 @@ test('rank sync prefers verified links and skips conflicting or ambiguous accoun
   assert.equal(findRankMember(members, [], 3250), undefined);
 });
 
+test('Stage Zero is a voluntary staff choice with the original option key and no hour threshold', () => {
+  const result = spawnSync(process.execPath, ['deploy-commands.js', '--print'], {
+    cwd: require('node:path').join(__dirname, '..'), encoding: 'utf8',
+  });
+  assert.equal(result.status, 0);
+  const options = JSON.parse(result.stdout).find(command => command.name === 'activate').options;
+  const stage = options.find(option => option.name === 'low_hours');
+  assert.match(options.find(option => option.name === 'notes').description, /Visible to the pilot and staff/);
+  assert.equal(stage.required, false);
+  assert.match(stage.description, /Stage Zero instructions.*blank to skip/);
+  assert.deepEqual(stage.choices, [{ name: 'Yes, send Stage Zero instructions', value: 'yes' }]);
+  for (const option of options) assert.doesNotMatch(option.description, /hours?|50|100|mandatory|required/i);
+});
+
+test('only an explicit yes reaches the Stage Zero authority check, regardless of notes', async () => {
+  for (const choice of [null, 'no', 'yes']) {
+    let reply;
+    let reads = 0;
+    const interaction = {
+      guildId: null,
+      options: {
+        getInteger: () => 1234, getUser: () => ({ id: 'test-pilot' }),
+        getString: key => key === 'low_hours' ? choice : 'Stage Zero, 55 hours',
+      },
+      deferReply: async () => {},
+      editReply: async message => { reply = message.content; },
+    };
+    await activate.execute({
+      interaction, roles: { COMMAND_STAFF_ROLE_ID: 'staff' }, hasRole: id => id === 'staff',
+      db: { query: async sql => { assert.match(sql, /^SELECT .* FROM users/); reads++; return [[]]; } },
+    });
+    assert.equal(reads, choice === 'yes' ? 0 : 1);
+    assert.match(reply, choice === 'yes' ? /Stage Zero.*configured vUSCG server/ : /No user found/);
+  }
+});
+
 test('activation refuses to reset a graduated pilot or replace an existing account link', async () => {
   for (const fixture of ['rank', 'link']) {
     const replies = [];

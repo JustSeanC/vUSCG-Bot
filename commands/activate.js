@@ -33,7 +33,7 @@ module.exports = {
     const notesRaw = interaction.options.getString('notes'); // optional
     const notes = notesRaw ? notesRaw.trim() : null;
 
-    // NEW: optional dropdown for hours band
+    // Retain the legacy option name. Only an explicit staff choice requests Stage Zero instructions.
     const lowHours = interaction.options.getString('low_hours'); // optional
 
     const trainingChannelId = process.env.TRAINING_CHANNEL_ID || '1174748570948223026';
