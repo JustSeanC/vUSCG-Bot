@@ -44,3 +44,14 @@ CREATE TABLE IF NOT EXISTS bot_aviation_tour_completions (
   KEY ix_bot_aviation_tour_role (tour_id, role_status, role_next_attempt_at),
   KEY ix_bot_aviation_tour_award (tour_id, award_status, award_next_attempt_at)
 ) ENGINE=InnoDB;
+
+-- Immutable operator approvals for individual groups of at most ten historical
+-- awards OR announcements. The worker has SELECT only on this table.
+CREATE TABLE IF NOT EXISTS bot_aviation_tour_approvals (
+  digest CHAR(64) NOT NULL PRIMARY KEY,
+  batch_json JSON NOT NULL,
+  operator_name VARCHAR(80) NOT NULL,
+  database_actor VARCHAR(288) NOT NULL,
+  reason VARCHAR(255) NOT NULL,
+  approved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;

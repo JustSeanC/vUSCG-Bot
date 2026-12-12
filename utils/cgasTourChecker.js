@@ -28,7 +28,7 @@ async function fetchPilotVisits(db, userIds, codes) {
            MIN(p.submitted_at) AS first_visit, MAX(p.submitted_at) AS last_visit,
            SUBSTRING_INDEX(GROUP_CONCAT(p.id ORDER BY p.submitted_at, p.id SEPARATOR ','), ',', 1) AS first_pirep_id
       FROM pireps p
-     WHERE p.user_id IN (${userSlots}) AND p.state = ? AND p.deleted_at IS NULL
+     WHERE p.user_id IN (${userSlots}) AND p.state = ? AND p.deleted_at IS NULL AND p.submitted_at IS NOT NULL
        AND p.arr_airport_id IN (${codeSlots})
      GROUP BY p.user_id, p.arr_airport_id`, [...userIds, ACCEPTED_PIREP_STATE, ...codes]);
   return rows;
@@ -171,8 +171,9 @@ function completionEmbed(job, recipient, stationCount, tour) {
   const timestamp = Math.floor(new Date(job.completed_at).getTime() / 1000);
   const title = tour ? `${tour.name} Complete!` : 'CGAS Tour Complete!';
   const tourName = tour?.name || 'CGAS Tour';
+  const recognition = Number(job.baselined) ? '**Retrospective recognition**\n' : '';
   return new EmbedBuilder().setColor(0xf1c40f).setTitle(`🏆 ${title}`)
-    .setDescription(`Congratulations to ${identity} for visiting every required destination on the vUSCG ${tourName}!`)
+    .setDescription(`${recognition}Congratulations to ${identity} for visiting every required destination on the vUSCG ${tourName}!`)
     .addFields(
       { name: '📍 Final stop', value: String(job.final_station_name).slice(0, 1024), inline: true },
       { name: '🚁 Stations visited', value: `${stationCount}/${stationCount}`, inline: true },
@@ -192,17 +193,22 @@ function announcementMatches(message, job, tour) {
     && embed.description?.includes(`(C${job.pilot_id})`);
 }
 
-function deliveryScope(tour, field, value) {
+function deliveryScope(tour, field, value, reviewedIds, alias = '') {
   if (!tour) return { table: 'bot_cgas_completions', where: '', params: [] };
+  // Normal intake never leases a historical job. Only a revalidated batch
+  // under the tour lock supplies IDs.
+  const history = reviewedIds?.length
+    ? `baselined=1 AND ${alias}id IN (${reviewedIds.map(() => '?').join(',')})`
+    : 'baselined=0';
   return {
     table: 'bot_aviation_tour_completions',
-    where: ` AND tour_id=? AND ${field}=?`,
-    params: [tour.id, value],
+    where: ` AND tour_id=? AND ${field}=? AND ${history}`,
+    params: [tour.id, value, ...(reviewedIds || [])],
   };
 }
 
-async function reconcileSending(db, channel, tour, botId) {
-  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', channel.id);
+async function reconcileSending(db, channel, tour, botId, reviewedIds) {
+  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', channel.id, reviewedIds, 'c.');
   const [jobs] = await db.query(`SELECT c.id, c.tour_version, c.completed_at, c.final_station_name, u.pilot_id
     FROM ${table} c JOIN users u ON u.id=c.user_id
     WHERE c.announcement_status = 'sending'${where} ORDER BY c.id LIMIT 25`, params);
@@ -228,7 +234,7 @@ function definiteSendRejection(error) {
     || [50013, 10003].includes(Number(error.code));
 }
 
-async function deliverAnnouncements(db, client, settings, stationCount, tour) {
+async function deliverAnnouncements(db, client, settings, stationCount, tour, reviewedIds) {
   if (!settings.channelId) return;
   let channel;
   try { channel = await client.channels.fetch(settings.channelId); }
@@ -237,15 +243,16 @@ async function deliverAnnouncements(db, client, settings, stationCount, tour) {
     console.error('Tour announcement channel unavailable or outside the configured guild; announcements remain pending.');
     return;
   }
-  await reconcileSending(db, channel, tour, client.user?.id);
-  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', settings.channelId);
+  await reconcileSending(db, channel, tour, client.user?.id, reviewedIds);
+  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', settings.channelId, reviewedIds);
   const [jobs] = await db.query(`SELECT * FROM ${table} WHERE announcement_status='pending'${where}
     AND announcement_attempts < ? AND (announcement_next_attempt_at IS NULL OR announcement_next_attempt_at <= UTC_TIMESTAMP())
     ORDER BY id LIMIT 10`, [...params, MAX_ATTEMPTS]);
   for (const job of jobs) {
     // Fetch content before claiming so a read error does not make delivery ambiguous.
     const recipient = await resolveRecipient(db, client, settings.guildId, job.user_id);
-    const embed = completionEmbed(job, recipient, stationCount, tour);
+    const originalCount = job.legacy_completion_id ? settings.originalStationCount : null;
+    const embed = completionEmbed(job, recipient, originalCount || stationCount, tour);
     const [claim] = await db.query(`UPDATE ${table} SET announcement_status='sending', announcement_attempts=announcement_attempts+1
       WHERE id=? AND announcement_status='pending'`, [job.id]);
     if (claim.affectedRows !== 1) continue;
@@ -300,7 +307,7 @@ async function findPhpVmsAwardPivot(db) {
   return null;
 }
 
-async function awardPhpVmsAwards(db, settings, tour) {
+async function awardPhpVmsAwards(db, settings, tour, reviewedIds) {
   if (!settings.awardId) return;
   const awardId = Number(settings.awardId);
   if (!Number.isSafeInteger(awardId) || awardId < 1) {
@@ -312,7 +319,7 @@ async function awardPhpVmsAwards(db, settings, tour) {
     console.error('Tour phpVMS award delivery paused: neither user_awards nor award_user exists.');
     return;
   }
-  const { table, where, params } = deliveryScope(tour, 'award_id', awardId);
+  const { table, where, params } = deliveryScope(tour, 'award_id', awardId, reviewedIds);
   const [jobs] = await db.query(`SELECT id, user_id, award_attempts FROM ${table}
     WHERE award_status IN ('pending','failed')${where} AND award_attempts < ?
       AND (award_next_attempt_at IS NULL OR award_next_attempt_at <= UTC_TIMESTAMP())
@@ -325,9 +332,17 @@ async function awardPhpVmsAwards(db, settings, tour) {
         SELECT ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP()
         WHERE NOT EXISTS (SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=?)`,
       [awardId, job.user_id, awardId, job.user_id]);
+      if (reviewedIds) {
+        const [[present]] = await db.query(`SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=? LIMIT 1`, [awardId, job.user_id]);
+        if (!present) throw new Error('Historical award insert was not confirmed.');
+      }
       await db.query(`UPDATE ${table} SET award_status='awarded', award_attempts=award_attempts+1,
         award_last_error=NULL WHERE id=?`, [job.id]);
     } catch (error) {
+      if (reviewedIds) {
+        const [[present]] = await db.query(`SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=? LIMIT 1`, [awardId, job.user_id]);
+        if (!present) throw new Error('Historical award insert was not confirmed.');
+      }
       await db.query(`UPDATE ${table} SET award_status='failed', award_attempts=award_attempts+1,
         award_last_error=?, award_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=?`,
       [JSON.stringify(failureCategory(error)), waitMinutes(job.award_attempts), job.id]);

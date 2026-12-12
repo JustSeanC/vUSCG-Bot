@@ -216,6 +216,10 @@ async function existingNativeAward(db, pivot, userId, awardId) {
   return matches.length > 0;
 }
 
+function historyContext(settings) {
+  return { legacy, tours, delivery: normalizeSettings(settings), verifyLegacyLedger, readVersion };
+}
+
 async function runAviationTours({ db: pool, client, settings }) {
   const delivery = normalizeSettings(settings);
   return withTourLock(pool, async db => {
@@ -260,8 +264,12 @@ async function runAviationTours({ db: pool, client, settings }) {
       await awardRoles(db, client, delivery[index], tour);
       await awardPhpVmsAwards(db, delivery[index], tour);
     }
+    if (settings?.historyBatch) {
+      const { dispatchHistoricalBatch } = require('./aviationTourHistory');
+      await dispatchHistoricalBatch(db, client, historyContext(settings), settings.historyBatch);
+    }
     return { added };
   });
 }
 
-module.exports = { initializeAviationTours, previewAviationTourTransition, readTourAchievements, runAviationTours, hasBaseline };
+module.exports = { historyContext, initializeAviationTours, previewAviationTourTransition, readTourAchievements, runAviationTours, hasBaseline };
