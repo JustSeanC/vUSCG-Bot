@@ -11,20 +11,39 @@ function normalizeStations(stations = []) {
 
 function loadTour(config) {
   const version = String(config?.version || '').trim();
+  const id = String(config?.id || '').trim();
+  const legacy = config?.legacy === true;
+  const identified = Boolean(id && !legacy);
   const stations = normalizeStations(config?.stations);
   const ids = new Set();
+  const aliasOwners = new Map();
   const errors = [];
   if (!version) errors.push('tour version is missing');
+  if (identified && (!version.startsWith(id + ':') || version.length <= id.length + 1)) {
+    errors.push('tour version must qualify its stable tour ID');
+  }
   if (!stations.length) errors.push('station roster is empty');
   for (const station of stations) {
     if (!station.id || ids.has(station.id)) errors.push(`station ID is missing or duplicated: ${station.id || '(empty)'}`);
     ids.add(station.id);
     if (!station.name) errors.push(`station ${station.id || '(unknown)'} has no display name`);
     if (!station.airportCodes.length) errors.push(`station ${station.id || '(unknown)'} has no airport aliases`);
+    if (identified) {
+      for (const code of station.airportCodes) {
+        const owner = aliasOwners.get(code);
+        if (owner && owner !== station.id) errors.push(`airport alias ${code} identifies both ${owner} and ${station.id}`);
+        aliasOwners.set(code, station.id);
+      }
+    }
   }
   const requirements = stations.map(({ id, airportCodes }) => ({ id, airportCodes }));
-  const requirementHash = crypto.createHash('sha256').update(JSON.stringify(requirements)).digest('hex');
-  return { version, stations, requirements, requirementHash, valid: errors.length === 0, errors };
+  // Legacy rows were hashed without a tour identity. Independent tours include
+  // theirs so an identical roster cannot share the historical fingerprint.
+  const snapshot = identified ? { id, version, requirements } : requirements;
+  const requirementHash = crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  const metadata = id ? { id, legacy, displayVersion: config.displayVersion, name: config.name,
+    progressCommand: config.progressCommand } : {};
+  return { ...metadata, version, stations, requirements, requirementHash, valid: errors.length === 0, errors };
 }
 
 function matchStations(stations, airportRows) {
