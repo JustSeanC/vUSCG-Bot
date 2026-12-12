@@ -33,15 +33,15 @@ const commands = [
   )
   .addStringOption(option =>
     option.setName('notes')
-      .setDescription('Optional notes (e.g., "Needs Stage 0, hours show 55")')
+      .setDescription('Optional welcome note. Visible to the pilot and staff in a new training thread.')
       .setRequired(false)
   )
   .addStringOption(option =>
     option.setName('low_hours')
-      .setDescription('Optional: onboarding resources based on flight hours')
+      .setDescription('Send Stage Zero instructions? Leave blank to skip. Staff decide for each pilot.')
       .setRequired(false)
       .addChoices(
-        { name: 'Between 50 and 100 hours (Stage Zero required)', value: 'yes' },
+        { name: 'Yes, send Stage Zero instructions', value: 'yes' },
       )
   )
   .toJSON(),
