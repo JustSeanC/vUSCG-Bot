@@ -339,10 +339,6 @@ async function awardPhpVmsAwards(db, settings, tour, reviewedIds) {
       await db.query(`UPDATE ${table} SET award_status='awarded', award_attempts=award_attempts+1,
         award_last_error=NULL WHERE id=?`, [job.id]);
     } catch (error) {
-      if (reviewedIds) {
-        const [[present]] = await db.query(`SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=? LIMIT 1`, [awardId, job.user_id]);
-        if (!present) throw new Error('Historical award insert was not confirmed.');
-      }
       await db.query(`UPDATE ${table} SET award_status='failed', award_attempts=award_attempts+1,
         award_last_error=?, award_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=?`,
       [JSON.stringify(failureCategory(error)), waitMinutes(job.award_attempts), job.id]);
