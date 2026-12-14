@@ -151,7 +151,7 @@ async function sendInstruction(ctx, staffPilot, pilotId, action) {
   });
 }
 
-async function managedEnrollment(ctx, pilotId, action, program) {
+async function managedEnrollment(ctx, pilotId, action, program, route) {
   const { db, interaction } = ctx;
   const options = interaction.options;
   const pilot = await managed.findManagedPilot(db, pilotId);
@@ -163,6 +163,7 @@ async function managedEnrollment(ctx, pilotId, action, program) {
   const reason = action === 'reopen' ? text(options.getString('reason'), 'Reopening reason', true) : null;
   if (action === 'reopen' && !completionEvent) throw new TrainingError('This enrollment has no recorded completion to reopen.');
   if (action === 'enroll' && completionEvent) throw new TrainingError('This enrollment is completed. Use /training reopen if the trainee needs to return to training.');
+  managed.requireEntryReview(route, action, enrollment);
   if (action === 'pause' && (options.getBoolean('repeat') || options.getString('note'))) {
     throw new TrainingError('Pause requests cannot send instructional notes.');
   }
@@ -293,7 +294,8 @@ async function execute(ctx) {
     }
     if (managedAction) {
       const program = code(interaction.options.getString('track'), 'program');
-      if (await managed.isManaged(interaction, program)) return await managedEnrollment(ctx, pilotId, action, program);
+      const route = await managed.enrollmentRoute(interaction, program);
+      if (route !== 'legacy') return await managedEnrollment(ctx, pilotId, action, program, route);
       if (action === 'reopen') throw new TrainingError('Use Reopen Training in /pilot manage for this unmanaged program.');
       if (!canUse(action, pilotId != null, hasRole, roles)) throw new TrainingError('You do not have permission to use that training command.');
     }
