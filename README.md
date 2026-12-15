@@ -297,7 +297,7 @@ See [P06 enrollment and training resources](docs/training-p06.md) for instructor
 
 ## Development and release
 
-Use the [paired integration and release checklist](docs/integration-and-release.md) for branch handoffs, qualification and operational approvals. The original package instructions below apply only to that named release.
+Use the [paired integration and release checklist](docs/integration-and-release.md) for branch handoffs, qualification and operational approvals. Follow the [dedicated service account checks](docs/integration-and-release.md#bot-service-context) before touching the bot. The original package instructions below apply only to that named release.
 
 ## Production release
 

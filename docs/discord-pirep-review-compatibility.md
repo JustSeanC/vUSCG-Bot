@@ -17,7 +17,7 @@ Keep the existing HTTPS bridge URL and HMAC secret, throttle, Discord guild, rev
 
 1. Verify the exact source and schema on an isolated copy. Confirm the installed review controller has no additional local approval policy. Retain any verified local checks in the reviewed merged controller. Back up the active controller and both bot files, preserving ownership and modes. Record the deployed commit and existing PM2 process name. Keep the existing configuration and the Discord message cache.
 2. Disarm Discord decisions using the existing [production cutover shutdown procedure](production-cutover.md#rollback). Drain in-flight reviews and stop the configured PM2 bot. If rolling out the Operations Center native chain in the same window, also drain native writers as directed by its handoff and apply P12, P14, P15, P16 and P19B.1 in that order. Install this controller **after P15** and preferably after the complete chain. On a Crew Center that receives this controller before P15, do a reviewed isolated merge when adding P15. Do not reapply P15's controller hunk to this replacement or discard the rest of P15. The replacement denies every revisionless decision.
-3. Replace the backed-up files as the existing service operators. Set the variables below to the verified checkout, installed directories and PM2 entry. Run the website and bot parts on their respective hosts. Take the backup before running the copies. If either installed file has local changes, integrate those changes before copying the candidate.
+3. Verify `check_bot_service stopped` in the [dedicated bot account session](integration-and-release.md#bot-service-context). Replace the backed-up files as the existing service operators. Set the variables below to the verified checkout, installed directories and PM2 entry. Run the website and bot parts on their respective hosts. Take the backup before running the copies. If either installed file has local changes, integrate those changes before copying the candidate.
 
 ```sh
 # Website operator, while Discord decisions are disarmed.
@@ -33,9 +33,9 @@ cp "$RELEASE_CHECKOUT/utils/pirepBridge.js" "$BOT_ROOT/utils/pirepBridge.js"
 cp "$RELEASE_CHECKOUT/utils/pendingPireps.js" "$BOT_ROOT/utils/pendingPireps.js"
 node --check "$BOT_ROOT/utils/pirepBridge.js"
 node --check "$BOT_ROOT/utils/pendingPireps.js"
-pm2 restart "$PM2_NAME"
-pm2 describe "$PM2_NAME"
 ```
+
+Stop on a failed copy or syntax check. Only with restart approval, use the checked restart in that same account session.
 
 4. Confirm one PM2 instance, the two throttled POST routes, signed status over HTTPS and the authoritative revision. The admin list and detail pages continue to use native review. On a disposable report verify a revisionless refresh, a stale edit, a simultaneous native decision and a training report that can be approved only after its evaluation is recorded. Follow the coordinated training hotfix package when updating an installed site.
 

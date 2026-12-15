@@ -97,7 +97,7 @@ Use `migrations/009_training_vip.sql` on the MySQL 8.4 CHECK-constraint profile.
 
 ### Deploy enrollment completion
 
-1. Match the bot checkout to the reviewed `main` commit. Record the currently deployed commit, Discord command definitions, and any existing local configuration and PM2 process. Back up files and the selected database. Pause bot and training writers for the schema change, and allow time for an InnoDB rebuild or metadata lock on the enrollment table.
+1. Match the [dedicated service account](integration-and-release.md#bot-service-context) and bot checkout to the exact owner-approved source. Record the currently deployed commit, Discord command definitions, and any existing local configuration and PM2 process. Back up files and the selected database. Pause bot and training writers for the schema change, and allow time for an InnoDB rebuild or metadata lock on the enrollment table.
 2. Confirm migrations through 009 already exist, then apply 010 using the same file on both tested MySQL profiles. Use the existing verified connection and a client that stops on the first error. Migration 010 seeds the approved specialty programs, adds the current completion reference and its consistency guard, and creates the audit history table. Existing active and paused rows retain their state. Repeating the migration preserves existing records.
 
    ```bash
@@ -107,7 +107,7 @@ Use `migrations/009_training_vip.sql` on the MySQL 8.4 CHECK-constraint profile.
    ```
 
 3. Verify `SHOW CREATE TABLE vuscg_training_enrollments` contains the completion reference and `fk_training_enrollment_completion_guard`. Check `vuscg_training_enrollment_events` exists and the seven program codes appear in the catalog. Review counts and enrollments against the backup baseline.
-4. On the approved bot host, use Node.js 24, run `npm ci --omit=dev`, and check the registration with `node deploy-commands.js --print`. Update the configured guild with `node deploy-commands.js` and start the reviewed code using the existing process entry. Keep the existing environment and native synchronization flags. The release changes the optional phpVMS trainee worker's stale-queue check. Keep native workers disabled under their existing holds and install the compatible worker before any separately approved enablement.
+4. With the existing entry verified stopped, use the approved Node.js 24 runtime, run `npm ci --omit=dev`, and preview with `node deploy-commands.js --print`. Update the guild with `node deploy-commands.js` only under separate registration approval. Use the checked restart only when authorized. Keep the existing environment and native synchronization flags. The release changes the optional phpVMS trainee worker's stale-queue check. Keep native workers disabled under their existing holds and install the compatible worker before any separately approved enablement.
 5. Check the active and completed roster filters, specialty definitions, and a reviewed control account in the approved integration environment. When ready, run the optional reconciliation below under an approved change reference.
 
 ### Reconcile historical graduates

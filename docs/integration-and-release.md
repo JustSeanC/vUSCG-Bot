@@ -9,13 +9,59 @@ Use the [shared development register](https://github.com/JustSeanC/vUSCG-Operati
 | Operations Center | `dev` | `production` |
 | Discord bot | `dev-0.7.0` until a qualified transition to `dev` | `main` after deployment history and automation are reconciled |
 
-The target is one integrated development branch and one deployed branch per repository. For now, retain bot `dev-0.6.0` as the deployed-compatible maintenance reference. Verify the running commit independently. Neither the default branch nor a branch name proves what is running. The legacy [deploy script](../deploy.sh) checks out and pulls `main`. Never run it to inspect a ref.
+The target is one integrated development branch and one deployed branch per repository. For now, retain bot `dev-0.6.0` as the deployed-compatible maintenance reference. Verify the running commit independently. Neither the default branch nor a branch name proves what is running. Use the [dedicated account procedure](#bot-service-context) for bot operations.
 
 ### Bot branch transition
 
 - [ ] Inventory incoming PRs and fork bases, rules, CI filters, service hooks, deployment scripts, external runners, paired references, contributor checkouts and recovery anchors. Confirm branch updates cannot trigger an unintended deployment. The [training workflow](../.github/workflows/training-system.yml) filters pushes to `main` and historical training branches and PRs into `main`. Neither development name currently starts that workflow.
 - [ ] After consumers are ready, verify the shared tip again. Qualify `dev` at that exact source, migrate PR bases, tracking branches, procedures and validation inputs, and verify the same tree and checks before retiring the old name. Stop on divergent source or a remaining dependency. Keep the prior source recoverable through the switch.
 - [ ] Reconcile `main` separately with Sean's approval. Preserve deployment history, the exact accepted deployed tree, the previous rollback target and worker safety. Retire the maintenance exception only after confirming all consumers have migrated.
+
+## Bot service context
+
+The operating account is a locked, non-login account with its own systemd-managed PM2 daemon. The owner reported a single working instance after the December 15, 2026 move. Recheck the installed SHA and service identity at the next approved window. Leave the disabled legacy root service and its retained files untouched. Never use the old [deploy helper](../deploy.sh), which changes the checkout and restarts the old process. Do not use a package worker account or store package keys with the bot.
+
+**Before maintenance.** Use the operator's protected inventory for the account (`BOT_USER`), service unit (`BOT_UNIT`), working directory (`BOT_ROOT`), pinned Node 24 binary directory (`NODE_BIN`), exact version including the leading v (`NODE_VERSION`), PM2 home (`PM2_HOME`) and existing app name (`PM2_NAME`). Keep those values off GitHub. Use the operator's approved run-as procedure for that account with its own home, a clean environment, the approved PM2 executable and the reviewed release checkout (absolute `RELEASE_CHECKOUT`). Do not enable interactive login. In the same Bash session, verify the existing context before using PM2.
+
+```bash
+check_bot_service() {
+    local daemon state="${1:?choose online or stopped}"
+    case "$state" in online|stopped) ;; *) return 1 ;; esac
+    [[ -n ${BOT_USER:-} && $(id -u) != 0 && $(id -un) == "$BOT_USER" ]] &&
+    [[ ${BOT_ROOT:-} == /* && ${NODE_BIN:-} == /* && ${PM2_HOME:-} == /* ]] &&
+    [[ ${RELEASE_CHECKOUT:-} == /* && -n ${BOT_UNIT:-} && -n ${PM2_NAME:-} && ${NODE_VERSION:-} == v24.* ]] &&
+    systemctl is-active --quiet "$BOT_UNIT" &&
+    [[ $(systemctl show -p User --value "$BOT_UNIT") == "$BOT_USER" ]] &&
+    [[ -O "$PM2_HOME" && -O "$PM2_HOME/rpc.sock" && -S "$PM2_HOME/rpc.sock" ]] &&
+    [[ -r "$PM2_HOME/pm2.pid" ]] &&
+    daemon=$(systemctl show -p MainPID --value "$BOT_UNIT") &&
+    [[ $daemon =~ ^[1-9][0-9]*$ && $(cat "$PM2_HOME/pm2.pid") == "$daemon" ]] &&
+    [[ $(command -v node) == "$NODE_BIN/node" && $(node --version) == "$NODE_VERSION" ]] &&
+    node "$RELEASE_CHECKOUT/scripts/production-release/pm2-control.js" "$state" "$BOT_ROOT" "$PM2_NAME" ||
+    { echo "STOP. Check service account, supervisor, Node runtime and app identity." >&2; return 1; }
+}
+export PM2_HOME
+export PATH="${NODE_BIN:?missing approved Node directory}:$PATH"
+check_bot_service online
+```
+
+A successful online check prints one PID for the expected single fork of `index.js`. Stop on mismatch, an unexpected second starter, a changed checkout or an unverifiable backup. Never start another PM2 daemon to fix a failed check. Keep raw PM2 output and environment values private.
+
+**Approved restart only.** Drain writers and stop the verified entry under the release-specific procedure. Before file replacement, require `check_bot_service stopped`. Preserve configuration, caches, lockfile and rollback material. After the approved replacement and offline checks, resume the existing entry once.
+
+```bash
+check_bot_service stopped && pm2 restart "$PM2_NAME" && check_bot_service online
+```
+
+Confirm Discord readiness, one stable instance and no restart loop before releasing the hold. If the result is uncertain, inspect the existing instance before retrying. On failure keep writers paused and restore the prior approved files, dependencies and configuration under the same account according to the release plan. Verify one healthy instance before reopening. Returning to the retired service requires a separate decision. A restart does not authorize guild registration, delivery, schema changes or activation.
+
+### Legacy backup reference
+
+[Bot #42](https://github.com/JustSeanC/vUSCG-Bot/issues/42) remains open for private operator evidence. The [old script](https://github.com/JustSeanC/vUSCG-Bot/blob/122954ce308af945dd66083d9aaa2b6830454299/dbBackup.js) exported only `aircraft`, `pireps` and `users` from one configured database, sent the ZIP to Discord and aged local files after three days. Its [in-process timer](https://github.com/JustSeanC/vUSCG-Bot/commit/16734faa0439858aa6267236f664fcd350f2d6cd) targeted 03:00 host time with a UTC day marker. [Timer removal](https://github.com/JustSeanC/vUSCG-Bot/commit/4f52f9f10e851cd5ff57943b4726b5f92e6a0386) in September 2025 and [file removal](https://github.com/JustSeanC/vUSCG-Bot/commit/ac6b3bdb5cd22a46cd64e8f29d8b86d95719833c) in January 2026 predate the account move. No recurring replacement was found in repository history. The script caught errors, so a date marker or clean process exit cannot prove a successful backup.
+
+1. Leave the legacy cron entry unchanged. Do not restore the script, redirect it to the new account, grant backup privileges to the bot or schedule the release database installer. That installer changes schema.
+2. Have the operator privately identify the cron owner, actual schedule and time zone, intended schemas, last verified successful job, retention and current independent backup owner. Match protected job receipts to existing artifacts and recovery points for each schema, including dependent Operations Center data. The old timer does not establish the external schedule.
+3. Require a matching isolated restore receipt or separately authorize a private restore with writers, scheduled jobs and network delivery disabled. Check integrity, related records, representative counts and measured recovery time. Escalate missing, stale or unverified coverage to Sean. Request separate approval to retire the exact stale entry only after coverage is proven. Preserve a protected rollback copy of the original schedule.
 
 ## Contributor handoff
 

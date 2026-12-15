@@ -1,6 +1,6 @@
 # Production release vuscg-pirep-production-v1
 
-Use the [production cutover runbook](production-cutover.md) for installation, activation and rollback. The runbook is byte-identical to `INSTALL.md` from the production ZIP.
+The [original cutover runbook](production-cutover.md) is retained as the byte-identical `INSTALL.md` for that ZIP. Do not replay it against a later release. For future bot deployments use the [dedicated service account](integration-and-release.md#bot-service-context) and the approved release-specific plan. Never start the disabled root service.
 
 ## Source and package identity
 

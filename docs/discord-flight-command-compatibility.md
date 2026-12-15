@@ -10,7 +10,7 @@ Every eligible linked pilot can use `/manualpirep` to file their own flight, use
 
 For an installation that already runs the Sequence 8 bridge, the Crew Center increment has two files, `config/vuscg_discord_flight.php` and `modules/VuscgCustom/Services/DiscordFlightCommands.php`. Match the installed originals against the known-good deployment or review any local differences before replacing them. Back up both files and the existing effective config and cache state. For vUSCG, set `VUSCG_DISCORD_MANUAL_ADMIN_ROLE_IDS=1` in protected Laravel configuration. The empty default denies administrative requests. Keep the existing signing keys, feature gates, route group, movement patch, schema and grants. Validate PHP syntax, refresh Laravel configuration using the site's standard cache mode, verify all four existing signed routes, and prove that the installed bot still works before promoting the bot commit.
 
-Use the existing GitHub-based deployment workflow after approval. Roll back administrative filing by clearing the configured administrative role IDs and refreshing the config cache. To roll back the code as well, restore the previous approved bot commit and guild command definition before restoring the two Crew Center files. Keep the receipt table and existing native movement wrapper so a pending staff filing still suppresses movement when accepted.
+Use the approved exact source and the [dedicated bot service procedure](integration-and-release.md#bot-service-context). Do not run the legacy deploy helper. Roll back administrative filing by clearing the configured administrative role IDs and refreshing the config cache. To roll back the code as well, restore the previous approved bot commit and guild command definition before restoring the two Crew Center files. Keep the receipt table and existing native movement wrapper so a pending staff filing still suppresses movement when accepted.
 
 ## Behavior and policy
 
@@ -52,13 +52,13 @@ php -l "$WEB_ROOT/modules/VuscgCustom/Services/DiscordFlightMovement.php"
 (cd "$WEB_ROOT" && php artisan config:cache && php artisan route:list --path=api/vuscgcustom/discord-flight)
 ```
 
-4. Replace the bot files, preserving runtime files and environments. Run the commands below only in the approved window with the existing guild environment. Registration uses the full guild command definition and retires the old command ID. If inventory finds an earlier global `/jumpseat`, remove that specific stale registration separately. Confirm one PM2 instance and reload the website workers according to the installed hosting procedure.
+4. Require `check_bot_service stopped` in the [dedicated account session](integration-and-release.md#bot-service-context) before replacing bot files. Preserve runtime files and environments. Check syntax and preview definitions in the approved window. Registration uses the full guild command definition and retires the old command ID. If inventory finds an earlier global `/jumpseat`, remove that specific stale registration separately. Confirm one PM2 instance and reload the website workers according to the installed hosting procedure.
 
 ```sh
-(cd "$BOT_ROOT" && npm run check && node deploy-commands.js)
-pm2 restart "$PM2_NAME"
-pm2 describe "$PM2_NAME"
+(cd "$BOT_ROOT" && npm run check && node deploy-commands.js --print)
 ```
+
+Stop on failure or unexpected command changes. Register with `node deploy-commands.js` from the approved bot directory only with separate guild authorization. Use the checked restart in the same account session only after restart approval.
 
 5. Verify HTTPS routes and grants on the approved installation, then enable the command flag only when the native shared authority is verified and enabled under its separate controls. Verify invalid and valid signing, staff relocation, duplicate receipts, ordinary auto-approval, initial-training holds, and delayed review after a staff move. The old package's hash-locked activation tool applies to its original files. Review the merged release manifest through the owner-approved process.
 
