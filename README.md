@@ -295,6 +295,10 @@ See the [P02 training guide](docs/training-p02.md) for enrollments and standalon
 
 See [P06 enrollment and training resources](docs/training-p06.md) for instructor enrollments, configurable links, Stage Zero, and trainee-rating delivery.
 
+## Development and release
+
+Use the [paired integration and release checklist](docs/integration-and-release.md) for branch handoffs, qualification and operational approvals. The original package instructions below apply only to that named release.
+
 ## Production release
 
 The `vuscg-pirep-production-v1` cutover covers the training and CGAS bot, the shared phpVMS PIREP transaction, and the MySQL 5.7.44 migrations. Discord PIREP decisions require an explicit production flag and an activation record. Native qualification, trainee-rating, and IP-role synchronization and automatic graduation remain disabled by default. [Production cutover](docs/production-cutover.md) · [Release package verification](docs/production-release-v1.md)
