@@ -729,7 +729,8 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       const posts = new Map([...active.threads, ...archived.threads]);
       let replacement;
       for (const post of [...posts.values()].filter(thread => thread.parentId === room.id && thread.ownerId === client.user.id).slice(0, 30)) {
-        const starter = await post.fetchStarterMessage().catch(() => null);
+        // An old cached marker cannot confirm a replacement whose starter was edited or removed.
+        const starter = await post.fetchStarterMessage(job.replacement ? { force: true, cache: false } : undefined).catch(() => null);
         if (job.replacement) {
           if (!scope(post) || post.type !== ChannelType.PublicThread || post.id === job.missingThread || post.id === room.id || !snowflake(post.id) ||
               !snowflake(starter?.id) || starter.channelId !== post.id || starter.author?.id !== client.user.id ||

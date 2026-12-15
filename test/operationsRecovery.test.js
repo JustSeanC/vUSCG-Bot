@@ -349,3 +349,21 @@ test('a wrong-parent, old thread or forum id cannot confirm a new post or reconc
     assert.equal(state.posts.length, 1);
   }
 });
+
+test('a cached starter cannot confirm a missing replacement message', async () => {
+  const state = fixture();
+  state.childError = gone;
+  state.lostSend = true;
+  assert.equal((await state.run(replace)).status, 'ambiguous');
+  const thread = state.registry.get(fresh);
+  const cached = await thread.fetchStarterMessage();
+  let reads = 0;
+  thread.fetchStarterMessage = async options => {
+    if (!options?.force) return cached;
+    reads++;
+    throw Object.assign(Error('Starter unavailable'), { status: 404, code: 10008 });
+  };
+  assert.equal((await state.run({ ...replace, reconcile: true, discordTarget: forum })).status, 'ambiguous');
+  assert.equal(reads, 1);
+  assert.equal(state.posts.length, 1);
+});
