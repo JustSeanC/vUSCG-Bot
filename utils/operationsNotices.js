@@ -1,6 +1,6 @@
 const { createHmac, randomBytes, createHash } = require('node:crypto');
 const fetch = require('node-fetch');
-const { ChannelType, OverwriteType, PermissionFlagsBits: Permissions, REST, Routes } = require('discord.js');
+const { ChannelType, ChannelFlags, OverwriteType, PermissionFlagsBits: Permissions, REST, Routes } = require('discord.js');
 const { findTrainingThread } = require('./training/threads');
 
 const snowflake = value => typeof value === 'string' && /^[1-9][0-9]{15,19}$/.test(value);
@@ -11,6 +11,10 @@ const pinnedTrainingNotice = kind => [trainingRequest, 'training-assigned', 'tra
 const ferryEditCapability = 'ferry-message-edit-v1';
 const staffCapability = 'staff-storage-v1';
 const progressionCapability = 'training-progression-v1';
+const recoveryCapability = 'notice-recovery-v1';
+const replacementKinds = new Set(['event-published', 'event-changed', 'event-resumed']);
+const checkKinds = new Set([...replacementKinds, 'event-reminder', 'event-start', 'event-suspended', 'event-cancelled',
+  'event-closed', 'mission-published', 'mission-changed', 'mission-suspended', 'mission-cancelled', 'stable-release']);
 const staffKinds = new Set(['storage-capacity', 'staff-notice-test']);
 const kinds = new Map([
   [ChannelType.GuildText, 'text'], [ChannelType.GuildAnnouncement, 'announcement'],
@@ -47,6 +51,7 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
 
 async function leaseNotices(bridge) {
   for (const data of [
+    { capabilities: [ferryEditCapability, staffCapability, progressionCapability, recoveryCapability] },
     { capabilities: [ferryEditCapability, staffCapability, progressionCapability] },
     { capabilities: [ferryEditCapability, staffCapability] },
     { capabilities: [ferryEditCapability] },
@@ -83,8 +88,24 @@ function privateTrainingJob(job) {
     job.operation === undefined && job.edit === undefined && /^[0-9]{1,15}$/.test(job.pilot ?? '');
 }
 
-function hasTrainingMarker(footer, marker) {
+function hasNoticeMarker(footer, marker) {
   return typeof footer === 'string' && (footer === marker || footer.endsWith(' · ' + marker));
+}
+
+function recoveryJob(job) {
+  const target = job.target;
+  if (job.audience !== 'public' || job.operation !== undefined || job.edit !== undefined ||
+      job.staff != null || job.pilot != null || job.discordThread != null || !snowflake(target?.id) ||
+      (job.discordTarget != null && job.discordTarget !== target.id) ||
+      !['forum', 'post'].includes(target.method) ||
+      (target.tag != null && (target.method !== 'forum' || !snowflake(target.tag)))) return false;
+  if (job.checkOnly === true) {
+    return !job.reconcile && (job.kind === undefined || checkKinds.has(job.kind)) &&
+      job.replacement === undefined && job.missingThread == null &&
+      (job.forumThread == null || (target.method === 'forum' && snowflake(job.forumThread) && job.forumThread !== target.id));
+  }
+  return job.replacement === true && job.checkOnly === undefined && replacementKinds.has(job.kind) &&
+    target.method === 'forum' && job.forumThread == null && snowflake(job.missingThread) && job.missingThread !== target.id;
 }
 
 async function dispatchNotice(bridge, discord, job) {
@@ -92,6 +113,13 @@ async function dispatchNotice(bridge, discord, job) {
       !['public', 'individual', 'training', 'beta', 'staff'].includes(job.audience) ||
       (pinnedTrainingNotice(job.kind) && !privateTrainingJob(job))) return;
   const identity = { id: job.id, lease: job.lease };
+  if (job.checkOnly !== undefined || job.replacement !== undefined || job.missingThread !== undefined) {
+    if (!recoveryJob(job)) return settle(bridge, identity, { status: 'failed', failure: 'invalid_message' });
+    if (job.checkOnly) {
+      const result = await discord.check(job);
+      return settle(bridge, identity, { status: 'checked', failure: result });
+    }
+  }
   if (job.audience === 'staff' || staffKinds.has(job.kind)) {
     try { staffJob(job); }
     catch { return settle(bridge, identity, { status: 'failed', failure: 'invalid_message' }); }
@@ -328,8 +356,25 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     return room;
   }
   async function publicTarget(job, verifyWrite = true) {
-    const parent = await channel(job.target.id);
-    const item = job.forumThread ? await channel(job.forumThread) : parent;
+    let parent, item;
+    try {
+      parent = await channel(job.target.id);
+      item = job.forumThread ? await channel(job.forumThread) : parent;
+    } catch (error) {
+      if (!verifyWrite || job.operation !== undefined || job.audience !== 'public' ||
+          job.target.method !== 'forum' || !job.forumThread) throw error;
+      const code = Number(error?.code);
+      const status = Number(error?.status ?? error?.statusCode);
+      if (code === 50001 || code === 50013 || status === 403) throw failure('permission_changed');
+      if (status !== 404) {
+        if (error?.noticeFailure) throw failure('forum_inaccessible');
+        throw error; // Preserve rate limits and transient retries.
+      }
+      if (code !== 10003) throw failure('forum_inaccessible');
+      if (!parent) throw failure('destination_missing');
+      // A confirmed parent and matching second observation are required to report a missing post.
+      throw forumFailure((await inspectDestination(job)).result);
+    }
     const kind = kinds.get(item.type);
     if (!kind || (job.forumThread ? parent.type !== ChannelType.GuildForum || item.parentId !== parent.id || kind !== 'thread' :
         (job.target.method === 'forum') !== (kind === 'forum'))) throw failure('destination_missing');
@@ -339,6 +384,63 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     if (!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory]) ||
         (verifyWrite && (!permissions.has([need, Permissions.EmbedLinks]) || item.locked))) throw failure('permission_changed');
     return item;
+  }
+  // A failed lookup is not proof of a deleted thread. Only classify Unknown Channel
+  // at the specific read which failed, after validating the approved parent.
+  async function inspectDestination(job) {
+    let reading, parent;
+    try {
+      const { id, method, tag } = job.target;
+      const own = await guild.members.fetchMe({ force: true });
+      if (own?.id !== client.user.id) return { result: 'check_unavailable' };
+      await guild.roles.fetch();
+      const access = room => {
+        const perms = room.permissionsFor(own);
+        if (!perms?.has(Permissions.ViewChannel)) return 'access_denied';
+        if (room.isThread() && (room.locked || room.archived)) return 'thread_closed';
+        const write = room.isThread() ? Permissions.SendMessagesInThreads : Permissions.SendMessages;
+        return perms.has([Permissions.ReadMessageHistory, write, Permissions.EmbedLinks]) ? 'available' : 'permission_missing';
+      };
+      reading = 'destination_missing';
+      parent = await channel(id);
+      reading = null;
+      if (!kinds.has(parent.type) || (method === 'forum') !== (parent.type === ChannelType.GuildForum)) {
+        return { result: 'check_unavailable' };
+      }
+      const result = access(parent);
+      if (result !== 'available' || method !== 'forum') return { result };
+      if (tag != null) {
+        const choice = parent.availableTags?.find(candidate => candidate.id === tag);
+        if (!choice || (choice.moderated && !parent.permissionsFor(own).has(Permissions.ManageThreads))) {
+          return { result: 'permission_missing' };
+        }
+      } else if (parent.flags?.has(ChannelFlags.RequireTag)) return { result: 'permission_missing' };
+      const old = job.missingThread ?? job.forumThread;
+      if (!old) return { result };
+      reading = 'thread_missing';
+      const child = await channel(old);
+      reading = null;
+      if (child.parentId !== id || child.type !== ChannelType.PublicThread) return { result: 'check_unavailable' };
+      return { result: access(child) };
+    } catch (error) {
+      const code = Number(error?.code);
+      const status = Number(error?.status ?? error?.statusCode);
+      if (code === 50013) return { result: 'permission_missing' };
+      if (code === 50001 || status === 403) return { result: 'access_denied' };
+      if (reading && code === 10003 && status === 404) return { result: reading, parent };
+      return { result: 'check_unavailable' };
+    }
+  }
+  function forumFailure(result) {
+    if (result === 'thread_missing' || result === 'destination_missing') return failure(result);
+    if (result === 'permission_missing' || result === 'access_denied') return failure('permission_changed');
+    return failure('forum_inaccessible');
+  }
+  async function replacementForum(job) {
+    if (!job.replacement || job.reconcile || !recoveryJob(job)) throw failure('invalid_message');
+    const { result, parent } = await inspectDestination(job);
+    if (result !== 'thread_missing') throw forumFailure(result);
+    return parent;
   }
   async function privateThreadPermissions(room, recipient) {
     if (!scope(room) || room.type !== ChannelType.PrivateThread || room.parentId !== trainingParent ||
@@ -449,7 +551,15 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       }
       return entries;
     },
+    async check(job) {
+      if (!job.checkOnly || !recoveryJob(job)) throw failure('invalid_message');
+      return (await inspectDestination(job)).result;
+    },
     async resolve(job) {
+      if (job.checkOnly !== undefined) throw failure('invalid_message');
+      if (job.replacement !== undefined || job.missingThread !== undefined) {
+        return { channel: await replacementForum(job), recipient: null };
+      }
       if (pinnedTrainingNotice(job.kind) && !privateTrainingJob(job)) throw failure('invalid_message');
       if (job.audience === 'staff') return { channel: await staffTarget(job), recipient: null };
       return ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job), recipient: null } : privateTarget(job);
@@ -495,7 +605,18 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       return { thread: room.id, message: job.edit.messageId };
     },
     async send(job, destination, permit) {
-      if (job.operation !== undefined || job.edit !== undefined || job.kind === 'ferry-status') throw failure('invalid_message');
+      if (job.operation !== undefined || job.edit !== undefined || job.kind === 'ferry-status' || job.checkOnly !== undefined) {
+        throw failure('invalid_message');
+      }
+      if (job.replacement !== undefined || job.missingThread !== undefined) {
+        const message = permit.message;
+        if (!job.replacement || !recoveryJob(job) || permit.state !== 'sending' || destination.channel?.id !== job.target.id ||
+            (permit.tag ?? null) !== (job.target.tag ?? null) || message?.content !== '' ||
+            message.mentions?.roles?.length !== 0 || message.mentions?.users?.length !== 0 ||
+            !hasNoticeMarker(message.embed?.footer?.text, job.marker) ||
+            /<@|@everyone|@here/i.test(JSON.stringify(message.embed))) throw failure('invalid_message');
+        canonicalEmbed(message.embed);
+      }
       const pinned = pinnedTrainingNotice(job.kind);
       if (pinned && !privateTrainingJob(job)) throw failure('invalid_message');
       const room = job.audience === 'staff' ? await staffTarget(job) :
@@ -506,7 +627,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
         await trainingThreadAccess(room, destination.recipient, job.kind === trainingRequest);
       }
       const payload = allowedPayload(permit.message, job);
-      if (pinned && !hasTrainingMarker(payload.embeds[0].footer.text, job.marker)) throw failure('invalid_message');
+      if (pinned && !hasNoticeMarker(payload.embeds[0].footer.text, job.marker)) throw failure('invalid_message');
       if (payload.allowed_mentions.users.some(id => id !== destination.recipient)) throw failure('recipient_unlinked');
       if (scope(room)) {
         const references = new Set([...JSON.stringify(payload.embeds).matchAll(/<#([1-9][0-9]{15,19})>/g)].map(match => match[1]));
@@ -525,10 +646,14 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
         }
       }
       if (job.target.method === 'forum' && !job.forumThread) {
-        if (permit.tag && !room.availableTags?.some(tag => tag.id === permit.tag)) throw failure('forum_inaccessible');
+        const forum = job.replacement ? await replacementForum(job) : room;
+        if (permit.tag && !forum.availableTags?.some(tag => tag.id === permit.tag)) throw failure('forum_inaccessible');
         const name = payload.embeds[0].title.replace(/\\/g, '').slice(0, 100).trim() || 'Operations notice';
-        const post = await rest.post(Routes.threads(room.id), { body: { name, message: payload, applied_tags: permit.tag ? [permit.tag] : [] } });
+        const post = await rest.post(Routes.threads(forum.id), { body: { name, message: payload, applied_tags: permit.tag ? [permit.tag] : [] } });
         if (!snowflake(post?.id) || !snowflake(post.message?.id)) throw new Error('Unconfirmed forum receipt');
+        if (job.replacement && (post.parent_id !== forum.id || post.id === job.missingThread || post.id === forum.id ||
+            post.message.channel_id !== post.id || post.message.author?.id !== client.user.id ||
+            post.message.webhook_id || !matchesEdit(post.message, payload))) throw new Error('Unconfirmed replacement receipt');
         return { thread: post.id, message: post.message.id };
       }
       const nonce = createHash('sha256').update(job.marker).digest('hex').slice(0, 25);
@@ -537,10 +662,11 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       if (job.audience === 'staff' && (sent.author?.id !== client.user.id || sent.webhook_id ||
           sent.attachments?.length || sent.components?.length || !matchesEdit(sent, payload))) throw new Error('Unconfirmed staff receipt');
       if (pinned && (sent.author?.id !== client.user.id || sent.webhookId || sent.webhook_id || sent.embeds?.length !== 1 ||
-          !hasTrainingMarker(sent.embeds[0].footer?.text, job.marker))) throw new Error('Unconfirmed private training receipt');
+          !hasNoticeMarker(sent.embeds[0].footer?.text, job.marker))) throw new Error('Unconfirmed private training receipt');
       return { thread: room.id, message: sent.id };
     },
     async find(job) {
+      if (job.checkOnly !== undefined || (job.replacement && (!job.reconcile || !recoveryJob(job)))) throw failure('invalid_message');
       if (pinnedTrainingNotice(job.kind) && !privateTrainingJob(job)) throw failure('invalid_message');
       if (job.audience === 'staff') {
         const room = await staffTarget(job, false);
@@ -562,7 +688,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
         const message = messages.find(candidate => snowflake(candidate.id) &&
           (candidate.channelId ?? candidate.channel_id) === room.id && candidate.author?.id === client.user.id &&
           !candidate.webhookId && !candidate.webhook_id && candidate.embeds?.length === 1 &&
-          hasTrainingMarker(candidate.embeds[0].footer?.text, job.marker));
+          hasNoticeMarker(candidate.embeds[0].footer?.text, job.marker));
         return message && { thread: room.id, message: message.id };
       }
       const target = ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job, false) } : await privateTarget(job);
@@ -574,13 +700,23 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       }
       const [active, archived] = await Promise.all([room.threads.fetchActive(), room.threads.fetchArchived({ type: 'public', limit: 25 })]);
       const posts = new Map([...active.threads, ...archived.threads]);
+      let replacement;
       for (const post of [...posts.values()].filter(thread => thread.parentId === room.id && thread.ownerId === client.user.id).slice(0, 30)) {
         const starter = await post.fetchStarterMessage().catch(() => null);
+        if (job.replacement) {
+          if (!scope(post) || post.type !== ChannelType.PublicThread || post.id === job.missingThread || post.id === room.id || !snowflake(post.id) ||
+              !snowflake(starter?.id) || starter.channelId !== post.id || starter.author?.id !== client.user.id ||
+              starter.webhookId || starter.webhook_id || starter.content || starter.embeds?.length !== 1 ||
+              !hasNoticeMarker(starter.embeds[0].footer?.text, job.marker)) continue;
+          if (replacement) return null;
+          replacement = { thread: post.id, message: starter.id };
+          continue;
+        }
         if (starter?.author.id === client.user.id && starter.embeds.some(embed => embed.footer?.text?.endsWith(job.marker))) {
           return { thread: post.id, message: starter.id };
         }
       }
-      return null;
+      return replacement ?? null;
     },
   };
 }

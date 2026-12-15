@@ -32,14 +32,14 @@ audiences remain on their existing paths and cannot use this capability.
 The worker requests leases with the following signed `data`:
 
 ```json
-{"capabilities":["ferry-message-edit-v1","staff-storage-v1","training-progression-v1"]}
+{"capabilities":["ferry-message-edit-v1","staff-storage-v1","training-progression-v1","notice-recovery-v1"]}
 ```
 
 The backend requires the corresponding capability for ferry edits, private staff
-alerts or tests, and private training progression. An older worker still
+alerts or tests, private training progression and public recovery. An older worker still
 receives compatible jobs, including the existing training request. An explicit
 HTTP 422 with problem code `NOTICE_INVALID` permits another lease request with the
-previous two capabilities, then ferry-only, then empty lease `data`. Each step
+previous three capabilities, then the first two, then ferry-only, then empty lease `data`. Each step
 requires the same explicit schema rejection. Transport, authorization and
 malformed responses stop negotiation. The next poll advertises all capabilities
 again.
@@ -50,6 +50,32 @@ verifies the linked guild member and original private thread immediately before
 sending. Progression messages have no mentions. A lost or uncertain response
 uses read-only reconciliation in the pinned thread against the bot author and
 delivery marker; it leaves an unverified result ambiguous.
+
+### Public destination checks and event recovery
+
+**Check destination** reads the approved channel or forum, the bot's current
+access and the saved topic if present. A `checkOnly: true` job never requests
+a sending permit. It settles with `status: checked` and a `failure` field.
+
+| Result | Staff action |
+|---|---|
+| `available` | Review the original message before retrying any delivery. |
+| `access_denied`, `permission_missing` | Check the bot's access, posting permissions and the forum tag. |
+| `thread_closed` | Review the archived or locked topic. No new topic is created. |
+| `destination_missing` | Review the configured destination. A missing forum cannot be replaced here. |
+| `check_unavailable` | Try the check again. The bot could not confirm the destination. |
+| `thread_missing` | Review whether the event still needs a replacement. Closing the issue in Crew Center sends nothing. |
+
+Only a separate authorized `replacement: true` lease may create a replacement.
+It carries the original `missingThread`, a null `forumThread`, and the same
+approved public forum and optional tag. The event kind must be `event-published`,
+`event-changed` or `event-resumed`. Before requesting a permit and again before
+creating the post, the worker requires a writable parent and Discord 404 code
+10003 on that specific old topic. The permit must match the tag and contain
+zero pings. Any uncertain creation is reconciled by the original delivery marker
+and bot identity without another send. Neither activation nor registration is
+part of this change. Use the existing compatible signed service and keep the
+worker disabled until the installation is authorized.
 
 An edit lease retains the existing job identity, stable marker and approved
 `target` (`post` or `forum`), with these additional fields:
