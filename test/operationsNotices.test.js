@@ -411,9 +411,8 @@ async function runEdit(fixture, delivery = ferryJob, approval = ferryPermit, opt
   return { result, history, receipt: history.at(-1)?.data.receipt };
 }
 
-test('lease negotiation signs all four capabilities and falls back through known server contracts', async () => {
+test('lease negotiation signs all three capabilities and falls back through known server contracts', async () => {
   const versions = [
-    { capabilities: ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1', 'notice-recovery-v1'] },
     { capabilities: ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'] },
     { capabilities: ['ferry-message-edit-v1', 'staff-storage-v1'] },
     { capabilities: ['ferry-message-edit-v1'] },

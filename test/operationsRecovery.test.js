@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
 const { ChannelType, ChannelFlags, PermissionFlagsBits: P } = require('discord.js');
-const { createDiscordNotices, dispatchNotice } = require('../utils/operationsNotices');
+const { createDiscordNotices, createNoticeBridge, dispatchNotice, leaseNotices } = require('../utils/operationsNotices');
 
 const [guildId, bot, forum, old, fresh, post, tag, other] =
   Array.from({ length: 8 }, (_, n) => '99000000000000000' + n);
@@ -63,13 +64,89 @@ function fixture() {
       state.onBegin?.();
       return state.permit ?? permit;
     }
-    assert.equal(operation, 'settle');
+    assert.equal(operation, body.receipt.status === 'checked' ? 'check-result' : 'settle');
     if (state.loseReceipt) { state.loseReceipt = false; throw Error('Response lost'); }
     return body.receipt;
   };
   state.run = job => dispatchNotice(state.bridge, state.adapter, job);
   return state;
 }
+
+function signedFixture() {
+  const secret = 'd'.repeat(64);
+  const state = { calls: [] };
+  state.bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', guild: guildId, environment: 'internal', secret,
+    fetchImpl: async (url, options) => {
+      const { headers, body } = options;
+      const signed = ['POST', url.pathname, headers['X-VUSCG-Timestamp'], headers['X-VUSCG-Nonce'], body].join('\n');
+      assert.equal(headers['X-VUSCG-Signature'], createHmac('sha256', secret).update(signed).digest('hex'));
+      const op = url.pathname.split('/').at(-1);
+      assert.equal(url.pathname, '/api/oc/v1/service/notifications/' + op);
+      const { data } = JSON.parse(body);
+      state.calls.push(op);
+      if (op === 'lease' || op === 'recovery-lease') {
+        const capabilities = ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'];
+        if (op === 'recovery-lease') capabilities.push('notice-recovery-v1');
+        assert.deepEqual(data, { capabilities });
+      }
+      if (op === 'check-result') assert.deepEqual(data.receipt, { status: 'checked', failure: 'thread_missing' });
+      const reply = { ok: true, json: async () => ({ deliveries: [] }),
+        headers: { get: name => name === 'X-OC-Notice-Recovery' ? state.header : null } };
+      return state.override ? state.override(op, reply) : reply;
+    },
+  });
+  return state;
+}
+
+test('only a successful signed catalog or ordinary lease can advertise the separate recovery routes', async () => {
+  for (const source of ['catalog', 'lease']) {
+    const state = signedFixture();
+    state.header = 'notice-recovery-v2';
+    await leaseNotices(state.bridge);
+    assert.equal(state.bridge.recoveryAvailable(), false);
+    await assert.rejects(state.bridge('recovery-lease', {}));
+    state.header = 'notice-recovery-v1';
+    if (source === 'lease') await leaseNotices(state.bridge);
+    else await state.bridge('catalog', { entries: [] });
+    state.header = undefined;
+    state.override = (op, reply) => op === 'recovery-lease' ? { ...reply, json: async () => ({ deliveries: [check] }) } : reply;
+    const response = await leaseNotices(state.bridge);
+    const local = fixture();
+    local.childError = gone;
+    await dispatchNotice(state.bridge, local.adapter, response.deliveries[0]);
+    await leaseNotices(state.bridge);
+    await assert.rejects(state.bridge('settle', { receipt: { status: 'checked' } }));
+    await assert.rejects(state.bridge('check-result', { receipt: { status: 'delivered' } }));
+    await assert.rejects(state.bridge('lease', { capabilities: ['notice-recovery-v1'] }));
+    assert.equal(local.posts.length, 0);
+    assert.deepEqual(state.calls, ['lease', source, 'recovery-lease', 'check-result', 'recovery-lease']);
+  }
+});
+
+test('a failed recovery poll stops without downgrade and the next poll uses ordinary lease discovery', async () => {
+  for (const override of [
+    () => { throw Error('Transport failure'); },
+    () => ({ ok: false, status: 403, json: async () => ({}) }),
+    () => ({ ok: false, status: 422, json: async () => ({ code: 'NOTICE_INVALID' }) }),
+    () => ({ ok: true, json: async () => ({}) }),
+    () => ({ ok: true, json: async () => { throw Error('Malformed response'); } }),
+  ]) {
+    const state = signedFixture();
+    state.header = 'notice-recovery-v1';
+    await leaseNotices(state.bridge);
+    state.override = override;
+    await assert.rejects(leaseNotices(state.bridge));
+    assert.equal(state.bridge.recoveryAvailable(), false);
+    state.override = null;
+    await leaseNotices(state.bridge);
+    assert.deepEqual(state.calls, ['lease', 'recovery-lease', 'lease']);
+  }
+  const state = signedFixture();
+  state.header = 'notice-recovery-v1';
+  state.override = (op, reply) => ({ ...reply, json: async () => ({ deliveries: [replace] }) });
+  await assert.rejects(leaseNotices(state.bridge), /Invalid notice lease/);
+  assert.equal(state.bridge.recoveryAvailable(), false);
+});
 
 test('read-only checks distinguish a verified missing thread, an unavailable forum, access and uncertainty', async () => {
   for (const [change, expected] of [
@@ -88,7 +165,7 @@ test('read-only checks distinguish a verified missing thread, an unavailable for
   ]) {
     const state = Object.assign(fixture(), change);
     assert.deepEqual(await state.run(check), { status: 'checked', failure: expected });
-    assert.deepEqual(state.calls.map(x => x.operation), ['settle']);
+    assert.deepEqual(state.calls.map(x => x.operation), ['check-result']);
     assert.equal(state.posts.length, 0);
   }
 });
@@ -98,7 +175,7 @@ test('check never begins or sends, including lost settle and post destinations',
   state.loseReceipt = true;
   const job = { ...check, target: { method: 'post', id: other }, forumThread: null };
   assert.equal((await state.run(job)).failure, 'available');
-  assert.deepEqual(state.calls.map(x => x.operation), ['settle', 'settle']);
+  assert.deepEqual(state.calls.map(x => x.operation), ['check-result', 'check-result']);
   assert.deepEqual(state.calls[0].body, state.calls[1].body);
   await assert.rejects(state.adapter.send(job, { channel: state.text }, permit), /invalid_message/);
   assert.equal(state.posts.length, 0);
@@ -154,7 +231,7 @@ test('closed threads, wrong parent, private threads and missing history are neve
     assert.equal((await state.run(check)).failure, expected);
     assert.equal((await state.run(replace)).status, 'failed');
     assert.equal(state.posts.length, 0);
-    assert.deepEqual(state.calls.map(x => x.operation), ['settle', 'settle']);
+    assert.deepEqual(state.calls.map(x => x.operation), ['check-result', 'settle']);
   }
 });
 

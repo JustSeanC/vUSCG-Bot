@@ -28,8 +28,19 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
     if (root.protocol !== 'https:' || root.username || root.password || root.search || root.hash || root.pathname !== '/' ||
         !/^[a-f0-9]{64}$/.test(secret ?? '') || !['internal', 'production'].includes(environment) || !snowflake(guild)) return null;
   } catch { return null; }
-  return async (operation, data) => {
-    if (!['catalog', 'lease', 'begin', 'settle'].includes(operation)) throw new Error('Unknown notice operation');
+  let recovery = false;
+  const bridge = async (operation, data) => {
+    if (!['catalog', 'lease', 'begin', 'settle', 'recovery-lease', 'check-result'].includes(operation)) {
+      throw new Error('Unknown notice operation');
+    }
+    if (operation === 'recovery-lease') {
+      if (!recovery) throw new Error('Notice recovery is not advertised');
+      // A dropped or invalid response ends this poll. Rediscover on the next normal lease.
+      recovery = false;
+    }
+    if ((operation === 'lease' && data.capabilities?.includes(recoveryCapability)) ||
+        (operation === 'check-result' && data.receipt?.status !== 'checked') ||
+        (operation === 'settle' && data.receipt?.status === 'checked')) throw new Error('Invalid notice operation');
     const url = new URL(`/api/oc/v1/service/notifications/${operation}`, root);
     const body = JSON.stringify({ environment, guild, data });
     const timestamp = String(Math.floor(Date.now() / 1000));
@@ -45,13 +56,28 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
         status: res.status, noticeServiceCode: code === 'NOTICE_INVALID' ? code : undefined,
       });
     }
-    return res.json();
+    const response = await res.json();
+    if (operation === 'lease' || operation === 'recovery-lease') {
+      if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5 ||
+          (operation === 'lease' && response.deliveries.some(job => job?.checkOnly !== undefined ||
+            job?.replacement !== undefined || job?.missingThread !== undefined))) {
+        throw new Error('Invalid notice lease');
+      }
+      recovery = operation === 'recovery-lease' || res.headers?.get?.('X-OC-Notice-Recovery') === recoveryCapability;
+    } else if (operation === 'catalog' && res.headers?.get?.('X-OC-Notice-Recovery') === recoveryCapability) {
+      recovery = true;
+    }
+    return response;
   };
+  bridge.recoveryAvailable = () => recovery;
+  return bridge;
 }
 
 async function leaseNotices(bridge) {
+  if (bridge.recoveryAvailable?.()) {
+    return bridge('recovery-lease', { capabilities: [ferryEditCapability, staffCapability, progressionCapability, recoveryCapability] });
+  }
   for (const data of [
-    { capabilities: [ferryEditCapability, staffCapability, progressionCapability, recoveryCapability] },
     { capabilities: [ferryEditCapability, staffCapability, progressionCapability] },
     { capabilities: [ferryEditCapability, staffCapability] },
     { capabilities: [ferryEditCapability] },
@@ -200,8 +226,9 @@ async function dispatchEdit(bridge, discord, job, identity) {
 
 async function settle(bridge, identity, receipt) {
   const command = { ...identity, receipt };
-  try { return await bridge('settle', command); }
-  catch { return bridge('settle', command); }
+  const operation = receipt.status === 'checked' ? 'check-result' : 'settle';
+  try { return await bridge(operation, command); }
+  catch { return bridge(operation, command); }
 }
 
 function allowedPayload(message, job) {

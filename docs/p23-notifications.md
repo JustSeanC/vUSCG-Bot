@@ -32,14 +32,14 @@ audiences remain on their existing paths and cannot use this capability.
 The worker requests leases with the following signed `data`:
 
 ```json
-{"capabilities":["ferry-message-edit-v1","staff-storage-v1","training-progression-v1","notice-recovery-v1"]}
+{"capabilities":["ferry-message-edit-v1","staff-storage-v1","training-progression-v1"]}
 ```
 
 The backend requires the corresponding capability for ferry edits, private staff
-alerts or tests, private training progression and public recovery. An older worker still
+alerts or tests, and private training progression. An older worker still
 receives compatible jobs, including the existing training request. An explicit
 HTTP 422 with problem code `NOTICE_INVALID` permits another lease request with the
-previous three capabilities, then the first two, then ferry-only, then empty lease `data`. Each step
+previous two capabilities, then ferry-only, then empty lease `data`. Each step
 requires the same explicit schema rejection. Transport, authorization and
 malformed responses stop negotiation. The next poll advertises all capabilities
 again.
@@ -53,9 +53,17 @@ delivery marker; it leaves an unverified result ambiguous.
 
 ### Public destination checks and event recovery
 
+The bot starts with the original signed routes. Only a successful `lease` or
+`catalog` response with `X-OC-Notice-Recovery: notice-recovery-v1` advertises
+support. A subsequent poll signs the separate `recovery-lease` path with
+`notice-recovery-v1` appended to the three capabilities above. If that poll
+fails, stop it and rediscover support on the next ordinary poll. A recovery job
+returned by an ordinary lease is refused. No new enum values go to older servers.
+
 **Check destination** reads the approved channel or forum, the bot's current
 access and the saved topic if present. A `checkOnly: true` job never requests
-a sending permit. It settles with `status: checked` and a `failure` field.
+a sending permit. It reports a `status: checked` receipt with a `failure` field
+through the signed `check-result` path. Ordinary sends keep `begin` and `settle`.
 
 | Result | Staff action |
 |---|---|

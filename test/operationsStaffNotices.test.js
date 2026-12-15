@@ -76,15 +76,14 @@ async function run(fixture, job = baseJob, permit = basePermit, onBegin) {
   return { calls, receipt: calls.at(-1)?.data.receipt };
 }
 
-test('capability negotiation reaches legacy create-only only after four explicit schema rejections', async () => {
+test('capability negotiation reaches legacy create-only only after three explicit schema rejections', async () => {
   const seen = [];
   assert.deepEqual(await leaseNotices(async (_operation, data) => {
     seen.push(data);
     if (data.capabilities) throw Object.assign(Error('Old schema'), { status: 422, noticeServiceCode: 'NOTICE_INVALID' });
     return { deliveries: [] };
   }), { deliveries: [] });
-  assert.deepEqual(seen, [{ capabilities: ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1', 'notice-recovery-v1'] },
-    { capabilities: ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'] },
+  assert.deepEqual(seen, [{ capabilities: ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'] },
     { capabilities: ['ferry-message-edit-v1', 'staff-storage-v1'] }, { capabilities: ['ferry-message-edit-v1'] }, {}]);
 });
 
