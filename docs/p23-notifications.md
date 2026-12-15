@@ -51,6 +51,40 @@ sending. Progression messages have no mentions. A lost or uncertain response
 uses read-only reconciliation in the pinned thread against the bot author and
 delivery marker; it leaves an unverified result ambiguous.
 
+### Public destination checks and event recovery
+
+The bot starts with the original signed routes. Only a successful `lease` or
+`catalog` response with `X-OC-Notice-Recovery: notice-recovery-v1` advertises
+support. A subsequent poll signs the separate `recovery-lease` path with
+`notice-recovery-v1` appended to the three capabilities above. If that poll
+fails, stop it and rediscover support on the next ordinary poll. A recovery job
+returned by an ordinary lease is refused. No new enum values go to older servers.
+
+**Check destination** reads the approved channel or forum, the bot's current
+access and the saved topic if present. A `checkOnly: true` job never requests
+a sending permit. It reports a `status: checked` receipt with a `failure` field
+through the signed `check-result` path. Ordinary sends keep `begin` and `settle`.
+
+| Result | Staff action |
+|---|---|
+| `available` | Review the original message before retrying any delivery. |
+| `access_denied`, `permission_missing` | Check the bot's access, posting permissions and the forum tag. |
+| `thread_closed` | Review the archived or locked topic. No new topic is created. |
+| `destination_missing` | Review the configured destination. A missing forum cannot be replaced here. |
+| `check_unavailable` | Try the check again. The bot could not confirm the destination. |
+| `thread_missing` | Review whether the event still needs a replacement. Closing the issue in Crew Center sends nothing. |
+
+Only a separate authorized `replacement: true` lease may create a replacement.
+It carries the original `missingThread`, a null `forumThread`, and the same
+approved public forum and optional tag. The event kind must be `event-published`,
+`event-changed` or `event-resumed`. Before requesting a permit and again before
+creating the post, the worker requires a writable parent and Discord 404 code
+10003 on that specific old topic. The permit must match the tag and contain
+zero pings. Any uncertain creation is reconciled by the original delivery marker
+and bot identity without another send. Neither activation nor registration is
+part of this change. Use the existing compatible signed service and keep the
+worker disabled until the installation is authorized.
+
 An edit lease retains the existing job identity, stable marker and approved
 `target` (`post` or `forum`), with these additional fields:
 
