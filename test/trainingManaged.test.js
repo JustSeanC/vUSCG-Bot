@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
-const { createManagedBridge, isManaged, changeEnrollment, confirmChallenge, findManagedPilot } = require('../utils/training/managed');
+const { createManagedBridge, enrollmentRoute, requireEntryReview, changeEnrollment, confirmChallenge, findManagedPilot } = require('../utils/training/managed');
 
 const guildId = '991000000000000001';
 const actorId = '991000000000000002';
@@ -44,8 +44,8 @@ test('training bridge signs an exact command path, body, timestamp and nonce for
       : { managed: true, status: 'applied', enrollmentVersion, eventId } };
   } });
 
-  assert.equal(await isManaged(value, 'fw', bridge), false);
-  assert.equal(await isManaged(value, 'rw', bridge), true);
+  assert.equal(await enrollmentRoute(value, 'fw', bridge), 'legacy');
+  assert.equal(await enrollmentRoute(value, 'rw', bridge), 'managed');
   setRoles([guildId, chiefRole]);
   const result = await changeEnrollment(value, { action: 'resume', pilot: { id: '301', pilot_id: '934' }, program: 'rw',
     expected: enrollmentVersion, note: 'Synthetic private note', repeat: true }, bridge);
@@ -82,7 +82,7 @@ test('a lost managed write or an invalid response cannot fall through to a nativ
   await assert.rejects(() => changeEnrollment(value, input, bridge), /check the current enrollment/i);
   assert.equal(requests, 1);
   await assert.rejects(() => changeEnrollment(value, input, async () => ({ managed: false })), /could not confirm/);
-  await assert.rejects(() => isManaged(value, 'rw', async () => ({})), /could not confirm/);
+  await assert.rejects(() => enrollmentRoute(value, 'rw', async () => ({})), /could not confirm/);
 });
 
 test('private confirmation takes a fresh member snapshot and agrees only with an exact live code', async t => {
@@ -120,7 +120,7 @@ test('the existing enrollment command resumes through the managed adapter and ne
   const replies = [];
   const commands = [];
   t.mock.method(managed, 'enabled', () => true);
-  t.mock.method(managed, 'isManaged', async (_interaction, program) => program === 'rw');
+  t.mock.method(managed, 'enrollmentRoute', async (_interaction, program) => program === 'rw' ? 'managed' : 'legacy');
   t.mock.method(managed, 'changeEnrollment', async (_interaction, input) => {
     commands.push(input);
     throw new TrainingError('Could not confirm the write. Check the current enrollment before retrying.');
@@ -159,4 +159,77 @@ test('the existing enrollment command resumes through the managed adapter and ne
   assert.equal(commands[0].expected, enrollmentVersion);
   assert.equal(commands[0].pilot, target);
   assert.match(replies.at(-1).content, /check the current enrollment/i);
+});
+
+test('only an authorized multi-track probe redirects new and reopened runs to a private review', async t => {
+  const { value } = interaction(t);
+  const route = response => enrollmentRoute(value, 'fw', async () => response);
+  const review = await route({ managed: true, requiresTrackReview: true });
+  assert.equal(review, 'review');
+  assert.throws(() => requireEntryReview(review, 'enroll', null), /Mobile or Little Rock.*training confirm/);
+  assert.throws(() => requireEntryReview(review, 'reopen', true), /Stage 3/);
+  for (const action of ['pause', 'resume', 'enroll']) requireEntryReview(review, action, enrollmentVersion);
+  assert.equal(await route({ managed: false }), 'legacy');
+  assert.equal(await route({ managed: true, requiresTrackReview: false }), 'managed');
+  assert.equal(await route({ managed: true }), 'managed');
+  for (const invalid of [{ managed: false, requiresTrackReview: true }, { managed: true, requiresTrackReview: 1 }, null]) {
+    await assert.rejects(() => route(invalid), /could not confirm/);
+  }
+  await assert.rejects(() => enrollmentRoute(value, 'rw', async () =>
+    ({ managed: true, requiresTrackReview: true })), /could not confirm/);
+});
+
+test('managed training distinguishes choice, stale revision, expired code, access and uncertain responses', async () => {
+  let calls = 0;
+  for (const [operation, status, code, type, expected] of [
+    ['enrollment', 422, 'INVALID', 'training-track-required', /crew.fixture.invalid.*Mobile or Little Rock.*training confirm/],
+    ['challenge', 409, 'CONFLICT', 'training-track-changed', /curriculum changed.*Stage 3/],
+    ['challenge', 409, 'EXPIRED', '', /expired or does not match/],
+    ['challenge', 403, 'DENIED', 'training-track-required', /did not authorize/],
+    ['challenge', 409, 'CONFLICT', '', /record changed/],
+    ['enrollment', 422, 'INVALID', '', /could not use this selection/],
+    ['enrollment', 503, 'INVALID', 'training-track-required', /could not confirm/],
+  ]) {
+    const bridge = createManagedBridge({ origin: 'https://crew.fixture.invalid', guild: guildId, secret: 'a'.repeat(64),
+      fetchImpl: async () => {
+        calls++;
+        return { status, ok: false, json: async () => ({ code: 'TRAINING_COMMAND_' + code,
+          type: 'urn:vuscg:problem:' + type, title: 'Private text @everyone' }) };
+      } });
+    await assert.rejects(() => bridge(operation, { guildId }), error =>
+      expected.test(error.message) && !error.message.includes('Private text'));
+  }
+  assert.equal(calls, 7);
+});
+
+test('Fixed Wing slash commands hand off before confirmation, delivery or native writing', async t => {
+  const { value } = interaction(t);
+  const managed = require('../utils/training/managed');
+  const command = require('../commands/training');
+  t.mock.method(managed, 'enabled', () => true);
+  t.mock.method(managed, 'enrollmentRoute', async () => 'review');
+  const write = t.mock.method(managed, 'changeEnrollment', async () => assert.fail('no write'));
+  for (const action of ['enroll', 'reopen']) {
+    const replies = [];
+    const ctx = {
+      interaction: { ...value, user: { id: action === 'enroll' ? '991000000000000080' : '991000000000000081' },
+        deferReply: async function (opts) { assert.ok(opts.flags); this.deferred = true; },
+        editReply: async payload => replies.push(payload),
+        options: { getSubcommand: () => action, getInteger: () => 934, getBoolean: () => null,
+          getString: key => ({ track: 'fw', reason: 'Synthetic reason' })[key] ?? null } },
+      db: { execute: async sql => {
+        if (sql.includes('FROM users WHERE pilot_id')) return [[{ id: '301', pilot_id: 934, name: 'Synthetic Trainee' }]];
+        if (sql.includes('FROM vuscg_training_programs')) return [[{ program_id: 'fw', name: 'Fixed Wing' }]];
+        if (sql.includes('FROM vuscg_training_enrollments')) return [action === 'enroll' ? [] :
+          [{ active: 0, version: enrollmentVersion, completion_qualification_event_id: eventId }]];
+        assert.fail('Unexpected database work');
+      } }, roles: {}, hasRole: () => false,
+    };
+    await command.execute(ctx);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].content, /Mobile or Little Rock.*training confirm/);
+    assert.doesNotMatch(replies[0].content, /Synthetic|934|301/);
+    assert.deepEqual(replies[0].components, []);
+  }
+  assert.equal(write.mock.callCount(), 0);
 });

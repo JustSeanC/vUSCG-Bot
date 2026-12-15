@@ -236,7 +236,9 @@ function reviewReopening(state, program, rawReason, back) {
     'Reopening restores active training and retains the prior completion and qualification history.',
   ].join('\n')), { back });
   view.buttons(primary('Confirm Reopening', async interaction => {
-    if (managed.enabled() && await managed.isManaged(interaction, program.id)) {
+    const route = managed.enabled() ? await managed.enrollmentRoute(interaction, program.id) : 'legacy';
+    if (route !== 'legacy') {
+      managed.requireEntryReview(route, 'reopen', true);
       await managed.changeEnrollment(interaction, { action: 'reopen', pilot: state.pilot, program: program.id,
         expected: program.version, completionEvent: program.completion_qualification_event_id, reason });
       return state.navigation.manage(state, 'Training reopened. Review the managed enrollment in Crew Center.');
@@ -279,8 +281,11 @@ function reviewInstruction(state, input, group, recipient, label, back, activati
   const view = screen(state, embed, { back });
   view.buttons((input.active === false ? danger : primary)('Confirm', async interaction => {
     if (await verifiedRecipient(state, input) !== recipient) throw new TrainingError('The verified account changed. Review the pilot before sending.');
-    if (input.source === 'enrollment' && managed.enabled() && await managed.isManaged(interaction, input.programId)) {
+    const route = input.source === 'enrollment' && managed.enabled()
+      ? await managed.enrollmentRoute(interaction, input.programId) : 'legacy';
+    if (route !== 'legacy') {
       const action = input.active === false ? 'pause' : (input.expectedVersion && !input.repeat ? 'resume' : 'enroll');
+      managed.requireEntryReview(route, action, input.expectedVersion);
       const result = await managed.changeEnrollment(interaction, {
         action, pilot: state.pilot, program: input.programId,
         expected: input.expectedVersion, traineeDiscordId: recipient, note, repeat: input.repeat,
