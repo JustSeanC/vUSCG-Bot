@@ -65,12 +65,13 @@ Confirm Discord readiness, one stable instance and no restart loop before releas
 
 ## Contributor handoff
 
-Include the issue, exact base and tip, evidence, unrun checks and one declaration in every PR.
+Include the issue, exact base and tip, qualification evidence, outstanding checks and known branch dependencies in every PR. Sean delegates final retirement decisions to Harbormaster. Notify contributors as a courtesy. Contributor permission and acknowledgments are optional. Preserve `dev-0.7.0`, the deployed-compatible `dev-0.6.0` anchor and protected `main` under the operational boundaries above.
 
-- **Clear after integration** — name the ref and tip. Confirm no local work, automation or qualification depends on this branch.
-- **Retain temporarily** — give the exact dependency, owner, replacement evidence or handoff required, and when it can be cleared.
+1. Fetch current refs. Verify all release-bound work is integrated and that the entire contributor tip and history are retained in shared development, the deployed branch or an approved immutable archive. Check recovery by exact SHA and preserve qualification evidence and rollback anchors.
+2. Check open and stacked PRs, assignments, worktrees, unpublished work, upstreams, jobs, automation and deployment consumers. Migrate any dependence on the remote name. Preserve local work and evidence. Retain unresolved branches with an owner, reason and observable exit condition.
+3. Once verified, retire only the unchanged remote name using an exact expected-head guard. Confirm remote absence and retained history. Apply this to previously held names too. A pending human check can continue from preserved evidence.
 
-Harbormaster coordinates both developers and integrates qualified work promptly, preserving authorship. Before removing a remote ref, recheck the exact tip and retained ancestry or approved immutable archive, open and stacked PRs, both developers' unpublished work, checkouts, upstreams, jobs, automation, deployments, qualification evidence and restoration by commit. Migrate consumers to the shared branch, an immutable reference, detached checkout or archived receipt. Only then retire the unchanged remote tip using an expected-head check and verify the result. Preserve local worktrees. Pause that retirement if a check fails and record how to clear it. Outstanding human acceptance may continue from preserved evidence. Never merge obsolete code for housekeeping.
+Include the [shared scorecard](https://github.com/JustSeanC/vUSCG-Operations-Center/blob/dev/docs/development/PARALLEL-DEVELOPMENT.md#repository-scorecard) in substantive updates. Report shared heads, removed and remaining branches, exceptions, contributor dependencies, issues reviewed, closed and remaining, and release-specific blockers. Close issues with linked evidence when their criteria are met. Keep unresolved defects open and general acceptance in the shared register. Avoid additional checkpoints just for reporting.
 
 ## Before final qualification
 
