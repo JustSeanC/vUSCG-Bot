@@ -21,10 +21,17 @@ const labels = message => buttons(message).map(button => button.label);
 const guildId = '991000000000000001';
 const staffRole = '991000000000000002';
 function fixture(t, review) {
-  let stored = '{}';
-  t.mock.method(fs, 'readFileSync', () => stored);
-  t.mock.method(fs, 'writeFileSync', (_, content) => { stored = content; });
-  t.mock.method(fs, 'renameSync', () => {});
+  const disk = { stored: '{}', denied: false, renames: 0 };
+  t.mock.method(fs, 'readFileSync', () => disk.stored);
+  t.mock.method(fs, 'writeFileSync', (_, content, options) => {
+    if (disk.denied) throw new Error('No space');
+    disk.next = content;
+    disk.flushed = options?.flush === true;
+  });
+  t.mock.method(fs, 'renameSync', () => {
+    if (++disk.renames === disk.failAt) throw new Error('Write interrupted');
+    disk.stored = disk.next;
+  });
   const sent = [];
   const edits = [];
   const archived = [];
@@ -66,7 +73,7 @@ function fixture(t, review) {
     bridge: { status: async () => status(review) },
     trainingChannelId: 'training', fallbackChannelId: 'staff', guildId, reviewerRoles: [staffRole], pirepBaseUrl: 'https://example.test/pireps',
   };
-  return { opts, sent, edits, archived, staff, thread, cache: () => JSON.parse(stored) };
+  return { opts, sent, edits, archived, staff, thread, disk, cache: () => JSON.parse(disk.stored) };
 }
 
 test('only a current evaluation request reaches a pilot, no archived case is reopened', async t => {
@@ -120,12 +127,65 @@ test('reconcile changed guidance on the original card after restart without a se
   assert.equal(h.cache()[id].messageId, 'message');
 });
 
-test('no cross-post after ambiguous send, no wider fallback access or re-routing to a reassigned pilot', async t => {
+test('an ambiguous dispatch stays reserved across repeated polls, restart and destination changes', async t => {
   t.mock.method(console, 'warn', () => {});
   const h = fixture(t, 'evaluation_required');
-  h.thread.send = async () => { throw new Error('uncertain'); };
+  let attempts = 0;
+  let before;
+  h.thread.send = async () => {
+    attempts++;
+    before = h.cache()[id];
+    throw new Error('uncertain');
+  };
+  await tickWatcher(h.opts);
+  await tickWatcher(h.opts);
+  h.thread.locked = true;
+  await tickWatcher({ ...h.opts, client: { ...h.opts.client } });
+  h.opts.bridge.status = async () => status('ordinary');
+  await tickWatcher({ ...h.opts, client: { ...h.opts.client } });
+  assert.equal(attempts, 1);
+  assert.deepEqual(before, { channelId: 'thread', reserved: true });
+  assert.equal(h.disk.flushed, true);
+  assert.deepEqual(h.cache()[id], before);
+  assert.equal(h.sent.length, 0);
+});
+
+test('a failed cache write after delivery leaves the original reservation untouched', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const h = fixture(t, 'ordinary');
+  const send = h.staff.send;
+  h.staff.send = async payload => {
+    h.disk.denied = true;
+    return send(payload);
+  };
+  await tickWatcher(h.opts);
+  assert.deepEqual(h.cache()[id], { channelId: 'staff', reserved: true });
+  h.disk.denied = false;
+  await tickWatcher({ ...h.opts, client: { ...h.opts.client } });
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.edits.length, 0);
+});
+
+test('corrupt, uncertain and unwritable cache states never allow dispatch', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const h = fixture(t, 'ordinary');
+  for (const body of ['{', '[]', 'null', '{"Other":{"channelId":"staff"}}', '{"Other":{"channelId":"staff","reserved":true,"messageId":"message"}}']) {
+    h.disk.stored = body;
+    await tickWatcher(h.opts);
+    assert.equal(h.disk.stored, body);
+  }
+  h.disk.stored = '{}';
+  h.disk.denied = true;
+  await tickWatcher(h.opts);
+  h.disk.denied = false;
+  h.disk.failAt = h.disk.renames + 1;
   await tickWatcher(h.opts);
   assert.equal(h.sent.length, 0);
+});
+
+test('no wider fallback access or re-routing to a reassigned pilot', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const h = fixture(t, 'evaluation_required');
   h.thread.locked = true;
   h.opts.reviewerRoles = ['wrong-role'];
   await tickWatcher(h.opts);

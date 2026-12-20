@@ -12,18 +12,31 @@ const CACHE_PATH = './pending_pireps_cache.json';
 
 function loadCache() {
   try {
-    return Object.assign(Object.create(null), JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')));
-  } catch {
-    return Object.create(null);
+    const cache = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+    if (!cache || typeof cache !== 'object' || Array.isArray(cache)) throw new Error('Invalid review cache');
+    for (const [id, entry] of Object.entries(cache)) {
+      const reserved = entry?.reserved === true && entry.messageId === undefined;
+      const confirmed = entry?.reserved === undefined && typeof entry?.messageId === 'string' && entry.messageId;
+      if (!validPirepId(id) || typeof entry?.channelId !== 'string' || !entry.channelId || !(reserved || confirmed)) {
+        throw new Error('Invalid review receipt');
+      }
+    }
+    return Object.assign(Object.create(null), cache);
+  } catch (error) {
+    if (error.code === 'ENOENT') return Object.create(null);
+    logFailure('PIREP dispatch paused. Preserve the unreadable cache and review reports in Crew Center.', error);
+    return null;
   }
 }
 
 function saveCache(obj) {
   try {
-    fs.writeFileSync(CACHE_PATH + '.tmp', JSON.stringify(obj, null, 2));
+    fs.writeFileSync(CACHE_PATH + '.tmp', JSON.stringify(obj, null, 2), { mode: 0o600, flush: true });
     fs.renameSync(CACHE_PATH + '.tmp', CACHE_PATH);
-  } catch (e) {
-    logFailure('⚠️ Could not write pending PIREP cache:', e);
+    return true;
+  } catch (error) {
+    logFailure('PIREP dispatch paused. Check cache storage and use Crew Center before retrying.', error);
+    return false;
   }
 }
 
@@ -182,10 +195,7 @@ function resolvedMessage(message, id, state, baseUrl, reviewer) {
 
 async function reconcileCache({ client, db, cache, pirepBaseUrl }) {
   for (const [id, entry] of Object.entries(cache)) {
-    if (!validPirepId(id) || !entry?.channelId || !entry?.messageId) {
-      delete cache[id];
-      continue;
-    }
+    if (entry.reserved) continue;
     try {
       const state = reportState(await readReport(db, id));
       if (state === PIREP_STATE.PENDING) continue;
@@ -195,7 +205,6 @@ async function reconcileCache({ client, db, cache, pirepBaseUrl }) {
       if (!matchesCard(message, id, client)) continue;
       await message.edit(resolvedMessage(message, id, state, pirepBaseUrl));
       delete cache[id];
-      saveCache(cache);
     } catch (error) {
       // A retry after a transient error or restart edits the same message.
       if ([10003, 10008].includes(error.code)) delete cache[id];
@@ -239,8 +248,9 @@ async function tickWatcher(opts) {
   const { client, db, guildId, trainingChannelId, pirepBaseUrl, vatsimStatsBaseUrl, fallbackChannelId,
     bridge = createPirepBridge() } = opts;
   const cache = loadCache();
+  if (!cache) return;
   await reconcileCache({ client, db, cache, pirepBaseUrl });
-  saveCache(cache);
+  if (!saveCache(cache)) return;
 
   const pending = await fetchPendingPireps(db);
   if (!guildId || !pending.length) return;
@@ -265,6 +275,7 @@ async function tickWatcher(opts) {
     const url = reportUrl(id, pirepBaseUrl);
     if (!url) continue;
     const existing = cache[id];
+    if (existing?.reserved) continue;
     try {
       const status = await reviewStatus(bridge, id);
       if (status && (status.state !== PIREP_STATE.PENDING || status.revision !== revisionOf(rec))) continue;
@@ -289,16 +300,24 @@ async function tickWatcher(opts) {
           continue;
         }
         const nonce = createHash('sha256').update('pirep-review:' + id).digest('hex').slice(0, 25);
+        // The nonce window can expire during downtime. Reserve the one destination before
+        // contacting Discord, even if a crash here means staff must review in Crew Center.
+        cache[id] = { channelId: destination.id, reserved: true };
+        if (!saveCache(cache)) return;
         const message = await destination.send({ ...payload, nonce, enforceNonce: true });
+        if (!message?.id || (message.channelId ?? message.channel?.id) !== destination.id) {
+          throw new Error('Missing exact Discord message receipt');
+        }
         cache[id] = { channelId: destination.id, messageId: message.id, fingerprint };
       }
-      saveCache(cache);
+      if (!saveCache(cache)) return;
     } catch (error) {
       // Never cross-post to the other audience after an ambiguous send or edit.
-      logFailure('Could not update a PIREP review:', error);
+      logFailure(cache[id]?.reserved
+        ? 'PIREP delivery unconfirmed. No automatic retry. Review the original report in Crew Center.'
+        : 'Could not update a PIREP review:', error);
     }
   }
-  saveCache(cache);
 }
 
 function startPendingPirepWatcher(opts) {
