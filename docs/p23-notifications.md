@@ -166,10 +166,19 @@ only when the same signed pin request permits cleanup. Neither setting turns on
 the worker, approves a destination or creates an announcement. Keep assignment
 DMs separate. No command registration, message-content intent or schema change.
 
-**What changes.** The worker appends `ferry-message-pin-v1` after the existing
-ordinary or recovery capabilities. Only an explicit HTTP 422 `NOTICE_INVALID`
-permits retry with the original list. A lease without this capability cannot
-carry pin directives. Only `public` / `ferry-status` / `edit` can ask for a pin.
+**How the worker chooses a route.** Keep the existing signed routes and payloads
+for older backends. With the local switch on, the worker waits for
+`X-OC-Ferry-Pins: ferry-message-pin-v1` on a successful signed `catalog`,
+`lease`, `recovery-lease` or `pin-lease` request. Only then does it use
+`pin-lease` with both the edit and pin capabilities. The independently
+advertised `notice-recovery-v1` capability also allows recovery jobs in that
+batch. A failed or unreadable pin lease ends the poll. The next poll checks
+support again through the ordinary signed service.
+
+Only a public ferry status edit with `edit.pinned` (true or false) uses the
+signed `pin-begin` and `pin-settle` routes. Read-only reconciliation skips
+`pin-begin`. Retrying a receipt repeats only its settlement. Other jobs in
+the same batch keep their original `begin`, `settle` or `check-result` routes.
 The lease and sending permit have identical booleans `edit.pinned`,
 `edit.pinOwned`, `edit.pinCleanup` and, only for an existing managed pin,
 `edit.pinAt` (UTC with milliseconds). Missing the entire group leaves legacy

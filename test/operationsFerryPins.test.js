@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { createHmac } = require('node:crypto');
 const assert = require('node:assert/strict');
 const { ChannelType, PermissionFlagsBits: Permissions } = require('discord.js');
 const { createNoticeBridge, createDiscordNotices, dispatchNotice, leaseNotices } = require('../utils/operationsNotices');
@@ -100,8 +101,9 @@ function fixture(source = example(), settings = {}) {
     let receipt;
     const delivery = reconcile ? { ...input.job, reconcile: true, expectedMessage: input.permit.message } : input.job;
     await dispatchNotice(async (operation, data) => {
-      if (operation === 'begin') { assert.equal(reconcile, false); return input.permit; }
-      assert.equal(operation, 'settle');
+      const prefix = delivery.edit?.pinned !== undefined && delivery.audience === 'public' ? 'pin-' : '';
+      if (operation === prefix + 'begin') { assert.equal(reconcile, false); return input.permit; }
+      assert.equal(operation, prefix + 'settle');
       state.settlements.push(structuredClone(data.receipt));
       if (state.settlements.length === 1) throw Error('lost acknowledgment');
       receipt = data.receipt;
@@ -132,25 +134,138 @@ test('active lifecycle keeps one pin, edits without pings, unpins at completion 
   assert.deepEqual(state.writes, ['edit', 'pin', cleanup, 'edit', 'edit', 'unpin', 'edit', 'pin']);
 });
 
-test('pinning needs explicit negotiation, including recovery leases and signed legacy fallback', async () => {
-  for (const recovery of [false, true]) {
-    const seen = [];
-    const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
-      guild: guildId, environment: 'internal', fetchImpl: async (url, init) => {
-        const op = url.pathname.split('/').pop();
-        if (op !== 'catalog') {
-          assert.equal(op, recovery ? 'recovery-lease' : 'lease');
-          seen.push(JSON.parse(init.body).data.capabilities);
-          if (seen.length === 1) return { ok: false, status: 422, json: async () => ({ code: 'NOTICE_INVALID' }) };
-        }
-        return { ok: true, headers: { get: () => 'notice-recovery-v1' }, json: async () => ({ deliveries: [] }) };
-      } });
-    if (recovery) await bridge('catalog', { entries: [] });
-    await leaseNotices(bridge, { ferryPins: 'true' });
-    const base = ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'];
-    if (recovery) base.push('notice-recovery-v1');
-    assert.deepEqual(seen, [[...base, 'ferry-message-pin-v1'], base]);
+const baseCapabilities = ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'];
+const pinCapability = 'ferry-message-pin-v1';
+const recoveryCapability = 'notice-recovery-v1';
+
+function signedFixture(ferryPins = 'true') {
+  const secret = 'a'.repeat(64);
+  const state = { pins: true, recovery: false, operations: [], deliveries: [], calls: [] };
+  state.bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret, ferryPins,
+    guild: guildId, environment: 'internal', fetchImpl: async (url, init) => {
+      const op = url.pathname.split('/').pop();
+      assert.equal(url.pathname, '/api/oc/v1/service/notifications/' + op);
+      assert.equal(init.method, 'POST');
+      const fields = ['POST', url.pathname, init.headers['X-VUSCG-Timestamp'], init.headers['X-VUSCG-Nonce'], init.body];
+      assert.equal(init.headers['X-VUSCG-Signature'], createHmac('sha256', secret).update(fields.join('\n')).digest('hex'));
+      const { data } = JSON.parse(init.body);
+      state.operations.push(op);
+      state.calls.push(data);
+      if (state.failure) return state.failure();
+      if (op === 'pin-settle' && state.loseReceipt) {
+        state.loseReceipt = false;
+        throw new Error('lost acknowledgment');
+      }
+      const headers = { 'X-OC-Ferry-Pins': state.pins && pinCapability, 'X-OC-Notice-Recovery': state.recovery && recoveryCapability };
+      const result = op.endsWith('lease') ? { deliveries: state.deliveries } :
+        op.endsWith('begin') ? state.permit : data.receipt ?? {};
+      return { ok: true, headers: { get: name => headers[name] }, json: async () => result };
+    } });
+  return state;
+}
+
+test('sign a separate pin lease only after capability advertisement and local opt-in', async () => {
+  for (const source of ['catalog', 'lease', 'recovery-lease']) {
+    const state = signedFixture();
+    state.recovery = source !== 'lease';
+    if (source === 'recovery-lease') {
+      state.pins = false;
+      await state.bridge('catalog', { entries: [] });
+      state.pins = true;
+    }
+    if (source === 'catalog') await state.bridge('catalog', { entries: [] });
+    else await leaseNotices(state.bridge);
+    assert.equal(state.operations.at(-1), source);
+    const ordinary = [...baseCapabilities];
+    if (state.recovery) ordinary.push(recoveryCapability);
+    if (source !== 'catalog') assert.deepEqual(state.calls.at(-1), { capabilities: ordinary });
+    for (let i = 0; i < 2; i++) {
+      await leaseNotices(state.bridge);
+      assert.equal(state.operations.at(-1), 'pin-lease');
+      assert.deepEqual(state.calls.at(-1), { capabilities: [...ordinary, pinCapability] });
+    }
+    state.pins = false;
+    await leaseNotices(state.bridge);
+    await leaseNotices(state.bridge);
+    assert.equal(state.operations.at(-1), state.recovery ? 'recovery-lease' : 'lease');
+    assert.deepEqual(state.calls.at(-1), { capabilities: ordinary });
   }
+  for (const [flag, header] of [['false', true], [true, true], ['true', false]]) {
+    const state = signedFixture(flag);
+    state.pins = header;
+    await state.bridge('catalog', { entries: [] });
+    await leaseNotices(state.bridge);
+    assert.deepEqual(state.operations, ['catalog', 'lease']);
+    assert.deepEqual(state.calls[1], { capabilities: baseCapabilities });
+    await assert.rejects(state.bridge('pin-lease', { capabilities: [...baseCapabilities, pinCapability] }));
+  }
+});
+
+test('pin leases fail closed on a bad response and never downgrade within the same poll', async () => {
+  for (const failure of [
+    () => { throw Error('timeout'); },
+    ...[403, 422].map(status => () => ({ ok: false, status, json: async () => ({ code: 'NOTICE_INVALID' }) })),
+    () => ({ ok: true, json: async () => ({ deliveries: [{ checkOnly: true }] }) }),
+    () => ({ ok: true, json: async () => ({ deliveries: [example({ pinOwned: 'yes' }).job] }) }),
+  ]) {
+    const state = signedFixture();
+    const { bridge } = state;
+    await bridge('catalog', { entries: [] });
+    await assert.rejects(bridge('pin-lease', { capabilities: [pinCapability] }));
+    await assert.rejects(bridge('pin-lease', { capabilities: baseCapabilities }));
+    await assert.rejects(bridge('lease', { capabilities: [...baseCapabilities, pinCapability] }));
+    state.failure = failure;
+    await assert.rejects(leaseNotices(bridge));
+    assert.deepEqual(state.operations, ['catalog', 'pin-lease']);
+    state.failure = null;
+    await leaseNotices(bridge);
+    assert.deepEqual(state.operations, ['catalog', 'pin-lease', 'lease']);
+  }
+});
+
+test('unpin receipts retry only on their signed route and expire at the next lease', async () => {
+  const service = signedFixture();
+  const { bridge } = service;
+  const pair = example({ ...owned, pinned: false });
+  const { id, lease } = pair.job;
+  service.deliveries = [pair.job];
+  service.permit = pair.permit;
+  service.loseReceipt = true;
+  const { state, transport, delivered } = fixture(pair);
+  state.current.pinned = true;
+  await bridge('catalog', { entries: [] });
+  const { deliveries } = await leaseNotices(bridge);
+  await assert.rejects(bridge('pin-begin', { id, lease: 'wrong', recipient: null }));
+  assert.deepEqual(await dispatchNotice(bridge, transport, deliveries[0]), delivered(unowned));
+  assert.deepEqual(state.writes, ['edit', 'unpin']);
+  assert.deepEqual(service.operations, ['catalog', 'pin-lease', 'pin-begin', 'pin-settle', 'pin-settle']);
+  assert.deepEqual(service.calls.at(-1), service.calls.at(-2));
+  service.deliveries = [];
+  await leaseNotices(bridge);
+  await assert.rejects(bridge('pin-settle', { id, lease, receipt: delivered(unowned) }));
+  await assert.rejects(bridge('settle', { id, lease, receipt: delivered(unowned) }));
+});
+
+test('ordinary edits and check-only jobs in a combined pin lease keep their original signed routes', async () => {
+  const state = signedFixture();
+  const pair = example();
+  for (const field of ['pinned', 'pinOwned', 'pinCleanup']) {
+    delete pair.job.edit[field];
+    delete pair.permit.edit[field];
+  }
+  state.recovery = true;
+  state.deliveries = [pair.job, { id: '4', lease: '00000000-0000-4000-8000-000000000004', marker, pilot: null,
+    audience: 'public', kind: 'event-published', target: { method: 'forum', id: channelId, tag: botId },
+    reconcile: false, checkOnly: true, forumThread: messageId }];
+  state.permit = pair.permit;
+  const { bridge } = state;
+  await bridge('catalog', { entries: [] });
+  const { deliveries } = await leaseNotices(bridge);
+  const { transport } = fixture(pair);
+  await assert.rejects(bridge('pin-begin', { id: pair.job.id, lease: pair.job.lease, recipient: null }));
+  await dispatchNotice(bridge, transport, deliveries[0]);
+  await dispatchNotice(bridge, { check: async () => 'thread_missing' }, deliveries[1]);
+  assert.deepEqual(state.operations, ['catalog', 'pin-lease', 'begin', 'settle', 'check-result']);
 });
 
 test('only the signed authorized public ferry message and exact pin intent can change', async () => {
@@ -332,11 +447,11 @@ test('two simultaneous callbacks for the same lease perform only one edit, pin, 
   const calls = [];
   const bridge = async (method, command) => {
     calls.push(method);
-    return method === 'begin' ? pair.permit : command.receipt;
+    return method === 'pin-begin' ? pair.permit : command.receipt;
   };
   const results = await Promise.all([1, 2].map(() => dispatchNotice(bridge, transport, structuredClone(pair.job))));
   assert.deepEqual(results[0], results[1]);
-  assert.deepEqual(calls, ['begin', 'settle']);
+  assert.deepEqual(calls, ['pin-begin', 'pin-settle']);
   assert.deepEqual(state.writes, ['edit', 'pin', cleanup]);
 });
 
@@ -376,13 +491,26 @@ test('no write after ambiguous pin or ambiguous unpin, until a distinct staff de
 if (process.env.OC_NOTICE_PIN_FIXTURE) {
   test('pinned PHP lease and permit retain original identity and request only one pin', async () => {
     const pair = JSON.parse(require('node:fs').readFileSync(process.env.OC_NOTICE_PIN_FIXTURE, 'utf8'));
-    const { deliver, state, delivered, cleanup } = fixture(pair);
-    assert.deepEqual(await deliver(), delivered(owned));
+    const { transport, state, delivered, cleanup } = fixture(pair);
+    const service = signedFixture();
+    const { bridge } = service;
+    service.deliveries = [pair.job];
+    service.permit = pair.permit;
+    await bridge('catalog', { entries: [] });
+    const { deliveries } = await leaseNotices(bridge);
+    const identity = { id: pair.job.id, lease: pair.job.lease };
+    await assert.rejects(bridge('begin', { ...identity, recipient: null }));
+    await assert.rejects(bridge('settle', { ...identity, receipt: delivered(owned) }));
+    assert.deepEqual(await dispatchNotice(bridge, transport, deliveries[0]), delivered(owned));
+    assert.deepEqual(service.calls.at(-1), { ...identity, receipt: delivered(owned) });
     assert.equal(state.writes.filter(item => item === 'pin').length, 1);
     if (pair.job.edit.pinCleanup) assert.equal(state.writes.at(-1), cleanup);
-    const receipt = await deliver(pair, true);
+    service.deliveries = [{ ...pair.job, reconcile: true, expectedMessage: pair.permit.message }];
+    const next = await leaseNotices(bridge);
+    const receipt = await dispatchNotice(bridge, transport, next.deliveries[0]);
     assert.equal(receipt.status, 'delivered');
     assert.equal(receipt.pinOwned, false);
     assert.equal(state.writes.filter(item => item === 'pin').length, 1);
+    assert.deepEqual(service.operations, ['catalog', 'pin-lease', 'pin-begin', 'pin-settle', 'pin-lease', 'pin-settle']);
   });
 }

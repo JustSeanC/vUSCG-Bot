@@ -24,7 +24,7 @@ const kinds = new Map([
   [ChannelType.PublicThread, 'thread'], [ChannelType.AnnouncementThread, 'thread'], [ChannelType.GuildForum, 'forum'],
 ]);
 
-function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fetch }) {
+function createNoticeBridge({ origin, secret, environment, guild, ferryPins, fetchImpl = fetch }) {
   let root;
   try {
     root = new URL(origin);
@@ -32,18 +32,35 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
         !/^[a-f0-9]{64}$/.test(secret ?? '') || !['internal', 'production'].includes(environment) || !snowflake(guild)) return null;
   } catch { return null; }
   let recovery = false;
+  let pins = false;
+  // The worker finishes each batch (including settlement retries) before polling again.
+  const pinLeases = new Set();
+  const leaseKey = job => job.id + ':' + job.lease;
   const bridge = async (operation, data) => {
-    if (!['catalog', 'lease', 'begin', 'settle', 'recovery-lease', 'check-result'].includes(operation)) {
+    const leasing = ['lease', 'recovery-lease', 'pin-lease'].includes(operation);
+    const pinAction = operation === 'pin-begin' || operation === 'pin-settle';
+    if (!leasing && !pinAction && !['catalog', 'begin', 'settle', 'check-result'].includes(operation)) {
       throw new Error('Unknown notice operation');
     }
-    if (operation === 'recovery-lease') {
-      if (!recovery) throw new Error('Notice recovery is not advertised');
-      // A dropped or invalid response ends this poll. Rediscover on the next normal lease.
+    const pinLease = operation === 'pin-lease';
+    const has = capability => Array.isArray(data.capabilities) && data.capabilities.includes(capability);
+    const recoveryLease = operation === 'recovery-lease' || (pinLease && has(recoveryCapability));
+    if (leasing) {
+      if (pinLease && (!pins || !has(ferryEditCapability) || !has(pinCapability))) throw new Error('Invalid pin lease');
+      if (recoveryLease && !recovery) throw new Error('Notice recovery is not advertised');
+      if ((!pinLease && has(pinCapability)) || (operation === 'lease' && has(recoveryCapability))) {
+        throw new Error('Invalid notice operation');
+      }
+      // Ambiguous or failed polls cannot negotiate another upgraded lease.
+      pins = false;
       recovery = false;
+      pinLeases.clear();
+    } else if (operation !== 'catalog') {
+      const pinReceipt = ['pinOwned', 'pinAt', 'pinWarning'].some(field => data.receipt?.[field] !== undefined);
+      if (pinAction !== pinLeases.has(leaseKey(data)) || (pinReceipt && operation !== 'pin-settle') ||
+          (operation === 'check-result' && data.receipt?.status !== 'checked') ||
+          (operation.endsWith('settle') && data.receipt?.status === 'checked')) throw new Error('Invalid notice operation');
     }
-    if ((operation === 'lease' && data.capabilities?.includes(recoveryCapability)) ||
-        (operation === 'check-result' && data.receipt?.status !== 'checked') ||
-        (operation === 'settle' && data.receipt?.status === 'checked')) throw new Error('Invalid notice operation');
     const url = new URL(`/api/oc/v1/service/notifications/${operation}`, root);
     const body = JSON.stringify({ environment, guild, data });
     const timestamp = String(Math.floor(Date.now() / 1000));
@@ -55,37 +72,46 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
     if (!res.ok) {
       let code;
       try { code = (await res.json())?.code; } catch { /* An unreadable failure cannot negotiate legacy behavior. */ }
-      // Only a definite capability rejection permits retry of an advertised recovery lease.
-      if (operation === 'recovery-lease' && data.capabilities?.includes(pinCapability) &&
-          res.status === 422 && code === 'NOTICE_INVALID') recovery = true;
       throw Object.assign(new Error(`Notice service returned ${res.status}`), {
         status: res.status, noticeServiceCode: code === 'NOTICE_INVALID' ? code : undefined,
       });
     }
     const response = await res.json();
-    if (operation === 'lease' || operation === 'recovery-lease') {
+    if (leasing) {
       if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5 ||
-          (!data.capabilities?.includes(pinCapability) && response.deliveries.some(job => job?.edit?.pinned !== undefined)) ||
-          (operation === 'lease' && response.deliveries.some(job => job?.checkOnly !== undefined ||
+          (!recoveryLease && response.deliveries.some(job => job?.checkOnly !== undefined ||
             job?.replacement !== undefined || job?.missingThread !== undefined))) {
         throw new Error('Invalid notice lease');
       }
-      recovery = operation === 'recovery-lease' || res.headers?.get?.('X-OC-Notice-Recovery') === recoveryCapability;
-    } else if (operation === 'catalog' && res.headers?.get?.('X-OC-Notice-Recovery') === recoveryCapability) {
-      recovery = true;
+      const pinJobs = response.deliveries.filter(job => job?.edit && !sameIntent(job.edit, {}));
+      for (const job of pinJobs) {
+        if (!pinLease || job.checkOnly !== undefined || job.replacement !== undefined || job.missingThread !== undefined) {
+          throw new Error('Invalid notice lease');
+        }
+        editJob(job);
+      }
+      for (const job of pinJobs) pinLeases.add(leaseKey(job));
+    }
+    if (leasing || operation === 'catalog') {
+      pins = ferryPins === 'true' && res.headers?.get?.('X-OC-Ferry-Pins') === pinCapability;
+      recovery = recoveryLease || (operation === 'catalog' && recovery) ||
+        res.headers?.get?.('X-OC-Notice-Recovery') === recoveryCapability;
     }
     return response;
   };
+  bridge.pinsAvailable = () => pins;
   bridge.recoveryAvailable = () => recovery;
   return bridge;
 }
 
-async function leaseNotices(bridge, { ferryPins } = {}) {
+async function leaseNotices(bridge) {
   const recovery = bridge.recoveryAvailable?.();
   const capabilities = [ferryEditCapability, staffCapability, progressionCapability];
   const versions = recovery ? [[...capabilities, recoveryCapability]] :
     [capabilities, [ferryEditCapability, staffCapability], [ferryEditCapability], []];
-  if (ferryPins === 'true') versions.unshift([...versions[0], pinCapability]);
+  if (bridge.pinsAvailable?.()) {
+    return bridge('pin-lease', { capabilities: [...versions[0], pinCapability] });
+  }
   for (const version of versions) {
     try {
       return await bridge(recovery ? 'recovery-lease' : 'lease', version.length ? { capabilities: version } : {});
@@ -222,27 +248,29 @@ function editFailure(error, sending = false, reconcile = false) {
 }
 
 async function dispatchEdit(bridge, discord, job, identity) {
+  const pin = job.edit?.pinned !== undefined;
+  const finish = receipt => settle(bridge, identity, receipt, pin);
   try { editJob(job); }
-  catch (error) { return settle(bridge, identity, editFailure(error, false, !!job.reconcile)); }
+  catch (error) { return finish(editFailure(error, false, !!job.reconcile)); }
   if (job.reconcile) {
     let receipt;
     try { receipt = { status: 'delivered', ...await discord.findEdit(job) }; }
     catch (error) { receipt = editFailure(error, false, true); }
-    return settle(bridge, identity, receipt);
+    return finish(receipt);
   }
   try { await discord.resolveEdit(job); }
-  catch (error) { return settle(bridge, identity, editFailure(error)); }
-  const permit = await bridge('begin', { ...identity, recipient: null });
+  catch (error) { return finish(editFailure(error)); }
+  const permit = await bridge(pin ? 'pin-begin' : 'begin', { ...identity, recipient: null });
   if (permit?.state !== 'sending') return;
   let receipt;
   try { receipt = { status: 'delivered', ...await discord.edit(job, permit) }; }
   catch (error) { receipt = editFailure(error, true); }
-  return settle(bridge, identity, receipt);
+  return finish(receipt);
 }
 
-async function settle(bridge, identity, receipt) {
+async function settle(bridge, identity, receipt, pin = false) {
   const command = { ...identity, receipt };
-  const operation = receipt.status === 'checked' ? 'check-result' : 'settle';
+  const operation = pin ? 'pin-settle' : receipt.status === 'checked' ? 'check-result' : 'settle';
   try { return await bridge(operation, command); }
   catch { return bridge(operation, command); }
 }
@@ -804,7 +832,7 @@ function startOperationsNotices(client, db, settings) {
         for (let index = 0; index < catalog.length; index += 150) await bridge('catalog', { entries: catalog.slice(index, index + 150) });
         catalogAt = Date.now() + 30 * 60000;
       }
-      const response = await leaseNotices(bridge, settings);
+      const response = await leaseNotices(bridge);
       if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5) return;
       if (response.staffTargets !== undefined) {
         try {
