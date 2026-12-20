@@ -18,13 +18,14 @@ async function samePilot(db, expected) {
   return current;
 }
 
-async function commitEvaluation(db, actor, requestId, { pilot, data, repeat = false }) {
+async function commitEvaluation(db, actor, requestId, { pilot, data, review, repeat = false }) {
   assertStaff(actor);
   if (data.pirepId && repeat) throw new TrainingError('Linked evaluations allow one active record per lesson and outcome.');
   if (!data.pirepId) await samePilot(db, pilot);
   const record = training.prepareRecord(pilot, data, {
     source: data.pirepId ? 'pirep' : 'manual', actor, interactionId: requestId,
   });
+  if (review) record.review = review;
   return training.createRecord(db, record, { allowRepeat: repeat });
 }
 

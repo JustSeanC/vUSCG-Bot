@@ -60,6 +60,11 @@ function createPirepBridge({
   }
 
   return {
+    async status(pirepId) {
+      if (!validPirepId(pirepId)) return { code: 'invalid' };
+      return request('status', { pirep_id: pirepId });
+    },
+
     async decide(pirepId, action, reviewer, revision) {
       if (!validPirepId(pirepId) || !['approve', 'reject'].includes(action) || !validReviewRevision(revision)) return { code: 'invalid' };
       const decision = await request('decision', { pirep_id: pirepId, action, reviewer, revision });

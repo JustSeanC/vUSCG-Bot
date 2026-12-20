@@ -44,7 +44,7 @@ function harness(sub, initialRole = 'instructor', target = pilot.pilot_id) {
     reply: async payload => replies.push(payload),
   };
   const root = {
-    ...base, message, id: snowflake(), customId: 'pirep-training:' + pirep,
+    ...base, message, id: snowflake(), customId: 'pirep:t:' + pirep + ':legacy',
     deferReply: async ({ flags }) => { assert.equal(flags, MessageFlags.Ephemeral); root.deferred = true; },
     options: { getSubcommand: () => sub, getInteger: () => target },
     editReply: async payload => {
@@ -57,7 +57,9 @@ function harness(sub, initialRole = 'instructor', target = pilot.pilot_id) {
       return { id: message.id };
     },
   };
-  const ctx = { interaction: root, db: { execute: async sql => {
+  const ctx = { interaction: root, bridge: {
+    status: async id => ({ code: 'status', pirep_id: id, state: 1, revision: 'legacy', review: 'evaluation_required' }),
+  }, db: { execute: async sql => {
     assert.match(sql, /JOIN ranks/);
     return [[{ name: 'ENS' }]];
   } }, roles };
@@ -224,6 +226,43 @@ test('PIREP Record Training shares guided evaluation and locks the submitted rep
   assert.match(h.embed().description, /Saved training record/);
   await h.click('View Training Progress');
   assert.match(h.embed().title, /Training progress/);
+});
+
+test('unversioned, superseded or completed review buttons cannot reopen a training case', async t => {
+  const h = harness('manage');
+  setup(t, h);
+  const target = t.mock.method(service, 'reviewablePilot', assert.fail);
+  const stale = { ...h.ctx.interaction, customId: 'pirep-training:' + pirep };
+  await handlePirepTraining({ ...h.ctx, interaction: stale });
+  assert.match(h.replies.at(-1).content, /out of date/);
+  for (const result of [
+    { state: 2, revision: 'legacy', review: 'evaluation_required' },
+    { state: 1, revision: '11'.repeat(16), review: 'evaluation_required' },
+    { state: 1, revision: 'legacy', review: 'revoked' },
+    { state: 1, revision: 'legacy', review: 'managed_review' },
+    { state: 1, revision: 'legacy' },
+  ]) {
+    const fixture = harness('manage');
+    fixture.ctx.bridge.status = async () => ({ code: 'status', pirep_id: pirep, ...result });
+    await handlePirepTraining(fixture.ctx);
+    assert.match(fixture.renders.at(-1).content, /No evaluation was saved/);
+  }
+  assert.equal(target.mock.calls.length, 0);
+});
+
+test('a changed report while choosing a lesson cannot commit a stale signoff', async t => {
+  const h = harness('manage');
+  setup(t, h);
+  t.mock.method(service, 'reviewablePilot', async () => pilot);
+  t.mock.method(service, 'previewEvaluation', async (_db, id, input) => ({ pilot, lesson, data: input }));
+  const writes = t.mock.method(service, 'createRecord', assert.fail);
+  await handlePirepTraining(h.ctx);
+  await chooseEvaluation(h);
+  await h.click('Review Evaluation');
+  h.ctx.bridge.status = async () => ({ code: 'status', pirep_id: pirep, state: 2, revision: 'legacy' });
+  await h.click('Save Evaluation');
+  assert.match(h.renders.at(-1).content, /No evaluation was saved/);
+  assert.equal(writes.mock.calls.length, 0);
 });
 
 test('invalid PIREP messages and an acceptance change at commit fail safely', async t => {

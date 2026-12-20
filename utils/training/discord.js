@@ -160,7 +160,7 @@ async function postTrainingUpdate(guild, { pilot, lesson, data, actor, track, tr
     if (track) lines.push(`Progress: ${track.completed.length}/${total(track)} configured lessons passed`);
     return Boolean(await postToTrainingThread(parent, { pilotId: pilot.pilot_id, discordId: traineeDiscordId }, {
       content: lines.join('\n'),
-    }));
+    }, { reopen: !data.pirepId }));
   } catch {
     return false;
   }

@@ -1,5 +1,6 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { validPirepId } = require('../pirepBridge');
+const { revisionOf } = require('../pirepReview');
 const { readReport, reportState, PIREP_STATE } = require('../pirepEvidence');
 const { resolvePilot } = require('../pilotStats');
 const { requireTrainingIntegrity } = require('./schema');
@@ -224,7 +225,7 @@ async function writeTrackerRecord(connection, record) {
 
 async function writeRecord(connection, record, { allowRepeat = false, tracker = false }) {
   // The shared native writer locks a linked report and its pilot before training rows.
-  const report = record.source === 'pirep' ? await readReport(connection, record.pirepId, { lock: true }) : null;
+  const report = record.source === 'pirep' ? await readReport(connection, record.pirepId, { lock: true, review: Boolean(record.review) }) : null;
   const enrollment = await booking(connection, record.userId, record.programId, true);
   const existing = await sourceRecord(connection, record.sourceKey);
   if (existing) return savedReplay(existing, record.payloadHash);
@@ -238,6 +239,9 @@ async function writeRecord(connection, record, { allowRepeat = false, tracker = 
   await getLesson(connection, record.programId, record.lessonId, tracker || record.source === 'pirep');
   if (record.source === 'pirep') {
     reportPilot(report, { id: record.userId, pilot_id: record.publicId });
+    if (record.review && (reportState(report) !== record.review.state || revisionOf(report) !== record.review.revision)) {
+      throw new TrainingError('This report changed during review. Open the latest PIREP before recording an evaluation.');
+    }
     const duplicate = await first(connection, `SELECT record_id FROM vuscg_training_records
       WHERE user_id = ? AND program_id = ? AND lesson_id = ? AND pirep_id = ? AND outcome = ?
         AND active_pirep_evaluation = 1`,

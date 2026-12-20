@@ -40,6 +40,10 @@ async function hasCurrentMissionReady(db, userId) {
       Number(status.active) !== 1 || last.action !== 'grant' || Number(last.effective) !== 1 ||
       String(last.public_pilot_id) !== String(pilot.pilot_id))) continue;
 
+    // An imported tracker entry must not revive a revoked track through a leftover rating.
+    if (last?.candidate_id != null && await row(db, `SELECT event_id FROM vuscg_training_qualification_events
+      WHERE user_id=? AND qualification_id='mr' AND program_id=? AND action='revoke' LIMIT 1`, scope)) continue;
+
     const enrollment = await row(db, `SELECT active, completion_qualification_event_id FROM vuscg_training_enrollments
       WHERE user_id=? AND program_id=?`, scope);
     if (enrollment && (!['0', '1'].includes(String(enrollment.active)) ||

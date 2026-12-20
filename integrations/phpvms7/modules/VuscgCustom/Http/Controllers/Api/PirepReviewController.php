@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Log;
 use JsonException;
 use Modules\OperationsCenter\Access\BoundaryFailure;
 use Modules\OperationsCenter\Flight\FlightGate;
+use Modules\OperationsCenter\Flight\TrainingReview;
 use Modules\VuscgCustom\Services\PirepDecisionGate;
 
 class PirepReviewController
@@ -87,9 +88,23 @@ class PirepReviewController
             if (!$pirep || $pirep->getKey() !== $id) {
                 return $this->result('not_found', $id, null, 404);
             }
-            return is_int($pirep->state)
-                ? $this->result('status', $id, $pirep->state, 200, $this->revision($pirep))
-                : $this->result('disabled', $id, null, 503);
+            if (!is_int($pirep->state)) {
+                return $this->result('disabled', $id, null, 503);
+            }
+            $revision = $this->revision($pirep);
+            $review = null;
+            if ($pirep->state === PirepState::PENDING && $revision !== null) {
+                // Optional read-only advice. Never infer training from the fact of review.
+                $review = 'unknown';
+                if (is_callable([TrainingReview::class, 'discordReview'])) {
+                    try {
+                        $review = TrainingReview::discordReview($connection, (int) $pirep->user_id, $id);
+                    } catch (\Throwable) {
+                        // A failed projection cannot prevent status recovery after a lost decision.
+                    }
+                }
+            }
+            return $this->result('status', $id, $pirep->state, 200, $revision, $review);
         }
 
         $action = $payload['action'] ?? null;
@@ -194,11 +209,18 @@ class PirepReviewController
         return $this->validRevision($revision) ? $revision : null;
     }
 
-    private function result(string $code, string $id, ?int $state, int $status = 200, ?string $revision = null): JsonResponse
+    private function result(string $code, string $id, ?int $state, int $status = 200, ?string $revision = null, ?string $review = null): JsonResponse
     {
         $result = ['code' => $code, 'pirep_id' => $id, 'state' => $state];
         if ($revision !== null) {
             $result['revision'] = $revision;
+        }
+
+        if ($review !== null) {
+            $result['review'] = in_array($review, [
+                'ordinary', 'manual', 'manual_rank', 'acars_rank', 'source', 'evaluation_required',
+                'evaluation_recorded', 'managed_review', 'qualification_discrepancy', 'revoked',
+            ], true) ? $review : 'unknown';
         }
 
         return response()->json($result, $status);

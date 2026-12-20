@@ -21,7 +21,7 @@ const update = {
   traineeDiscordId: 'trainee',
 };
 
-test('finds the archived private thread across pages, reopens it, and omits comments', async () => {
+test('linked reports never reopen archived threads while standalone updates retain authorized private delivery', async () => {
   const actions = [];
   const first = discordThread('200000000000000001', { parentId: 'other', archived: true });
   const second = discordThread('100000000000000001', {
@@ -40,9 +40,11 @@ test('finds the archived private thread across pages, reopens it, and omits comm
       },
     },
   }) } };
-  assert.equal(await postTrainingUpdate(guild, update, 'parent'), true);
+  assert.equal(await postTrainingUpdate(guild, update, 'parent'), false);
+  assert.deepEqual(actions, []);
+  assert.equal(await postTrainingUpdate(guild, { ...update, data: { ...update.data, pirepId: null } }, 'parent'), true);
   assert.deepEqual(actions[0], ['archive', false]);
-  assert.match(actions[1][1].content, /PIREP: .*A-3250/);
+  assert.doesNotMatch(actions[1][1].content, /PIREP:/);
   assert.doesNotMatch(actions[1][1].content, /Private/);
 });
 

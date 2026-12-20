@@ -1,4 +1,7 @@
 const training = require('../service');
+const { createPirepBridge } = require('../../pirepBridge');
+const { signoffReview } = require('../../pirepReview');
+const { PIREP_STATE } = require('../../pirepEvidence');
 const { checkRate } = require('../discord');
 const { open, handle, prefix, currentGuild, privateReply } = require('./session');
 const pilot = require('./pilot');
@@ -20,9 +23,10 @@ async function openPilotOps(ctx) {
   }, recover);
 }
 
-function openPirepEvaluation(ctx, pirepId) {
+function openPirepEvaluation(ctx, pirepId, revision) {
   return open(context(ctx), async state => {
     checkRate(ctx.interaction.user.id);
+    state.review = await signoffReview(ctx.bridge ?? createPirepBridge(), pirepId, { state: PIREP_STATE.PENDING, revision });
     await pilot.target(state, await training.reviewablePilot(ctx.db, pirepId));
     return evaluate(state, pirepId);
   }, recover);

@@ -40,11 +40,11 @@ async function findTrainingThread(parent, { pilotId, discordId }, maxArchivePage
   return thread;
 }
 
-async function postToTrainingThread(parent, trainee, payload) {
+async function postToTrainingThread(parent, trainee, payload, { reopen = true } = {}) {
   let thread;
   try {
     thread = await findTrainingThread(parent, trainee);
-    if (!thread) return null;
+    if (!thread || (thread.archived && !reopen)) return null;
     if (thread.archived) await thread.setArchived(false, 'Post an update in the existing trainee thread');
   } catch {
     return null;

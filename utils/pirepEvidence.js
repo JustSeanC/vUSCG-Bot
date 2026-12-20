@@ -14,11 +14,12 @@ function reportUrl(id, base = process.env.PIREP_BASE_URL || 'https://crew.vuscg.
   }
 }
 
-async function readReport(db, id, { lock = false } = {}) {
+async function readReport(db, id, { lock = false, review = false } = {}) {
   if (!validPirepId(id)) return null;
   if (lock) {
     // Match the shared native write order without relying on join optimizer lock order.
     const [[report]] = await db.execute(`SELECT id, state, deleted_at, vuscg_filing_pending,
+      ${review ? 'vuscg_review_revision,' : ''}
       CAST(user_id AS CHAR) AS user_id FROM pireps WHERE id = ? LOCK IN SHARE MODE`, [id]);
     if (report?.id !== id) return null;
     if (report.user_id === null) return { ...report, pilot_id: null, name: null };

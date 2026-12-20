@@ -237,6 +237,46 @@ test('Command Staff must explicitly confirm a void and uses their verified ident
 }));
 
 
+test('a manual training command cannot clear an ordinary or disputed pending PIREP, even after confirmation', t => withGuild(async () => {
+  const report = 'Pending-42';
+  t.mock.method(service, 'linkedPilot', async () => ({ id: 50, pilot_id: 3 }));
+  t.mock.method(service, 'previewEvaluation', async () => ({ pilot, lesson, data: { ...data, pirepId: report } }));
+  const create = t.mock.method(service, 'createRecord', assert.fail);
+  for (const reasons of [['ordinary'], ['qualification_discrepancy'], ['managed_review'], ['revoked'], ['unknown'],
+    ['evaluation_recorded'], ['evaluation_required', 'qualification_discrepancy']]) {
+    const { ctx, log } = context({ action: 'record', role: 'instructor' });
+    let reads = 0;
+    ctx.bridge = { status: async id => ({ code: 'status', pirep_id: id, state: 1, revision: 'legacy', review: reasons[reads++] }) };
+    const original = ctx.interaction.options.getString;
+    ctx.interaction.options.getString = name => name === 'pirep_id' ? report : original(name);
+    await command.execute(ctx);
+    assert.equal(reads, reasons.length);
+    assert.equal(log.some(([action]) => action === 'confirm'), reasons.length === 2);
+    assert.match(log.at(-1)[1].content, /No evaluation was saved/);
+  }
+  assert.equal(create.mock.calls.length, 0);
+}));
+
+test('a historical MR import cannot override a revoked track', async () => {
+  for (const track of ['rw', 'fw']) {
+    let lostProjection = false;
+    const candidateId = 'f'.repeat(64);
+    const db = { async execute(sql) {
+      if (sql.includes('qualification_imports')) return [[{ user_id: '10', public_pilot_id: 3250,
+        candidate_id: candidateId, qualification_id: 'mr', program_id: track, effective_date: '2025-07-19' }]];
+      if (sql.includes('FROM users')) return [[{ id: '10', pilot_id: 3250 }]];
+      if (sql.includes('qualification_status')) return lostProjection ? [[]] : [[{ active: 0, last_event_id: 'revoked' }]];
+      if (sql.includes('qualification_events')) return [[{ event_id: 'revoked' }]];
+      if (sql.includes('FROM vuscg_training_qualifications')) return [[{ name: 'MR', scope: 'program', enabled: 1 }]];
+      if (sql.includes('FROM vuscg_training_programs')) return [[{ name: track }]];
+      assert.fail(sql);
+    } };
+    await assert.rejects(qualifications.preview(db, { candidateId, reason: 'Reviewed historical evidence' }), /prior revocation/);
+    lostProjection = true;
+    await assert.rejects(qualifications.preview(db, { candidateId, reason: 'Reviewed historical evidence' }), /previous decision/);
+  }
+});
+
 test('slash signoff passes the selected pilot and report through the shared linked workflow', t => withGuild(async () => {
   const report = 'Accepted-42';
   t.mock.method(service, 'linkedPilot', async () => ({ id: 50, pilot_id: 3 }));
@@ -252,6 +292,7 @@ test('slash signoff passes the selected pilot and report through the shared link
   });
   t.mock.method(service, 'progress', async () => []);
   const { ctx, log } = context({ action: 'record', role: 'instructor' });
+  ctx.bridge = { status: async id => ({ code: 'status', pirep_id: id, state: 2, revision: 'legacy' }) };
   const original = ctx.interaction.options.getString;
   ctx.interaction.options.getString = name => name === 'pirep_id' ? report : original(name);
   await command.execute(ctx);

@@ -1,5 +1,7 @@
 const { EmbedBuilder } = require('discord.js');
 const service = require('./service');
+const { createPirepBridge } = require('../pirepBridge');
+const { signoffReview } = require('../pirepReview');
 const { commitEvaluation } = require('./operations');
 const { OUTCOMES, TrainingError, durationLabel } = require('./validation');
 const { noMentions, safe, pilotLabel, confirm, postTrainingUpdate, pirepReference } = require('./discord');
@@ -47,10 +49,17 @@ function signoffSummary(staffPilot, { pilot, lesson, data, repeat = false }) {
   ].filter(Boolean).join('\n'));
 }
 
+async function prepareSignoff(ctx, input, previous) {
+  if (!input.data.pirepId) return input;
+  const review = await signoffReview(ctx.bridge ?? createPirepBridge(), input.data.pirepId, previous);
+  return { ...input, review };
+}
+
 async function persistSignoff(ctx, actor, input) {
   const { db, interaction } = ctx;
   const { pilot, lesson, data } = input;
-  const saved = await commitEvaluation(db, actor, interaction.id, input);
+  const current = await prepareSignoff(ctx, input, input.review);
+  const saved = await commitEvaluation(db, actor, interaction.id, current);
   const content = saved.created ? `Saved training record \`${saved.recordId}\`.`
     : `This interaction already saved \`${saved.recordId}\`${saved.voided ? ' (now voided)' : ''}.`;
 
@@ -70,10 +79,11 @@ async function persistSignoff(ctx, actor, input) {
   return content + counts;
 }
 
-async function saveSignoff(ctx, staffPilot, input) {
+async function saveSignoff(ctx, staffPilot, draft) {
+  const input = await prepareSignoff(ctx, draft);
   const actor = await confirmedActor(ctx, 'record', signoffSummary(staffPilot, input), staffPilot, 'Save attempt');
   if (!actor) return;
   await ctx.interaction.editReply({ content: await persistSignoff(ctx, actor, input), allowedMentions: noMentions });
 }
 
-module.exports = { canUse, staffActor, confirmedActor, signoffSummary, persistSignoff, saveSignoff };
+module.exports = { canUse, staffActor, confirmedActor, prepareSignoff, signoffSummary, persistSignoff, saveSignoff };

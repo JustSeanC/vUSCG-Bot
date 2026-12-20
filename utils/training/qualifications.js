@@ -70,6 +70,17 @@ async function candidate(db, id) {
   return row;
 }
 
+async function protectMrHistory(db, source, qualification, prior) {
+  if (!source || qualification !== 'mr') return;
+  if (prior?.last_event_id && !Number(prior.active)) {
+    throw new TrainingError('This track has a prior revocation. A historical import cannot restore it. Ask Command Staff to review the latest decision in Crew Center.');
+  }
+  if (!prior?.last_event_id && await first(db, `SELECT event_id FROM vuscg_training_qualification_events
+    WHERE user_id=? AND qualification_id='mr' AND program_id=? LIMIT 1`, [source.user_id, source.program_id])) {
+    throw new TrainingError('This track has a previous decision but no matching current status. Ask an administrator to reconcile it in Crew Center.');
+  }
+}
+
 async function preview(db, input) {
   const source = input.candidateId ? await candidate(db, input.candidateId) : null;
   const action = source ? 'grant' : input.action;
@@ -86,6 +97,7 @@ async function preview(db, input) {
     throw new TrainingError('Mission Rated graduation requires one verified Discord account for the pilot.');
   }
   const prior = await state(db, pilot.id, qualification, program);
+  await protectMrHistory(db, source, qualification, prior);
   return { action, qualification, program, pilot, name: entry.name, date, reason, source, graduateDiscordId,
     expectedEventId: prior?.last_event_id ?? null };
 }
@@ -137,6 +149,7 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
       if (importId && await first(connection, 'SELECT event_id FROM vuscg_training_qualification_events WHERE candidate_id = ?', [importId])) {
         throw new TrainingError('This import candidate has already been reviewed and granted.');
       }
+      await protectMrHistory(connection, change.source, change.qualification, prior);
       const active = change.action === 'grant';
       if (Boolean(prior.active) === active) {
         throw new TrainingError(active ? 'This qualification is already active.' : 'This qualification is not active.');

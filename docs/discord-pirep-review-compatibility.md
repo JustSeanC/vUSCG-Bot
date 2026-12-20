@@ -1,4 +1,27 @@
-# Discord PIREP review with Operations Center 0.4.0
+# Discord PIREP review
+
+## v0.7.0 · Legacy qualification compatibility and PIREP approval
+
+Choose **Review guidance** on the original pending report. Only a verified Instructor Pilot or Command Staff member gets the private explanation. If the pilot’s qualification needs review, ask an administrator to follow the Crew Center qualification link. Restore only previously earned qualifications supported by evidence. Recheck this same report afterward. Never manufacture a lesson or file another report to clear a hold.
+
+- **Ordinary review.** Check the original flight. Staff may see a filing workflow, source or rank rule when a matching receipt exists. An unknown reason requires a Crew Center check.
+- **Evaluation due.** Use **Record Training** only for a real evaluation. Check the lesson, result and report before saving. Review the pending PIREP separately. A managed assignment opens the Training Center review instead.
+- **Already reviewed.** The card keeps **View**. Earlier buttons cannot start a fresh evaluation. Staff can still link an independently accepted report to a real lesson through the explicit training command under active enrollment and the usual permissions.
+
+A historical Mission Ready import cannot override a prior revocation or a missing current status for an existing decision. If an earlier import follows a revocation, its old rating cannot satisfy VIP admission for that track. An independent current Rotary Wing or Fixed Wing qualification can still satisfy the prerequisite. Preserve the history and have an administrator reconcile disputed evidence in Crew Center.
+
+### Operator checks before use
+
+1. Install the complete matched bot checkout and its [VuscgCustom controller](../integrations/phpvms7/modules/VuscgCustom/Http/Controllers/Api/PirepReviewController.php) **after** the native patch chain during the approved coordinated release. Verify the matching application `TrainingReview::discordReview` and receipt table. Preserve the signed bridge URL, existing secret, verified primary database, review gates and original message cache. No new Discord command, database grant or decision permission is needed.
+2. Verify the configured guild, instructor and command roles. Set `PENDING_PIREP_FALLBACK_CHANNEL_ID` to a private text channel for those reviewers. Deny View Channel to everyone by default. Only the configured reviewer roles, Discord administrators and the bot may see it. At least one reviewer role must have access. The owner needs a covered role. Remove individual view grants except for the bot. Give the bot read, history, send and embed permissions. A missing or unverifiable destination keeps the review in Crew Center. Never substitute a public channel.
+3. An active, unique private case with a verified pilot member receives a new card only for a confirmed evaluation request. PIREP reviews and linked signoffs never reopen archived threads. The watcher updates existing cards in place. Preserve one bot instance, the cache and its directory through restart. If an edit fails, check the same message and original report before taking further action.
+4. With a separately authorized test guild, confirm the review types above, unauthorized denial, same-message refresh after correction, stale control refusal, restart recovery and one persisted decision. Stop on wider visibility or conflicting evidence. To roll back, stop the approved bot, preserve the cache and receipts and restore the previously verified paired source and settings. Keep Discord decisions disarmed until the native and signed checks pass. Do not reverse a filed report or a qualification to undo software.
+
+The signed status response adds only the pending `review` category. Neither private history nor comments leave Crew Center over this bridge. Missing or unsupported reasons provide neutral guidance. Decisions still use the original signed revision and native accounting locks. Pending training writes require fresh positive confirmation at preview and save. Under the shared report lock the state and revision must still match. The watcher checks up to six entries per tick against the existing 30 requests/minute limit, rotating within its newest 50 pending reports. Use Crew Center for older reports. This is a notification aid, never an authority for credit.
+
+Offline checks use `node --test test/pirepBridge.test.js test/pirepReviewRouting.test.js test/trainingOperations.test.js test/training.test.js test/trainingPirep.test.js` and `php -n integrations/phpvms7/tests/PendingReviewPortable.php`. The PHP fixture exercises the real signed controller with a synthetic policy and connection. Keep application policy, native accounting and installed Discord qualification separate.
+
+## Historical 0.4.0 installation reference
 
 This update pairs the existing Discord review messages with the native revision used by Crew Center. It supports the audited phpVMS concurrency repair before Operations Center flight activation and the same native review contract after the 0.4.0 patch chain. Use Operations Center commit `424c94ed385651b96f81b364f73882d16e5aaead` as the reference. [Native patch order and checksums](https://github.com/JustSeanC/vUSCG-Operations-Center/blob/424c94ed385651b96f81b364f73882d16e5aaead/backend/native-patches/README.md) · [Native integration handoff](https://github.com/JustSeanC/vUSCG-Operations-Center/blob/424c94ed385651b96f81b364f73882d16e5aaead/docs/development/P19B1-NATIVE-FLIGHT-HANDOFF.md)
 

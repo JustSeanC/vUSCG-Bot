@@ -15,6 +15,7 @@ function evidence({ revoked = false, track = {}, rank = 12, ranksExist = true, r
         rows = [track[values[1]]?.last];
       } else if (sql.includes('FROM vuscg_training_qualification_status')) rows = [track[values[1]]?.status];
       else if (sql.includes('FROM vuscg_training_enrollments')) rows = [track[values[1]]?.enrollment];
+      else if (sql.includes("action='revoke'")) rows = track[values[1]]?.revocation ? [{ event_id: 'old-revocation' }] : [];
       else if (sql.includes('FROM vuscg_training_qualification_events')) rows = revoked ? [] : [{ event_id: values[2] }];
       else if (sql.includes('FROM ranks')) {
         if (nativeError) throw nativeError;
@@ -33,6 +34,16 @@ test('VIP admission accepts a current exact track grant and leaves other special
     track: { fw: { last: freshGrant, status: activeStatus } } }), '45', 'vip');
   for (const program of ['dlq', 'hitron', 'blackjack', 'mq9', 'stage-zero', 'rw', 'fw']) {
     await requireEnrollmentAdmission({ execute() { assert.fail('Non-VIP admission did not use this gate'); } }, '45', program);
+  }
+});
+
+test('legacy imports never undo a prior revocation for VIP but a separate current track still qualifies', async () => {
+  for (const [scope, rating, other] of [['rw', 'HELI_USCG', 'fw'], ['fw', 'FW_CG', 'rw']]) {
+    const data = { rank: 13, ratings: { [rating]: [{ id: 73, active: 1, rating_code: rating }] }, links: [73],
+      track: { [scope]: { revocation: true, last: { ...freshGrant, candidate_id: 'old-tracker' }, status: activeStatus } } };
+    await assert.rejects(requireEnrollmentAdmission(evidence(data), '45', 'vip'), held);
+    data.track[other] = { last: freshGrant, status: activeStatus };
+    await requireEnrollmentAdmission(evidence(data), '45', 'vip');
   }
 });
 

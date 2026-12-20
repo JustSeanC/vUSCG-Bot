@@ -5,7 +5,7 @@ function dispatcher({ commands, roles, guildId, context, pilotOpsPrefix, handleP
   return async interaction => {
     const component = typeof interaction.customId === 'string' ? interaction.customId : '';
     const training = component.startsWith(pilotOpsPrefix);
-    const evaluation = interaction.isButton() && component.startsWith('pirep-training:');
+    const evaluation = interaction.isButton() && (component.startsWith('pirep-training:') || component.startsWith('pirep:t:'));
     const review = interaction.isButton() && component.startsWith('pirep:');
     if (!training && !evaluation && !review && !interaction.isChatInputCommand()) return;
 

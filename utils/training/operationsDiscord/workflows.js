@@ -5,7 +5,7 @@ const { isTrack, instructorProgram, enrollmentStatus, statusLabels, programForQu
 const lifecycle = require('../enrollmentLifecycle');
 const managed = require('../managed');
 const { deliverySummary, tryInstructionDelivery } = require('../instructionDelivery');
-const { signoffSummary, persistSignoff } = require('../signoff');
+const { prepareSignoff, signoffSummary, persistSignoff } = require('../signoff');
 const { safe, pilotLabel, pirepReference } = require('../discord');
 const { TrainingError, OUTCOMES, TEXT_LIMIT, text } = require('../validation');
 const { card, clip, screen, close, ButtonStyle } = require('./session');
@@ -77,11 +77,11 @@ async function reviewEvaluation(state, track, lesson, result, pinnedPirep, detai
     ...(details.duration ? { duration: details.duration } : {}),
   });
   if (preview.pilot.id !== state.pilot.id) throw new TrainingError('The evaluation is for a different pilot.');
-  const input = { ...preview, repeat };
+  const input = await prepareSignoff(state, { ...preview, repeat }, pinnedPirep ? state.review : null);
   const embed = signoffSummary(state.actor, input).setColor(0x00548d);
   const view = screen(state, embed, { back: () => evaluationDetails(state, track, lesson, result, pinnedPirep) });
   view.buttons(primary('Save Evaluation', async event => {
-    const message = await persistSignoff({ db: state.db, interaction: event }, state.actor, input);
+    const message = await persistSignoff({ db: state.db, interaction: event, bridge: state.bridge }, state.actor, input);
     const saved = screen(state, card('Training evaluation recorded').setDescription(message), { back: home(state) });
     saved.buttons(primary('View Training Progress', () => state.navigation.progress(state)));
     return saved.show();

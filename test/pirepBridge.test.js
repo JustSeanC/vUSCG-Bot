@@ -13,8 +13,8 @@ const revision = '12'.repeat(16);
 const nextRevision = '34'.repeat(16);
 const token = value => Buffer.from(value, 'hex').toString('base64url');
 
-function reply(status, code, state, currentRevision) {
-  return new Response(JSON.stringify({ code, state, pirep_id: id, revision: currentRevision }), { status });
+function reply(status, code, state, currentRevision, review) {
+  return new Response(JSON.stringify({ code, state, pirep_id: id, revision: currentRevision, review }), { status });
 }
 
 function client(fetchImpl, options = {}) {
@@ -111,6 +111,7 @@ function interactionContext(allowed, result) {
       },
     },
     bridge: {
+      async status() { return { code: 'unconfigured' }; },
       async decide(pirepId, action, actor, expectedRevision) {
         assert.deepEqual([pirepId, action, actor, expectedRevision], [id, 'approve', reviewer, revision]);
         calls.push(['decision']);
@@ -160,12 +161,16 @@ test('unconfirmed decisions leave buttons in place and point to phpVMS', async (
 
 test('a guarded native decision points to the exact private training review without repeating approval', async () => {
   const context = interactionContext(true, { code: 'native_review', state: 1, revision });
+  const query = context.db.query;
+  context.db.query = (sql, args) => sql.includes('p.vuscg_review_revision')
+    ? [[{ pirep_id: id, vuscg_review_revision: revision }]] : query(sql, args);
+  context.bridge.status = async () => ({ code: 'status', pirep_id: id, state: 1, revision, review: 'managed_review' });
   await handlePirepButton(context);
-  assert.deepEqual(context.calls.map(([call]) => call), ['defer', 'decision', 'followUp']);
-  const message = context.calls[2][1];
+  assert.deepEqual(context.calls.map(([call]) => call), ['defer', 'decision', 'edit', 'followUp']);
+  const message = context.calls[3][1];
   assert.equal(message.flags, require('discord.js').MessageFlags.Ephemeral);
   assert.match(message.content, /\/operations-center\/training-center\/review\?report=AbC-123/);
-  assert.match(message.content, /native phpVMS admin interface/);
+  assert.doesNotMatch(message.content, /Record Training/);
 });
 
 test('training handoff accepts only the exact protected database signal and a safe report URL', () => {
@@ -211,17 +216,20 @@ test('pending watcher posts approval and training controls in the trainee thread
       assert.deepEqual(params, [1]);
       return [[{ pirep_id: longId, vuscg_review_revision: revision, pilot_id: 121, discord_id: reviewer.discord_id, dpt_airport_id: 'KAST', arr_airport_id: 'KACV' }]];
     } },
+    bridge: { status: async () => ({ code: 'status', pirep_id: longId, state: 1, revision, review: 'evaluation_required' }) },
     guildId: 'guild',
     trainingChannelId: 'training',
     pirepBaseUrl: 'https://example.test/pireps',
   });
-  assert.deepEqual(message.components[0].toJSON().components.map(button => button.label), ['Approve', 'Deny', 'Record Training', 'View']);
+  assert.deepEqual(message.components[0].toJSON().components.map(button => button.label), ['Approve', 'Deny', 'Review guidance', 'Record Training', 'View']);
   assert.equal(message.components[0].toJSON().components[0].custom_id, `pirep:a:${longId}:${token(revision)}`);
   assert.ok(message.components[0].toJSON().components[0].custom_id.length <= 100);
-  assert.deepEqual(cache, { [longId]: { channelId: 'thread', messageId: 'message' } });
+  assert.equal(cache[longId].channelId, 'thread');
+  assert.equal(cache[longId].messageId, 'message');
+  assert.ok(message.components[0].toJSON().components.every(c => !c.custom_id || c.custom_id.length <= 100));
 });
 
-test('optional training action follows a persisted acceptance without replaying flight credit', async () => {
+test('a persisted acceptance retires signoff buttons without replaying flight credit', async () => {
   let flightMinutes = 300;
   let state = 1;
   const bridge = client(async () => {
@@ -241,7 +249,7 @@ test('optional training action follows a persisted acceptance without replaying 
     };
     await handlePirepButton(context);
     const [, payload] = context.calls.at(-1);
-    assert.deepEqual(payload.components[0].toJSON().components.map(button => button.label), ['Record Training', 'View']);
+    assert.deepEqual(payload.components[0].toJSON().components.map(button => button.label), ['View']);
     assert.match(payload.embeds[0].data.title, /Approved/);
   }
   // Neither approval, displaying the button, nor the second approval creates a signoff or adds more credit.
@@ -267,7 +275,8 @@ test('watcher restart retries incomplete external resolution without creating ne
   t.mock.method(console, 'warn', () => {});
   const edits = [];
   let firstFailure = true;
-  const channel = { messages: { fetch: async report => ({ edit: async payload => {
+  const channel = { messages: { fetch: async report => ({
+    author: { id: 'bot' }, embeds: [{ footer: { text: 'PIREP: ' + report } }], edit: async payload => {
     if (report === id && firstFailure) {
       firstFailure = false;
       throw new Error('Discord timeout');
@@ -275,7 +284,7 @@ test('watcher restart retries incomplete external resolution without creating ne
     edits.push([report, payload.components[0].toJSON().components.map(button => button.label)]);
   } }) } };
   const options = {
-    client: { channels: { fetch: async () => channel }, guilds: { fetch: async () => null } },
+    client: { user: { id: 'bot' }, channels: { fetch: async () => channel }, guilds: { fetch: async () => null } },
     db: { execute: async (_, [report]) => [[{ id: report, state: report === id ? 2 : 6, deleted_at: null }]],
       query: async () => [[]] },
     guildId: 'staging',
@@ -284,7 +293,7 @@ test('watcher restart retries incomplete external resolution without creating ne
   assert.deepEqual(Object.keys(JSON.parse(persisted)), [id]);
   await tickWatcher(options);
   await tickWatcher(options);
-  assert.deepEqual(edits, [['Rest-654', ['View']], [id, ['Record Training', 'View']]]);
+  assert.deepEqual(edits, [['Rest-654', ['View']], [id, ['View']]]);
   assert.deepEqual(JSON.parse(persisted), {});
 });
 
@@ -314,10 +323,11 @@ test('missing training evidence refreshes the pending card with a record action'
     if (!sql.includes('p.vuscg_review_revision')) return query(sql, params);
     return [[{ pirep_id: id, vuscg_review_revision: revision, dpt_airport_id: 'KAST', arr_airport_id: 'KACV' }]];
   };
-  context.bridge = client(async () => reply(409, 'training_record_required', 1, revision));
+  context.bridge = client(async url => url.endsWith('/status') ? reply(200, 'status', 1, revision, 'evaluation_required')
+    : reply(409, 'training_record_required', 1, revision));
   await handlePirepButton(context);
   const [, message] = context.calls.find(([call]) => call === 'edit');
-  assert.ok(message.components[0].toJSON().components.some(button => button.custom_id === `pirep-training:${id}`));
+  assert.ok(message.components[0].toJSON().components.some(button => button.custom_id === `pirep:t:${id}:${token(revision)}`));
   assert.match(context.calls.at(-1)[1].content, /completed evaluation.*click Approve again/);
 });
 
@@ -352,6 +362,7 @@ test('an old click submits its original revision and refreshes changed details f
   };
   const requests = [];
   context.bridge = client(async (url, options) => {
+    if (url.endsWith('/status')) return reply(200, 'status', 1, nextRevision, 'ordinary');
     requests.push(JSON.parse(options.body));
     return reply(409, 'stale', 1, nextRevision);
   });

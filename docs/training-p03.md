@@ -6,13 +6,13 @@
 
 ## Instructor workflow
 
-A pending review retains Approve, Deny, and View. Approve and Deny still use the P01 bridge. Once acceptance is persisted, the message shows **Record Training** and **View**. The watcher also reconciles reports accepted in phpVMS directly. Rejected or deleted reports have no training action. Approval completes before any training interaction, and instructors may leave without recording training.
+For v0.7.0 use the [current review procedure](discord-pirep-review-compatibility.md). The deployment warning and test history in this document describe the earlier P03 integration.
 
-Record Training opens an ephemeral chooser for the authenticated Instructor Pilot or Command Staff member. It identifies the trainee from the accepted report, shows active programs and eligible lessons (including lessons with previous attempts), then offers the outcome and an optional date and comments modal. Selects show up to 25 entries per page. Each step waits up to a minute and the chooser has a four-minute overall window, followed by the one-minute final confirmation. Restarting the bot expires any in-memory chooser. A new form can be opened from the accepted review message any time the report is eligible.
+Choose **Review guidance** on a pending card. A verified evaluation requirement offers **Record Training** for an actual lesson. The private form binds the report, pilot and displayed revision. Recheck the lesson and outcome before saving. A qualification discrepancy goes to an administrator, and a managed report goes to Training Center. Approve or deny the original report separately. Resolved cards offer **View** only.
 
 `/training record pilot_id:3250 track:rw lesson:flight-4 result:passed pirep_id:<ID>` uses the same confirmation and record service. This works for accepted reports without a review message. Omit `pirep_id` for a standalone evaluation, including the P02 manual repeat option. Approval state never determines the training outcome. A linked evaluation can be `passed`, `needs_training`, or `in_progress`.
 
-Staff must be in the configured guild with the required role and a verified `discord_links` entry. Confirmation re-fetches guild roles and the instructor's link. The training transaction checks an exact case-preserved PIREP ID, accepted state, soft-deletion status, internal owner and public number, active enrollment and active lesson. Use the same database primary as the bot's training tables so the shared report lock and training write occur on one connection.
+Staff must be in the configured guild with the required role and a verified `discord_links` entry. Confirmation re-fetches guild roles and the instructor's link. The training transaction checks an exact case-preserved PIREP ID, submitted state and current review revision, soft-deletion status, internal owner and public number, active enrollment and active lesson. Use the same database primary as the bot's training tables so the shared report lock and training write occur on one connection.
 
 ## Storage, views, and recovery
 

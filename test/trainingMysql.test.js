@@ -54,7 +54,8 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
   await db.query(`
     CREATE TABLE users (id INT UNSIGNED PRIMARY KEY, pilot_id INT UNSIGNED NOT NULL UNIQUE, name VARCHAR(80), flight_time INT);
     CREATE TABLE pireps (
-      id VARCHAR(64) PRIMARY KEY, user_id INT UNSIGNED, state INT, deleted_at DATETIME NULL, vuscg_filing_pending TINYINT NOT NULL DEFAULT 0
+      id VARCHAR(64) PRIMARY KEY, user_id INT UNSIGNED, state INT, deleted_at DATETIME NULL, vuscg_filing_pending TINYINT NOT NULL DEFAULT 0,
+      vuscg_review_revision CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL
     );
     CREATE TABLE discord_links (discord_id VARCHAR(20) PRIMARY KEY, pilot_id INT UNSIGNED NOT NULL);
     INSERT INTO users VALUES (10, 3250, 'Example Pilot', 105), (30, 11, 'Example Instructor', 200);
@@ -317,6 +318,14 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
   const linked = (suffix, detail = {}) => training.prepareRecord(pilot, {
     ...input, programId: 'fw', lessonId: 'flight-5', pirepId: 'AbC-3250', ...detail,
   }, { source: 'pirep', actor, interactionId: '5500000000000000' + String(suffix).padStart(2, '0') });
+
+  await t.test('review state and revision must still match under the native shared report lock', async () => {
+    for (const review of [{ state: 1, revision: 'legacy' }, { state: 2, revision: 'a'.repeat(32) }]) {
+      await assert.rejects(training.createRecord(db, { ...linked(98), review }), /report changed during review/);
+    }
+    const [rows] = await db.execute('SELECT record_id FROM vuscg_training_records WHERE source_key=?', [linked(98).sourceKey]);
+    assert.equal(rows.length, 0);
+  });
 
   await t.test('linked paths use one durable receipt and one active evaluation per outcome', async () => {
     const records = await Promise.all([
@@ -706,8 +715,7 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
       CREATE TABLE aircraft (id INT UNSIGNED PRIMARY KEY, registration VARCHAR(12), icao VARCHAR(8), status CHAR(1));
       CREATE TABLE user_field_values (user_id INT UNSIGNED, user_field_id INT, value VARCHAR(32));
       ALTER TABLE pireps ADD aircraft_id INT UNSIGNED, ADD dpt_airport_id VARCHAR(4), ADD arr_airport_id VARCHAR(4),
-        ADD flight_time INT, ADD distance INT, ADD source_name VARCHAR(32), ADD submitted_at DATETIME,
-        ADD vuscg_review_revision CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL;
+        ADD flight_time INT, ADD distance INT, ADD source_name VARCHAR(32), ADD submitted_at DATETIME;
       INSERT INTO aircraft VALUES (1, 'N42CG', 'H60', 'A');
       UPDATE pireps SET aircraft_id=1, dpt_airport_id='KAST', arr_airport_id='KACV', flight_time=40,
         distance=100, source_name='Fixture', submitted_at=UTC_TIMESTAMP() WHERE id='Pending';
@@ -737,7 +745,9 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
         fetchArchived: async () => ({ threads: new Collection(), hasMore: false }),
       },
     }) } };
-    const opts = { db, client: { guilds: { fetch: async () => guild } }, guildId: 'fixture', trainingChannelId: 'training',
+    const opts = { db,
+      bridge: { status: async id => ({ code: 'status', pirep_id: id, state: 1, revision: 'legacy', review: 'evaluation_required' }) },
+      client: { guilds: { fetch: async () => guild } }, guildId: 'fixture', trainingChannelId: 'training',
       pirepBaseUrl: 'https://example.test/pireps' };
     await tickWatcher(opts);
     await tickWatcher({ ...opts, client: { ...opts.client, channels: { fetch: async () => assert.fail('Pending cache must not be edited') } } });
