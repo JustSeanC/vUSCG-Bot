@@ -57,7 +57,7 @@ The bot starts with the original signed routes. Only a successful `lease` or
 `catalog` response with `X-OC-Notice-Recovery: notice-recovery-v1` advertises
 support. A subsequent poll signs the separate `recovery-lease` path with
 `notice-recovery-v1` appended to the three capabilities above. If that poll
-fails, stop it and rediscover support on the next ordinary poll. A recovery job
+fails, rediscover support on the next ordinary poll unless the explicit D1 schema fallback below applies. A recovery job
 returned by an ordinary lease is refused. No new enum values go to older servers.
 
 **Check destination** reads the approved channel or forum, the bot's current
@@ -126,13 +126,13 @@ observed ferry revision and unexpected attachments/components. A same-version
 message with different rendered content is a delivery issue. An already matching
 snapshot can be acknowledged without another PATCH.
 
-The only external write for an edit is PATCH of the pinned message. REST retries
+A legacy edit only patches the original message. REST retries
 remain disabled. `allowed_mentions` contains no parsed mentions, roles or users;
 the original announcement's mention content is cleared. An edit never posts a
 new message, creates or reopens a forum/thread, selects another destination, or
 falls back to private delivery. A successful response must identify that same
 message/channel, bot author and rendered snapshot before the backend receives
-the unchanged `delivered` receipt shape.
+the legacy `delivered` receipt. See D1 below for optional pin evidence.
 
 The backend serializes edits per original delivery, coalesces unsent updates and
 holds newer work while a prior edit is leased, sending or ambiguous. Worker
@@ -156,13 +156,69 @@ retains them for bounded reconciliation or staff review; no replacement
 announcement is inferred. Notification failure never changes native movement,
 flight credit, ownership or operational transactions.
 
+### D1 · Optional ferry pins and separate cleanup · disabled
+
+[Owner decision](https://github.com/JustSeanC/vUSCG-Operations-Center/issues/18#issuecomment-7587610454).
+Keep both bot settings **false** pending a separately authorized paired rollout.
+Enable `OC_NOTICE_FERRY_PINS_ENABLED=true` only for a worker serving the approved
+public ledger. `OC_NOTICE_FERRY_PIN_CLEANUP_ENABLED=true` is optional and matters
+only when the same signed pin request permits cleanup. Neither setting turns on
+the worker, approves a destination or creates an announcement. Keep assignment
+DMs separate. No command registration, message-content intent or schema change.
+
+**What changes.** The worker appends `ferry-message-pin-v1` after the existing
+ordinary or recovery capabilities. Only an explicit HTTP 422 `NOTICE_INVALID`
+permits retry with the original list. A lease without this capability cannot
+carry pin directives. Only `public` / `ferry-status` / `edit` can ask for a pin.
+The lease and sending permit have identical booleans `edit.pinned`,
+`edit.pinOwned`, `edit.pinCleanup` and, only for an existing managed pin,
+`edit.pinAt` (UTC with milliseconds). Missing the entire group leaves legacy
+edits unchanged. A changed decision requires a new lease. A confirmed edit
+returns the original message and channel plus `pinOwned`, `pinAt` only when owned,
+and an optional `pinWarning`. The announcement remains usable if pinning fails.
+
+**Discord access.** Retain the ordinary read, history, send and embed checks.
+Use [Pin Messages](https://docs.discord.com/developers/topics/permissions)
+for pinning. The locked discord.js 14.18.0 predates that flag and current
+route helpers, so the worker uses bit 51 and the documented
+[message pin routes](https://docs.discord.com/developers/resources/message#pin-message).
+On a forum it pins the confirmed message inside the authorized child thread.
+It never changes the forum's featured topic. A terminal request removes only a
+pin whose stored provider timestamp still matches. Discord exposes no atomic
+compare-and-delete, so avoid parallel manual changes during handover.
+
+**Optional cleanup.** Discord can add a system notice. The worker takes one
+latest message ID before PUT and examines at most five newer messages once.
+It requires exactly one fresh bot-authored [type 6 pin notice](https://docs.discord.com/developers/resources/message#pin-messages)
+with the original guild, channel and message reference, matching pin
+generation and operation. Cleanup also requires Manage Messages, a second
+exact lookup, fresh original content and the same pin generation. Only that
+system notice can be deleted. No historical sweep, bulk delete or cleanup retry.
+
+| Staff sees | Safe next step |
+| --- | --- |
+| `pin_manual` | Staff control this pin. Check the original and leave manual changes intact. |
+| `pin_permission`, `pin_capacity` or `pin_rate` | Check access or wait. Discord [error 30003](https://docs.discord.com/developers/topics/opcodes-and-status-codes) currently means 250 pins. Never evict an unrelated pin. Review before a pin-only retry. |
+| `pin_unverified` | Check the exact post. The worker cannot prove who changed its pin. A lost reply or missing system notice does not transfer ownership. |
+| `cleanup_permission` or `cleanup_unverified` | Check for a remaining system notice. Preserve uncertain evidence and avoid cycling the pin to retry cleanup. |
+
+**Pause and verify.** Pause new requests in Communications, reconcile any
+pending receipt read-only, then turn off the two worker switches under a
+separate change approval. Existing posts and staff pins stay in place.
+Rehearse in an authorized private guild before activation, including actual
+thread support, timestamps, pin permission withdrawal, system notice timing,
+a wrong author, lost replies, no mentions and independent DMs.
+Mock tests use `test/operationsFerryPins.test.js` and an optional private
+`OC_NOTICE_PIN_FIXTURE` from the paired PHP worker test. They cannot prove
+installed Discord behavior.
+
 ### Contributor checks
 
 Use the documented Node **22.23.5** and locked dependencies:
 
 ```bash
 npm ci --ignore-scripts --no-audit --fund=false
-node --test test/operationsNotices.test.js
+node --test test/operationsNotices.test.js test/operationsFerryPins.test.js
 npm test
 npm run check
 ```

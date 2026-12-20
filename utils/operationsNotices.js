@@ -8,7 +8,10 @@ const markerPattern = /^OC-[a-f0-9]{24}$/;
 const trainingRequest = 'training-requested';
 const trainingRequestRole = '1186042519029555330';
 const pinnedTrainingNotice = kind => [trainingRequest, 'training-assigned', 'training-next', 'training-repeat'].includes(kind);
+const { validIntent, sameIntent, syncFerryPin } = require('./ferryPins');
 const ferryEditCapability = 'ferry-message-edit-v1';
+const pinCapability = 'ferry-message-pin-v1';
+const pinDispatches = new WeakMap();
 const staffCapability = 'staff-storage-v1';
 const progressionCapability = 'training-progression-v1';
 const recoveryCapability = 'notice-recovery-v1';
@@ -52,6 +55,9 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
     if (!res.ok) {
       let code;
       try { code = (await res.json())?.code; } catch { /* An unreadable failure cannot negotiate legacy behavior. */ }
+      // Only a definite capability rejection permits retry of an advertised recovery lease.
+      if (operation === 'recovery-lease' && data.capabilities?.includes(pinCapability) &&
+          res.status === 422 && code === 'NOTICE_INVALID') recovery = true;
       throw Object.assign(new Error(`Notice service returned ${res.status}`), {
         status: res.status, noticeServiceCode: code === 'NOTICE_INVALID' ? code : undefined,
       });
@@ -59,6 +65,7 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
     const response = await res.json();
     if (operation === 'lease' || operation === 'recovery-lease') {
       if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5 ||
+          (!data.capabilities?.includes(pinCapability) && response.deliveries.some(job => job?.edit?.pinned !== undefined)) ||
           (operation === 'lease' && response.deliveries.some(job => job?.checkOnly !== undefined ||
             job?.replacement !== undefined || job?.missingThread !== undefined))) {
         throw new Error('Invalid notice lease');
@@ -73,20 +80,18 @@ function createNoticeBridge({ origin, secret, environment, guild, fetchImpl = fe
   return bridge;
 }
 
-async function leaseNotices(bridge) {
-  if (bridge.recoveryAvailable?.()) {
-    return bridge('recovery-lease', { capabilities: [ferryEditCapability, staffCapability, progressionCapability, recoveryCapability] });
-  }
-  for (const data of [
-    { capabilities: [ferryEditCapability, staffCapability, progressionCapability] },
-    { capabilities: [ferryEditCapability, staffCapability] },
-    { capabilities: [ferryEditCapability] },
-    {},
-  ]) {
-    try { return await bridge('lease', data); }
-    catch (error) {
+async function leaseNotices(bridge, { ferryPins } = {}) {
+  const recovery = bridge.recoveryAvailable?.();
+  const capabilities = [ferryEditCapability, staffCapability, progressionCapability];
+  const versions = recovery ? [[...capabilities, recoveryCapability]] :
+    [capabilities, [ferryEditCapability, staffCapability], [ferryEditCapability], []];
+  if (ferryPins === 'true') versions.unshift([...versions[0], pinCapability]);
+  for (const version of versions) {
+    try {
+      return await bridge(recovery ? 'recovery-lease' : 'lease', version.length ? { capabilities: version } : {});
+    } catch (error) {
       // Only an explicit schema rejection may negotiate an older compatible worker contract.
-      if (error.noticeServiceCode !== 'NOTICE_INVALID' || error.status !== 422 || !data.capabilities) throw error;
+      if (error.noticeServiceCode !== 'NOTICE_INVALID' || error.status !== 422 || version === versions.at(-1)) throw error;
     }
   }
 }
@@ -150,7 +155,18 @@ async function dispatchNotice(bridge, discord, job) {
     try { staffJob(job); }
     catch { return settle(bridge, identity, { status: 'failed', failure: 'invalid_message' }); }
   }
-  if (job.operation === 'edit') return dispatchEdit(bridge, discord, job, identity);
+  if (job.operation === 'edit') {
+    if (job.edit?.pinned === undefined) return dispatchEdit(bridge, discord, job, identity);
+    // The backend owns durable serialization. Coalesce simultaneous callbacks for
+    // the same lease in this worker so only one observes a pin and its system notice.
+    if (!pinDispatches.has(discord)) pinDispatches.set(discord, new Map());
+    const pending = pinDispatches.get(discord);
+    const key = job.id + ':' + job.lease;
+    if (!pending.has(key)) {
+      pending.set(key, dispatchEdit(bridge, discord, job, identity).finally(() => pending.delete(key)));
+    }
+    return pending.get(key);
+  }
   // An unknown operation or incomplete edit must never become a new announcement.
   if (job.operation !== undefined || job.edit !== undefined || job.kind === 'ferry-status') {
     return settle(bridge, identity, { status: 'failed', failure: 'invalid_message' });
@@ -185,7 +201,7 @@ async function dispatchNotice(bridge, discord, job) {
 }
 
 function validEdit(edit) {
-  return edit && snowflake(edit.messageId) && snowflake(edit.channelId) &&
+  return edit && validIntent(edit) && snowflake(edit.messageId) && snowflake(edit.channelId) &&
     Number.isInteger(edit.revision) && edit.revision > 0 && edit.revision <= 1000000000 &&
     typeof edit.digest === 'string' && /^[a-f0-9]{64}$/.test(edit.digest);
 }
@@ -352,7 +368,7 @@ async function resolveLinkedRecipient(db, guild, pilot) {
   return recipient.id;
 }
 
-function createDiscordNotices(client, db, guild, { trainingParent, rest = new REST({ version: '10', retries: 0,
+function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, ferryPinCleanup, rest = new REST({ version: '10', retries: 0,
   timeout: 8000, rejectOnRateLimit: ['/channels'] }).setToken(client.token) } = {}) {
   const member = () => guild.members.me ?? guild.members.fetchMe();
   const scope = channel => channel?.guildId === guild.id;
@@ -516,6 +532,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
   }
   async function editTarget(job, edit = job.edit, verifyWrite = true) {
     editJob(job);
+    if (edit.pinned !== undefined && ferryPins !== 'true') throw failure('invalid_message');
     if (job.target.method === 'post' && edit.channelId !== job.target.id) throw failure('destination_missing');
     const scoped = { ...job, forumThread: job.target.method === 'forum' ? edit.channelId : null };
     const room = await publicTarget(scoped, verifyWrite);
@@ -535,6 +552,26 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     if ((message.attachments?.size ?? message.attachments?.length ?? 0) || message.components?.length) throw failure('message_changed');
     if (observedRevision(message, job.marker) > edit.revision) throw failure('stale_edit');
     return message;
+  }
+  async function confirmEdit(room, job, edit, payload, reconcile = false) {
+    const receipt = { thread: room.id, message: edit.messageId };
+    if (edit.pinned === undefined) return receipt;
+    const pin = await syncFerryPin({ rest, edit, guildId: guild.id, botId: client.user.id,
+      reconcile, cleanupEnabled: ferryPinCleanup === 'true',
+      read: async () => {
+        const message = await exactMessage(room, job, edit);
+        if (!matchesEdit(message, payload)) throw failure('message_changed');
+        return message;
+      },
+      permissions: async () => {
+        const [fresh, own] = await Promise.all([editTarget(job, edit), guild.members.fetchMe({ force: true }), guild.roles.fetch()]);
+        if (own?.id !== client.user.id) throw failure('permission_changed');
+        const rights = fresh.permissionsFor(own);
+        if (!rights?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory])) throw failure('permission_changed');
+        return rights;
+      },
+    });
+    return { ...receipt, ...pin };
   }
   return {
     async catalog() {
@@ -598,13 +635,13 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
     async edit(job, permit) {
       editJob(job);
       const edit = permit.edit;
-      if (!validEdit(edit) || edit.messageId !== job.edit.messageId || edit.channelId !== job.edit.channelId ||
+      if (!validEdit(edit) || !sameIntent(job.edit, edit) || edit.messageId !== job.edit.messageId || edit.channelId !== job.edit.channelId ||
           edit.revision < job.edit.revision || (edit.revision === job.edit.revision && edit.digest !== job.edit.digest) ||
           permit.tag !== null) throw failure('invalid_message');
       const payload = editPayload(permit.message, job, edit);
       const room = await editTarget(job, edit);
       const current = await exactMessage(room, job, edit);
-      if (matchesEdit(current, payload)) return { thread: room.id, message: edit.messageId };
+      if (matchesEdit(current, payload)) return confirmEdit(room, job, edit, payload);
       // A replay for the same version may confirm its exact bytes, never replace different bytes.
       if (observedRevision(current, job.marker) === edit.revision) throw failure('message_changed');
       const references = new Set([...JSON.stringify(payload.embeds).matchAll(/<#([1-9][0-9]{15,19})>/g)].map(match => match[1]));
@@ -621,7 +658,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       if (result?.id !== edit.messageId || result.channel_id !== room.id || result.author?.id !== client.user.id ||
           result.webhook_id || result.attachments?.length || result.components?.length ||
           !matchesEdit(result, payload)) throw new Error('Unconfirmed edit receipt');
-      return { thread: room.id, message: edit.messageId };
+      return confirmEdit(room, job, edit, payload);
     },
     async findEdit(job) {
       editJob(job);
@@ -629,7 +666,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, rest = new RE
       const room = await editTarget(job, job.edit, false);
       const message = await exactMessage(room, job, job.edit);
       if (!matchesEdit(message, payload)) throw failure('message_changed');
-      return { thread: room.id, message: job.edit.messageId };
+      return confirmEdit(room, job, job.edit, payload, true);
     },
     async send(job, destination, permit) {
       if (job.operation !== undefined || job.edit !== undefined || job.kind === 'ferry-status' || job.checkOnly !== undefined) {
@@ -767,7 +804,7 @@ function startOperationsNotices(client, db, settings) {
         for (let index = 0; index < catalog.length; index += 150) await bridge('catalog', { entries: catalog.slice(index, index + 150) });
         catalogAt = Date.now() + 30 * 60000;
       }
-      const response = await leaseNotices(bridge);
+      const response = await leaseNotices(bridge, settings);
       if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5) return;
       if (response.staffTargets !== undefined) {
         try {

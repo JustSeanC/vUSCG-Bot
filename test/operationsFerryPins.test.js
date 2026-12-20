@@ -1,0 +1,388 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { ChannelType, PermissionFlagsBits: Permissions } = require('discord.js');
+const { createNoticeBridge, createDiscordNotices, dispatchNotice, leaseNotices } = require('../utils/operationsNotices');
+
+const guildId = '991000000000000001';
+const botId = '991000000000000002';
+const channelId = '991000000000000003';
+const messageId = '991000000000000004';
+const systemId = '991000000000000005';
+const marker = 'OC-000000000000000000000001';
+const at = '2026-12-20T14:30:00.040Z';
+const later = '2026-12-20T14:32:00.040Z';
+const owned = { pinOwned: true, pinAt: at };
+const unowned = { pinOwned: false };
+
+function example(pin = {}, revision = 1) {
+  const job = { id: '1', lease: '00000000-0000-4000-8000-000000000001', audience: 'public', marker,
+    target: { id: channelId, method: 'post' }, kind: 'ferry-status', operation: 'edit',
+    edit: { channelId, messageId, revision, digest: 'a'.repeat(64), pinned: true, pinOwned: false,
+      pinCleanup: true, ...pin } };
+  const permit = { state: 'sending', tag: null, edit: structuredClone(job.edit), message: {
+    mentions: { users: [], roles: [] }, content: '', embed: { title: 'Ferry ledger', description: 'Revision ' + revision,
+      footer: { text: marker + '\nFerry update ' + revision } },
+  } };
+  return { job, permit, originalMessage: { id: messageId, channelId, author: { id: botId },
+    content: '', embeds: [{ title: 'Original', footer: { text: marker } }] } };
+}
+
+function fixture(source = example(), settings = {}) {
+  const { job } = source;
+  const { channelId: roomId, messageId: originalId } = job.edit;
+  const author = { id: source.botId ?? botId };
+  const messages = '/channels/' + roomId + '/messages';
+  const state = { current: { ...structuredClone(source.originalMessage), pinned: false }, writes: [], reads: [],
+    denied: [], pinAt: at, notices: [], settlements: [], changes: {}, refresh: 0 };
+  const permissions = { has: bits => [bits].flat().every(bit => !state.denied.includes(bit)) };
+  const parent = { id: job.target.id, guildId, type: ChannelType.GuildForum, isThread: () => false };
+  const thread = job.target.method === 'forum';
+  const room = { id: roomId, guildId, parent, parentId: parent.id, type: thread ? ChannelType.PublicThread : ChannelType.GuildText,
+    isThread: () => thread, permissionsFor: () => permissions, messages: { fetch: async opts => {
+      assert.deepEqual(opts, { message: originalId, force: true, cache: false });
+      state.refresh++;
+      return structuredClone(state.current);
+    } } };
+  const guild = { id: guildId, roles: { fetch: async () => [] }, members: { me: author, fetchMe: async () => author },
+    channels: { fetch: async id => id === roomId ? room : parent } };
+  const rest = {
+    post: async () => assert.fail('No post or DM'),
+    patch: async (path, { body }) => {
+      assert.equal(path, messages + '/' + originalId);
+      assert.equal(body.content, '');
+      assert.deepEqual(body.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false });
+      state.writes.push('edit');
+      if (state.editError) throw state.editError;
+      Object.assign(state.current, body, { channel_id: roomId });
+      return structuredClone(state.current);
+    },
+    get: async (path, { query } = {}) => {
+      state.reads.push(path);
+      if (path === messages + '/pins') {
+        if (state.pinReadError) throw state.pinReadError;
+        if (state.repinOnProof && ++state.repinOnProof === 3) state.pinAt = later;
+        if (state.old && !query.has('before')) return { items: [] };
+        return { items: state.current.pinned ? [{ pinned_at: state.pinAt, message: structuredClone(state.current) }] : [] };
+      }
+      if (path === messages + '/' + systemId) return { ...state.notices[0], ...state.changedNotice };
+      assert.equal(path, messages);
+      if (query?.has('after')) {
+        assert.equal(query.get('after'), originalId);
+        assert.ok(Number(query.get('limit')) <= 5);
+        return state.notices;
+      }
+      assert.equal(query.get('limit'), '1');
+      return [structuredClone(state.current)];
+    },
+    put: async path => {
+      assert.equal(path, messages + '/pins/' + originalId);
+      state.writes.push('pin');
+      if (state.pinError) throw state.pinError;
+      state.current.pinned = true;
+      state.notices = [{ id: systemId, channel_id: roomId, author, type: 6, timestamp: at,
+        message_reference: { guild_id: guildId, channel_id: roomId, message_id: originalId }, ...state.changes }];
+      if (state.afterPin) state.afterPin(state);
+    },
+    delete: async path => {
+      if (path === messages + '/pins/' + originalId) {
+        state.writes.push('unpin');
+        if (state.unpinError) throw state.unpinError;
+        state.current.pinned = false;
+        return;
+      }
+      state.writes.push(path);
+      if (state.cleanupError) throw state.cleanupError;
+    },
+  };
+  const transport = createDiscordNotices({ user: author }, {}, guild, {
+    ferryPins: 'true', ferryPinCleanup: 'true', rest, ...settings });
+  async function deliver(input = source, reconcile = false) {
+    let receipt;
+    const delivery = reconcile ? { ...input.job, reconcile: true, expectedMessage: input.permit.message } : input.job;
+    await dispatchNotice(async (operation, data) => {
+      if (operation === 'begin') { assert.equal(reconcile, false); return input.permit; }
+      assert.equal(operation, 'settle');
+      state.settlements.push(structuredClone(data.receipt));
+      if (state.settlements.length === 1) throw Error('lost acknowledgment');
+      receipt = data.receipt;
+    }, transport, delivery);
+    return receipt;
+  }
+  return { state, transport, deliver, cleanup: messages + '/' + systemId,
+    delivered: pin => ({ status: 'delivered', thread: roomId, message: originalId, ...pin }) };
+}
+
+test('inactive worker never acquires pin authority, even if given an otherwise valid pin job', async () => {
+  for (const ferryPins of [undefined, 'false', true]) {
+    const { deliver, state } = fixture(example(), { ferryPins });
+    assert.deepEqual(await deliver(), { status: 'failed', failure: 'invalid_message' });
+    assert.deepEqual(state.writes, []);
+  }
+});
+
+test('active lifecycle keeps one pin, edits without pings, unpins at completion and reopens', async () => {
+  const { deliver, state, cleanup, delivered } = fixture();
+  assert.deepEqual(await deliver(), delivered(owned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup]);
+  assert.deepEqual(await deliver(example(owned, 2)), delivered(owned));
+  assert.deepEqual(await deliver(example({ ...owned, pinned: false }, 3)), delivered(unowned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup, 'edit', 'edit', 'unpin']);
+  assert.deepEqual(await deliver(example({ ...owned, pinned: false }, 3), true), delivered(unowned));
+  assert.deepEqual(await deliver(example({ pinCleanup: false }, 4)), delivered(owned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup, 'edit', 'edit', 'unpin', 'edit', 'pin']);
+});
+
+test('pinning needs explicit negotiation, including recovery leases and signed legacy fallback', async () => {
+  for (const recovery of [false, true]) {
+    const seen = [];
+    const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
+      guild: guildId, environment: 'internal', fetchImpl: async (url, init) => {
+        const op = url.pathname.split('/').pop();
+        if (op !== 'catalog') {
+          assert.equal(op, recovery ? 'recovery-lease' : 'lease');
+          seen.push(JSON.parse(init.body).data.capabilities);
+          if (seen.length === 1) return { ok: false, status: 422, json: async () => ({ code: 'NOTICE_INVALID' }) };
+        }
+        return { ok: true, headers: { get: () => 'notice-recovery-v1' }, json: async () => ({ deliveries: [] }) };
+      } });
+    if (recovery) await bridge('catalog', { entries: [] });
+    await leaseNotices(bridge, { ferryPins: 'true' });
+    const base = ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'];
+    if (recovery) base.push('notice-recovery-v1');
+    assert.deepEqual(seen, [[...base, 'ferry-message-pin-v1'], base]);
+  }
+});
+
+test('only the signed authorized public ferry message and exact pin intent can change', async () => {
+  const cases = [
+    data => { data.job.audience = 'staff'; },
+    data => { data.job.kind = 'training-next'; },
+    data => { data.job.kind = 'mission-published'; },
+    data => { data.job.edit.pinAt = at; },
+    data => { delete data.job.edit.pinCleanup; },
+    data => { delete data.job.edit.pinned; },
+    data => { data.job.edit.pinOwned = true; },
+    data => { data.job.edit.pinned = 1; },
+    data => { data.job.edit.pinCleanup = 'true'; },
+    data => { data.job.edit.pinAt = 'yesterday'; data.job.edit.pinOwned = true; },
+    data => { data.permit.edit.pinCleanup = false; },
+    data => { data.permit.edit.pinned = false; },
+    data => { Object.assign(data.permit.edit, owned); },
+    data => { data.permit.message.mentions.roles.push(botId); },
+    data => { data.permit.edit.messageId = systemId; },
+    data => { data.originalMessage.author.id = guildId; },
+    data => { data.originalMessage.embeds[0].footer.text = marker + '\nFerry update 2'; },
+  ];
+  for (const mutate of cases) {
+    const data = example();
+    mutate(data);
+    const { deliver, state } = fixture(data);
+    assert.notEqual((await deliver())?.status, 'delivered');
+    assert.deepEqual(state.writes, []);
+    assert.deepEqual(state.reads, []);
+  }
+});
+
+test('preserve manual pins and unpins, including staff replacement of a former managed pin', async () => {
+  for (const [pin, pinned, when] of [
+    [unowned, true, at], [{ pinned: false }, true, at], [owned, false, at],
+    [{ ...owned, pinned: false }, true, later], [owned, true, later],
+  ]) {
+    const { deliver, state, delivered } = fixture(example(pin));
+    state.current.pinned = pinned;
+    state.pinAt = when;
+    assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_manual' }));
+    assert.deepEqual(state.writes, ['edit']);
+  }
+});
+
+test('no additional writes on confirmed pin, exact replay, closed-loop readback or lost settlement', async () => {
+  const pair = example();
+  const { deliver, state, delivered, cleanup } = fixture(pair);
+  assert.deepEqual(await deliver(), delivered(owned));
+  assert.deepEqual(await deliver(pair, true), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+  assert.deepEqual(await deliver(example(owned), true), delivered(owned));
+  assert.deepEqual(await deliver(example(owned)), delivered(owned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup]);
+  assert.deepEqual(state.settlements[0], state.settlements[1]);
+});
+
+test('no blind write on lost edit response, lost pin response or missing receipt', async () => {
+  const edit = fixture();
+  edit.state.editError = new Error('lost');
+  assert.deepEqual(await edit.deliver(), { status: 'ambiguous', failure: 'uncertain_edit' });
+  assert.deepEqual(edit.state.writes, ['edit']);
+  for (const action of [
+    state => { throw new Error('lost'); },
+    state => { state.current.pinned = false; },
+    state => { state.pinReadError = new Error('unknown'); },
+    state => { state.current.author.id = guildId; },
+    state => { state.current.embeds[0].footer.text = marker + '\nFerry update 2'; },
+  ]) {
+    const { deliver, state, delivered } = fixture();
+    state.afterPin = action;
+    assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+    assert.deepEqual(state.writes, ['edit', 'pin']);
+  }
+});
+
+test('missing permission, capacity and rate limits retain the exact edit, with pin-only retry', async () => {
+  for (const [error, pinWarning] of [
+    [{ code: 30003, status: 400 }, 'pin_capacity'],
+    [{ status: 429 }, 'pin_rate'],
+    [{ code: 50013, status: 403 }, 'pin_permission'],
+  ]) {
+    const { deliver, state, delivered, cleanup } = fixture();
+    state.pinError = error;
+    assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning }));
+    state.pinError = null;
+    assert.deepEqual(await deliver(), delivered(owned));
+    assert.deepEqual(state.writes, ['edit', 'pin', 'pin', cleanup]);
+  }
+  const { deliver, state, delivered } = fixture();
+  state.denied = [1n << 51n];
+  assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_permission' }));
+  assert.deepEqual(state.writes, ['edit']);
+});
+
+test('terminal unpin failure retains the managed generation and only a later fresh permit can retry', async () => {
+  const pair = example({ ...owned, pinned: false });
+  const { deliver, state, delivered } = fixture(pair);
+  state.current.pinned = true;
+  state.unpinError = { status: 403 };
+  assert.deepEqual(await deliver(), delivered({ ...owned, pinWarning: 'pin_permission' }));
+  assert.deepEqual(await deliver(pair, true), delivered({ ...owned, pinWarning: 'pin_unverified' }));
+  assert.deepEqual(state.writes, ['edit', 'unpin']);
+  state.unpinError = null;
+  assert.deepEqual(await deliver(), delivered(unowned));
+  assert.deepEqual(state.writes, ['edit', 'unpin', 'unpin']);
+});
+
+test('unknown or mismatched type-6 notices are never deleted and never prove ownership', async () => {
+  const reference = { guild_id: guildId, channel_id: channelId, message_id: messageId };
+  for (const changes of [
+    { type: 0 }, { author: { id: guildId } }, { guild_id: botId }, { channel_id: botId },
+    { webhook_id: botId }, { id: messageId }, { timestamp: later },
+    { message_reference: null }, { message_reference: { ...reference, guild_id: botId } },
+    { message_reference: { ...reference, channel_id: botId } }, { message_reference: { ...reference, message_id: systemId } },
+  ]) {
+    const { deliver, state, delivered } = fixture();
+    state.changes = changes;
+    assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+    assert.deepEqual(state.writes, ['edit', 'pin']);
+  }
+  for (const notices of [list => [], list => list.concat(list)]) {
+    const { deliver, state, delivered } = fixture();
+    state.afterPin = s => { s.notices = notices(s.notices); };
+    assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+    assert.deepEqual(state.writes, ['edit', 'pin']);
+  }
+});
+
+test('system notice cleanup is separately controlled, permission checked and bound to fresh exact evidence', async () => {
+  for (const [settings, input, pinWarning] of [
+    [{ ferryPinCleanup: 'false' }, {}, 'cleanup_permission'],
+    [{}, { denied: [Permissions.ManageMessages] }, 'cleanup_permission'],
+    [{}, { changedNotice: { id: messageId } }, 'cleanup_unverified'],
+    [{}, { changedNotice: { type: 0 } }, 'cleanup_unverified'],
+    [{}, { changedNotice: { author: { id: guildId } } }, 'cleanup_unverified'],
+  ]) {
+    const { deliver, state, delivered } = fixture(example(), settings);
+    Object.assign(state, input);
+    assert.deepEqual(await deliver(), delivered({ ...owned, pinWarning }));
+    assert.deepEqual(state.writes, ['edit', 'pin']);
+  }
+  const { deliver, state, delivered, cleanup } = fixture();
+  state.cleanupError = { status: 429 };
+  assert.deepEqual(await deliver(), delivered({ ...owned, pinWarning: 'cleanup_unverified' }));
+  assert.deepEqual(await deliver(example(owned, 2)), delivered(owned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup, 'edit']);
+});
+
+test('a forum post stays bound to the approved child and uses only message pins', async () => {
+  const data = example();
+  data.job.target = { id: '991000000000000006', method: 'forum' };
+  data.job.forumThread = channelId;
+  const { deliver, delivered, state, cleanup } = fixture(data);
+  assert.deepEqual(await deliver(), delivered(owned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup]);
+  data.job.forumThread = guildId;
+  assert.equal((await deliver()).status, 'failed');
+  assert.equal(state.writes.length, 3);
+});
+
+test('worker never changes pin state on a legacy edit or unsupported lease', async () => {
+  const data = example();
+  for (const field of ['pinned', 'pinOwned', 'pinCleanup']) {
+    delete data.job.edit[field];
+    delete data.permit.edit[field];
+  }
+  const { deliver, state, delivered } = fixture(data);
+  assert.deepEqual(await deliver(), delivered({}));
+  assert.deepEqual(state.writes, ['edit']);
+  const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
+    guild: guildId, environment: 'internal', fetchImpl: async () =>
+      ({ ok: true, json: async () => ({ deliveries: [example().job] }) }) });
+  await assert.rejects(leaseNotices(bridge), /Invalid notice lease/);
+});
+
+test('two simultaneous callbacks for the same lease perform only one edit, pin, cleanup and settlement', async () => {
+  const pair = example();
+  const { state, transport, cleanup } = fixture(pair);
+  const calls = [];
+  const bridge = async (method, command) => {
+    calls.push(method);
+    return method === 'begin' ? pair.permit : command.receipt;
+  };
+  const results = await Promise.all([1, 2].map(() => dispatchNotice(bridge, transport, structuredClone(pair.job))));
+  assert.deepEqual(results[0], results[1]);
+  assert.deepEqual(calls, ['begin', 'settle']);
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup]);
+});
+
+test('read the previous pin generation on a full channel and refuse a change before unpin or cleanup', async () => {
+  const data = example({ ...owned, pinned: false });
+  const old = fixture(data);
+  old.state.current.pinned = true;
+  old.state.old = true;
+  assert.deepEqual(await old.deliver(), old.delivered(unowned));
+  assert.deepEqual(old.state.writes, ['edit', 'unpin']);
+  const collision = fixture(data);
+  collision.state.current.pinned = true;
+  collision.state.repinOnProof = 1;
+  assert.deepEqual(await collision.deliver(), collision.delivered({ ...owned, pinWarning: 'pin_unverified' }));
+  assert.deepEqual(collision.state.writes, ['edit']);
+  const race = fixture();
+  race.state.repinOnProof = 1;
+  assert.deepEqual(await race.deliver(), race.delivered({ ...owned, pinWarning: 'cleanup_unverified' }));
+  assert.deepEqual(race.state.writes, ['edit', 'pin']);
+});
+
+test('no write after ambiguous pin or ambiguous unpin, until a distinct staff decision', async () => {
+  const pair = example();
+  const { deliver, state, delivered } = fixture(pair);
+  state.afterPin = () => { throw Error('lost receipt'); };
+  assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+  assert.deepEqual(await deliver(pair, true), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+  assert.deepEqual(state.writes, ['edit', 'pin']);
+  const terminal = example({ ...owned, pinned: false }, 2);
+  state.unpinError = new Error('timeout');
+  assert.deepEqual(await deliver(terminal), delivered({ ...owned, pinWarning: 'pin_unverified' }));
+  state.current.pinned = false;
+  assert.deepEqual(await deliver(terminal, true), delivered(unowned));
+  assert.deepEqual(state.writes, ['edit', 'pin', 'edit', 'unpin']);
+});
+
+if (process.env.OC_NOTICE_PIN_FIXTURE) {
+  test('pinned PHP lease and permit retain original identity and request only one pin', async () => {
+    const pair = JSON.parse(require('node:fs').readFileSync(process.env.OC_NOTICE_PIN_FIXTURE, 'utf8'));
+    const { deliver, state, delivered, cleanup } = fixture(pair);
+    assert.deepEqual(await deliver(), delivered(owned));
+    assert.equal(state.writes.filter(item => item === 'pin').length, 1);
+    if (pair.job.edit.pinCleanup) assert.equal(state.writes.at(-1), cleanup);
+    const receipt = await deliver(pair, true);
+    assert.equal(receipt.status, 'delivered');
+    assert.equal(receipt.pinOwned, false);
+    assert.equal(state.writes.filter(item => item === 'pin').length, 1);
+  });
+}

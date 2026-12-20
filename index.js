@@ -174,6 +174,8 @@ client.once('ready', () => {
   console.log(`✅ Bot is online as ${client.user.tag}`);
   startOperationsNotices(client, db, {
     enabled: process.env.OC_NOTICE_WORKER_ENABLED,
+    ferryPins: process.env.OC_NOTICE_FERRY_PINS_ENABLED,
+    ferryPinCleanup: process.env.OC_NOTICE_FERRY_PIN_CLEANUP_ENABLED,
     origin: process.env.OC_NOTICE_ORIGIN,
     secret: process.env.OC_NOTICE_SERVICE_SECRET,
     environment: process.env.OC_NOTICE_ENVIRONMENT,
