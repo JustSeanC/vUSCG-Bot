@@ -33,7 +33,7 @@ function correctionLink(user) {
   try {
     const site = new URL(process.env.PIREP_BRIDGE_URL || process.env.PIREP_BASE_URL || 'https://crew.vuscg.com');
     if (site.protocol !== 'https:' || site.username || site.password || site.search || site.hash) return '';
-    const link = new URL('/operations-center/training/legacy', site);
+    const link = new URL('/operations-center/training-center/legacy', site);
     link.searchParams.set('pilot', user);
     return ' Administrators can [review the qualification evidence](<' + link.href + '>).';
   } catch {

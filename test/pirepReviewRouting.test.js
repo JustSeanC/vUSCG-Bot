@@ -291,6 +291,6 @@ test('review guidance is fresh, private, staff-only and never decides the report
   assert.equal(reads, 1);
   assert.ok(replies.every(item => item.flags === MessageFlags.Ephemeral));
   assert.match(replies[1].content, /qualification/i);
-  assert.match(replies[1].content, /\/operations-center\/training\/legacy\?pilot=75/);
+  assert.match(replies[1].content, /\/operations-center\/training-center\/legacy\?pilot=75/);
   assert.doesNotMatch(replies[1].content, /Record Training|trainee/i);
 });

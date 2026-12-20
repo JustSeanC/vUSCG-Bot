@@ -2,7 +2,7 @@
 
 ## v0.7.0 · Legacy qualification compatibility and PIREP approval
 
-Choose **Review guidance** on the original pending report. Only a verified Instructor Pilot or Command Staff member gets the private explanation. If the pilot’s qualification needs review, ask an administrator to follow the Crew Center qualification link. Restore only previously earned qualifications supported by evidence. Recheck this same report afterward. Never manufacture a lesson or file another report to clear a hold.
+Choose **Review guidance** on the original pending report. Only a verified Instructor Pilot or Command Staff member gets the private explanation. If the pilot’s qualification needs review, ask an administrator to follow the Crew Center qualification link. The private link uses `/operations-center/training-center/legacy` with the internal pilot identifier. The older `/operations-center/training/{program}` path opens a training program instead. Restore only previously earned qualifications supported by evidence. Recheck this same report afterward. Never manufacture a lesson or file another report to clear a hold.
 
 - **Ordinary review.** Check the original flight. Staff may see a filing workflow, source or rank rule when a matching receipt exists. An unknown reason requires a Crew Center check.
 - **Evaluation due.** Use **Record Training** only for a real evaluation. Check the lesson, result and report before saving. Review the pending PIREP separately. A managed assignment opens the Training Center review instead.
