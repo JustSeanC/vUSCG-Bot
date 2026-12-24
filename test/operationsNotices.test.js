@@ -583,7 +583,17 @@ test('Discord REST accepts provider scan metadata only when the authorized ferry
   assert.equal(match.calls.length, 1);
   assert.equal(Object.hasOwn(match.calls[0].body.embeds[0], 'content_scan_version'), false);
 
-  for (const scanVersion of ['4', 0, -1, 1.5, null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+  // A real private Discord edit returned 0. Reconcile that same post without a second PATCH.
+  const first = editNoticeFixture({ scanVersion: 0, sdkFetch: true });
+  assert.equal((await runEdit(first)).receipt.status, 'delivered');
+  const check = { ...ferryJob, reconcile: true, expectedMessage: ferryPermit.message };
+  assert.equal((await runEdit(first, check)).receipt.status, 'delivered');
+  assert.equal(first.calls.length, 1);
+  first.state.current.embeds[0].title = 'Unexpected content';
+  assert.equal((await runEdit(first, check)).receipt.failure, 'message_changed');
+  assert.equal(first.calls.length, 1);
+
+  for (const scanVersion of ['4', '0', -1, 1.5, null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
     const invalid = editNoticeFixture({ scanVersion });
     assert.deepEqual((await runEdit(invalid)).receipt, { status: 'ambiguous', failure: 'uncertain_edit' });
     assert.equal(invalid.calls.length, 1);

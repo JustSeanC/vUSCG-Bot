@@ -342,7 +342,7 @@ function canonicalEmbed(input, { observed = false } = {}) {
   const keys = ['type', 'title', 'description', 'color', 'footer', 'fields'];
   if (observed && Object.hasOwn(embed ?? {}, 'content_scan_version')) {
     // Discord reports the scan version in REST responses and fetched SDK embeds.
-    if (!Number.isSafeInteger(embed.content_scan_version) || embed.content_scan_version < 1) throw failure('invalid_message');
+    if (!Number.isSafeInteger(embed.content_scan_version) || embed.content_scan_version < 0) throw failure('invalid_message');
     keys.push('content_scan_version');
   }
   if (!embed || Object.keys(embed).some(key => !keys.includes(key)) ||
