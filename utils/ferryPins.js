@@ -46,15 +46,23 @@ async function pinTime(rest, pins, edit, botId, storedTime) {
   return new Date(timestamp).toISOString();
 }
 
-function matchingNotice(notice, { botId, guildId, edit }, after, pinnedAt) {
+async function matchingNotice(notice, { botId, guildId, edit, rest }, after, pinnedAt) {
   const ref = notice?.message_reference;
-  return notice?.type === MessageType.ChannelPinnedMessage && snowflake(notice.id) &&
+  if (!ref || (ref.guild_id !== undefined && ref.guild_id !== guildId)) return false;
+  const exact = notice?.type === MessageType.ChannelPinnedMessage && snowflake(notice.id) &&
     notice.id !== edit.messageId && BigInt(notice.id) > BigInt(after) &&
     notice.author?.id === botId && !notice.webhook_id && notice.channel_id === edit.channelId &&
     (notice.guild_id === undefined || notice.guild_id === guildId) &&
-    ref?.guild_id === guildId && (ref.type === undefined || ref.type === 0) &&
+    (ref.type === undefined || ref.type === 0) &&
     ref.channel_id === edit.channelId && ref.message_id === edit.messageId &&
     typeof notice.timestamp === 'string' && Math.abs(Date.parse(notice.timestamp) - Date.parse(pinnedAt)) <= 2000;
+  if (!exact || ref.guild_id === guildId) return exact;
+  // Discord omits guild_id on same-channel system references. Prove the channel's
+  // server directly on both the discovery read and the final cleanup read.
+  try {
+    const room = await rest.get(Routes.channel(edit.channelId));
+    return room?.id === edit.channelId && room.guild_id === guildId;
+  } catch { return false; }
 }
 
 async function pinNotice(context, messages, after, pinAt) {
@@ -72,7 +80,7 @@ async function pinNotice(context, messages, after, pinAt) {
   if (!Array.isArray(notices) || notices.length >= 5) return null;
   const candidates = notices.filter(value => value?.type === MessageType.ChannelPinnedMessage &&
     value.message_reference?.message_id === edit.messageId);
-  return candidates.length === 1 && matchingNotice(candidates[0], context, after, pinAt) ? candidates[0] : null;
+  return candidates.length === 1 && await matchingNotice(candidates[0], context, after, pinAt) ? candidates[0] : null;
 }
 
 async function cleanupNotice(context, notice, after, pinAt) {
@@ -87,7 +95,7 @@ async function cleanupNotice(context, notice, after, pinAt) {
     const path = Routes.channelMessage(edit.channelId, notice.id);
     const fresh = await rest.get(path);
     if (fresh?.id !== notice.id || fresh.pinned !== false || fresh.timestamp !== notice.timestamp ||
-        !matchingNotice(fresh, context, after, pinAt)) return { pinWarning: 'cleanup_unverified' };
+        !(await matchingNotice(fresh, context, after, pinAt))) return { pinWarning: 'cleanup_unverified' };
     // Only this newly observed, bot-authored type-6 system notice may be removed.
     await rest.delete(path);
     return {};

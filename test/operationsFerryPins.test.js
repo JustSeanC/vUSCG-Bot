@@ -59,6 +59,11 @@ function fixture(source = example(), settings = {}) {
     },
     get: async (path, { query } = {}) => {
       state.reads.push(path);
+      if (path === '/channels/' + roomId) {
+        const proof = state.roomProofs.shift();
+        if (proof instanceof Error) throw proof;
+        return proof;
+      }
       if (path === messages + '/pins') {
         if (state.pinReadError) throw state.pinReadError;
         if (state.repinOnProof && ++state.repinOnProof === 3) state.pinAt = later;
@@ -132,6 +137,29 @@ test('active lifecycle keeps one pin, edits without pings, unpins at completion 
   assert.deepEqual(await deliver(example({ ...owned, pinned: false }, 3), true), delivered(unowned));
   assert.deepEqual(await deliver(example({ pinCleanup: false }, 4)), delivered(owned));
   assert.deepEqual(state.writes, ['edit', 'pin', cleanup, 'edit', 'edit', 'unpin', 'edit', 'pin']);
+});
+
+test('same-channel pin references without guild require fresh room proof before ownership and cleanup', async () => {
+  const proof = { id: channelId, guild_id: guildId };
+  for (const bad of [null, { id: botId, guild_id: guildId }, { id: channelId, guild_id: botId },
+    { id: channelId }, new Error('unavailable')]) {
+    for (const first of [true, false]) {
+      const { state, deliver, delivered } = fixture();
+      state.changes = { message_reference: { type: 0, channel_id: channelId, message_id: messageId } };
+      state.roomProofs = first ? [bad] : [proof, bad];
+      assert.deepEqual(await deliver(), delivered(first ? { ...unowned, pinWarning: 'pin_unverified' } :
+        { ...owned, pinWarning: 'cleanup_unverified' }));
+      assert.deepEqual(state.writes, ['edit', 'pin']);
+    }
+  }
+  const { state, deliver, delivered, cleanup } = fixture();
+  state.changes = { message_reference: { type: 0, channel_id: channelId, message_id: messageId } };
+  state.roomProofs = [proof, proof];
+  assert.deepEqual(await deliver(), delivered(owned));
+  assert.equal(state.roomProofs.length, 0);
+  assert.deepEqual(await deliver(example(owned, 2)), delivered(owned));
+  assert.deepEqual(await deliver(example({ ...owned, pinned: false }, 3)), delivered(unowned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup, 'edit', 'edit', 'unpin']);
 });
 
 const baseCapabilities = ['ferry-message-edit-v1', 'staff-storage-v1', 'training-progression-v1'];
