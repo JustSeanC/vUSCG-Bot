@@ -396,6 +396,11 @@ async function resolveLinkedRecipient(db, guild, pilot) {
   return recipient.id;
 }
 
+function verifyDirectChannel(room, recipient) {
+  if (room?.type !== ChannelType.DM || room.guildId != null || !snowflake(room.id) ||
+      room.recipientId !== recipient) throw failure('recipient_unlinked');
+}
+
 function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, ferryPinCleanup, rest = new REST({ version: '10', retries: 0,
   timeout: 8000, rejectOnRateLimit: ['/channels'] }).setToken(client.token) } = {}) {
   const member = () => guild.members.me ?? guild.members.fetchMe();
@@ -427,6 +432,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
     return room;
   }
   async function publicTarget(job, verifyWrite = true) {
+    if (!['post', 'forum'].includes(job.target?.method) || job.pilot != null) throw failure('invalid_message');
     let parent, item;
     try {
       parent = await channel(job.target.id);
@@ -540,9 +546,13 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
     }
   }
   async function privateTarget(job) {
+    if (job.audience === 'individual' && (job.target?.method !== 'dm' || job.target.id != null ||
+        job.target.tag != null || job.forumThread != null || job.discordThread != null)) throw failure('invalid_message');
     const recipient = await resolveLinkedRecipient(db, guild, job.pilot);
     if (job.target.method === 'dm' && job.audience === 'individual') {
+      if (job.reconcile && recipient !== job.discordTarget) throw failure('recipient_unlinked');
       const dm = await client.users.createDM(recipient);
+      verifyDirectChannel(dm, recipient);
       return { channel: dm, recipient };
     }
     if (job.target.method === 'training' && job.audience === 'training' && snowflake(trainingParent)) {
@@ -714,12 +724,18 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
       const room = job.audience === 'staff' ? await staffTarget(job) :
         (pinned ? await channel(destination.channel.id) : destination.channel);
       if (job.audience === 'staff' && destination.channel?.id !== room.id) throw failure('destination_missing');
-      if (pinned) {
+      if (pinned || job.audience === 'individual') {
         if (await resolveLinkedRecipient(db, guild, job.pilot) !== destination.recipient) throw failure('recipient_unlinked');
-        await trainingThreadAccess(room, destination.recipient, job.kind === trainingRequest);
+        if (pinned) await trainingThreadAccess(room, destination.recipient, job.kind === trainingRequest);
+        else {
+          if (job.target?.method !== 'dm' || permit.tag != null) throw failure('invalid_message');
+          verifyDirectChannel(room, destination.recipient);
+        }
       }
       const payload = allowedPayload(permit.message, job);
-      if (pinned && !hasNoticeMarker(payload.embeds[0].footer.text, job.marker)) throw failure('invalid_message');
+      if ((pinned || job.audience === 'individual') && !hasNoticeMarker(payload.embeds[0].footer.text, job.marker)) {
+        throw failure('invalid_message');
+      }
       if (payload.allowed_mentions.users.some(id => id !== destination.recipient)) throw failure('recipient_unlinked');
       if (scope(room)) {
         const references = new Set([...JSON.stringify(payload.embeds).matchAll(/<#([1-9][0-9]{15,19})>/g)].map(match => match[1]));
@@ -751,8 +767,8 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
       const nonce = createHash('sha256').update(job.marker).digest('hex').slice(0, 25);
       const sent = await rest.post(Routes.channelMessages(room.id), { body: { ...payload, nonce, enforce_nonce: true } });
       if (!snowflake(sent?.id) || sent.channel_id !== room.id) throw new Error('Unconfirmed channel receipt');
-      if (job.audience === 'staff' && (sent.author?.id !== client.user.id || sent.webhook_id ||
-          sent.attachments?.length || sent.components?.length || !matchesEdit(sent, payload))) throw new Error('Unconfirmed staff receipt');
+      if (['staff', 'individual'].includes(job.audience) && (sent.author?.id !== client.user.id || sent.webhook_id ||
+          sent.attachments?.length || sent.components?.length || !matchesEdit(sent, payload))) throw new Error('Unconfirmed private receipt');
       if (pinned && (sent.author?.id !== client.user.id || sent.webhookId || sent.webhook_id || sent.embeds?.length !== 1 ||
           !hasNoticeMarker(sent.embeds[0].footer?.text, job.marker))) throw new Error('Unconfirmed private training receipt');
       return { thread: room.id, message: sent.id };
@@ -786,6 +802,14 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
       const target = ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job, false) } : await privateTarget(job);
       if (target.recipient && target.recipient !== job.discordTarget) throw failure('recipient_unlinked');
       const room = target.channel;
+      if (job.audience === 'individual') {
+        const messages = await room.messages.fetch({ limit: 35, cache: false });
+        const matches = messages.filter(message => snowflake(message.id) &&
+          (message.channelId ?? message.channel_id) === room.id && message.author?.id === client.user.id &&
+          !message.webhookId && !message.webhook_id && message.embeds?.length === 1 &&
+          hasNoticeMarker(message.embeds[0].footer?.text, job.marker));
+        return matches.size === 1 ? { thread: room.id, message: matches.first().id } : null;
+      }
       if (job.target.method !== 'forum' || job.forumThread) {
         const message = await findMessage(room, job.marker);
         return message && { thread: room.id, message: message.id };

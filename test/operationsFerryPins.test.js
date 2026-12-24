@@ -70,7 +70,7 @@ function fixture(source = example(), settings = {}) {
       if (query?.has('after')) {
         assert.equal(query.get('after'), originalId);
         assert.ok(Number(query.get('limit')) <= 5);
-        return state.notices;
+        return state.noticePages?.shift() ?? state.notices;
       }
       assert.equal(query.get('limit'), '1');
       return [structuredClone(state.current)];
@@ -80,7 +80,7 @@ function fixture(source = example(), settings = {}) {
       state.writes.push('pin');
       if (state.pinError) throw state.pinError;
       state.current.pinned = true;
-      state.notices = [{ id: systemId, channel_id: roomId, author, type: 6, timestamp: at,
+      state.notices = [{ id: systemId, channel_id: roomId, author, type: 6, timestamp: at, pinned: false,
         message_reference: { guild_id: guildId, channel_id: roomId, message_id: originalId }, ...state.changes }];
       if (state.afterPin) state.afterPin(state);
     },
@@ -378,7 +378,8 @@ test('unknown or mismatched type-6 notices are never deleted and never prove own
   for (const changes of [
     { type: 0 }, { author: { id: guildId } }, { guild_id: botId }, { channel_id: botId },
     { webhook_id: botId }, { id: messageId }, { timestamp: later },
-    { message_reference: null }, { message_reference: { ...reference, guild_id: botId } },
+    { message_reference: null }, { message_reference: { ...reference, type: 1 } },
+    { message_reference: { ...reference, guild_id: botId } },
     { message_reference: { ...reference, channel_id: botId } }, { message_reference: { ...reference, message_id: systemId } },
   ]) {
     const { deliver, state, delivered } = fixture();
@@ -386,7 +387,7 @@ test('unknown or mismatched type-6 notices are never deleted and never prove own
     assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
     assert.deepEqual(state.writes, ['edit', 'pin']);
   }
-  for (const notices of [list => [], list => list.concat(list)]) {
+  for (const notices of [list => [], list => list.concat(list), list => list.concat(Array(4).fill({ type: 0 }))]) {
     const { deliver, state, delivered } = fixture();
     state.afterPin = s => { s.notices = notices(s.notices); };
     assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
@@ -401,6 +402,10 @@ test('system notice cleanup is separately controlled, permission checked and bou
     [{}, { changedNotice: { id: messageId } }, 'cleanup_unverified'],
     [{}, { changedNotice: { type: 0 } }, 'cleanup_unverified'],
     [{}, { changedNotice: { author: { id: guildId } } }, 'cleanup_unverified'],
+    [{}, { changes: { pinned: true } }, 'cleanup_unverified'],
+    [{}, { changedNotice: { pinned: true } }, 'cleanup_unverified'],
+    [{}, { changedNotice: { pinned: undefined } }, 'cleanup_unverified'],
+    [{}, { changedNotice: { timestamp: '2026-12-20T14:30:00.090Z' } }, 'cleanup_unverified'],
   ]) {
     const { deliver, state, delivered } = fixture(example(), settings);
     Object.assign(state, input);
@@ -412,6 +417,36 @@ test('system notice cleanup is separately controlled, permission checked and bou
   assert.deepEqual(await deliver(), delivered({ ...owned, pinWarning: 'cleanup_unverified' }));
   assert.deepEqual(await deliver(example(owned, 2)), delivered(owned));
   assert.deepEqual(state.writes, ['edit', 'pin', cleanup, 'edit']);
+});
+
+test('a fast staff repin cannot become a managed pin within the timestamp tolerance', async () => {
+  for (const pinCleanup of [true, false]) {
+    const { deliver, state, delivered } = fixture(example({ pinCleanup }));
+    state.afterPin = s => {
+      s.pinAt = '2026-12-20T14:30:00.540Z';
+      s.notices.push({ ...s.notices[0], id: '991000000000000006', author: { id: guildId }, timestamp: s.pinAt });
+    };
+    assert.deepEqual(await deliver(), delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+    assert.deepEqual(state.writes, ['edit', 'pin']);
+  }
+});
+
+test('a late pin notice gets one bounded readback, without another pin or any unrelated deletion', async () => {
+  const { deliver, state, delivered, cleanup } = fixture();
+  state.afterPin = s => {
+    const other = { ...s.notices[0], id: '991000000000000006',
+      message_reference: { ...s.notices[0].message_reference, message_id: guildId } };
+    s.noticePages = [[]];
+    s.notices.push(other, { ...other, id: '991000000000000007', type: 0 });
+  };
+  assert.deepEqual(await deliver(), delivered(owned));
+  assert.deepEqual(state.writes, ['edit', 'pin', cleanup]);
+  assert.equal(state.reads.filter(path => path.endsWith('/messages')).length, 3);
+  const missing = fixture();
+  missing.state.afterPin = s => { s.notices = []; };
+  assert.deepEqual(await missing.deliver(), missing.delivered({ ...unowned, pinWarning: 'pin_unverified' }));
+  assert.deepEqual(missing.state.writes, ['edit', 'pin']);
+  assert.equal(missing.state.reads.filter(path => path.endsWith('/messages')).length, 3);
 });
 
 test('a forum post stays bound to the approved child and uses only message pins', async () => {

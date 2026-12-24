@@ -166,6 +166,28 @@ only when the same signed pin request permits cleanup. Neither setting turns on
 the worker, approves a destination or creates an announcement. Keep assignment
 DMs separate. No command registration, message-content intent or schema change.
 
+**Read-only access check for #18.** In the authorized bot service account and
+working directory, run `node scripts/check-ferry-access.js`. The check uses only
+Discord GET requests, with no gateway login, worker start or change to a message.
+It checks the configured bot and guild, requires exactly one text or announcement
+channel named `ferry-list` and reports effective rights and free pin slots.
+The response omits IDs, message content, members and credentials. The worker,
+pins and cleanup values describe the environment loaded by the check. Verify
+they match the running service and the approved Crew Center destination.
+
+If a step is `unverified`, stop there and check the named setting or access.
+Require view, history, send and embed rights for the ledger, pin rights and
+free capacity for new pins, and Manage Messages for cleanup. Leave other pins
+alone when full. A successful read cannot prove delivery, cleanup or DM access.
+Test actual writes only in the separately authorized destination.
+
+**Private assignments.** The worker checks the pilot link and guild membership
+again after the sending permit. It verifies a one-to-one DM with the same
+recipient and accepts only a matching bot message. A closed DM or changed
+link has no public fallback. An uncertain delivery can be confirmed only by
+one matching bot marker in the original recipient's DM. Review unresolved
+items in **Communications → Delivery monitor** before retrying.
+
 **How the worker chooses a route.** Keep the existing signed routes and payloads
 for older backends. With the local switch on, the worker waits for
 `X-OC-Ferry-Pins: ferry-message-pin-v1` on a successful signed `catalog`,
@@ -196,13 +218,16 @@ It never changes the forum's featured topic. A terminal request removes only a
 pin whose stored provider timestamp still matches. Discord exposes no atomic
 compare-and-delete, so avoid parallel manual changes during handover.
 
-**Optional cleanup.** Discord can add a system notice. The worker takes one
-latest message ID before PUT and examines at most five newer messages once.
-It requires exactly one fresh bot-authored [type 6 pin notice](https://docs.discord.com/developers/resources/message#pin-messages)
-with the original guild, channel and message reference, matching pin
-generation and operation. Cleanup also requires Manage Messages, a second
-exact lookup, fresh original content and the same pin generation. Only that
-system notice can be deleted. No historical sweep, bulk delete or cleanup retry.
+**Optional cleanup.** Discord can add a system notice. The worker records the
+latest message ID before PUT and checks at most five newer messages. An empty
+result gets one more read after 250 ms with a fresh pin timestamp check.
+A full page or competing pin notices for this ferry leave ownership unverified.
+The one [type 6 pin notice](https://docs.discord.com/developers/resources/message#pin-messages)
+must match the bot, guild, channel, original message, pin generation and operation.
+Cleanup also requires Manage Messages, fresh original content and the same
+pin generation. Immediately before deletion the worker verifies the same
+system notice and timestamp. A manually pinned system notice stays in place.
+There is no historical sweep, bulk delete or repeated deletion.
 
 | Staff sees | Safe next step |
 | --- | --- |
@@ -227,7 +252,7 @@ Use the documented Node **22.23.5** and locked dependencies:
 
 ```bash
 npm ci --ignore-scripts --no-audit --fund=false
-node --test test/operationsNotices.test.js test/operationsFerryPins.test.js
+node --test test/ferryAccess.test.js test/operationsNotices.test.js test/operationsFerryPins.test.js
 npm test
 npm run check
 ```

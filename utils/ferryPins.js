@@ -1,4 +1,5 @@
 const { MessageType, PermissionFlagsBits: Permissions, Routes } = require('discord.js');
+const { setTimeout: delay } = require('node:timers/promises');
 
 // discord.js 14.18 predates the current pin permission and non-deprecated REST routes.
 const pinMessages = Permissions.PinMessages ?? (1n << 51n);
@@ -51,8 +52,27 @@ function matchingNotice(notice, { botId, guildId, edit }, after, pinnedAt) {
     notice.id !== edit.messageId && BigInt(notice.id) > BigInt(after) &&
     notice.author?.id === botId && !notice.webhook_id && notice.channel_id === edit.channelId &&
     (notice.guild_id === undefined || notice.guild_id === guildId) &&
-    ref?.guild_id === guildId && ref.channel_id === edit.channelId && ref.message_id === edit.messageId &&
+    ref?.guild_id === guildId && (ref.type === undefined || ref.type === 0) &&
+    ref.channel_id === edit.channelId && ref.message_id === edit.messageId &&
     typeof notice.timestamp === 'string' && Math.abs(Date.parse(notice.timestamp) - Date.parse(pinnedAt)) <= 2000;
+}
+
+async function pinNotice(context, messages, after, pinAt) {
+  const { rest, edit, botId } = context;
+  const query = new URLSearchParams({ after, limit: '5' });
+  let notices = await rest.get(messages, { query });
+  if (Array.isArray(notices) && !notices.length) {
+    // A system notice can lag the pin. Repeat only the empty read, never the PUT.
+    await delay(250);
+    notices = await rest.get(messages, { query });
+    if (await pinTime(rest, messages + '/pins', edit, botId, pinAt) !== pinAt) return null;
+  }
+  // A full page may omit a competing notice. Count all pinners before checking
+  // the bot identity so a fast staff repin cannot be attributed to our PUT.
+  if (!Array.isArray(notices) || notices.length >= 5) return null;
+  const candidates = notices.filter(value => value?.type === MessageType.ChannelPinnedMessage &&
+    value.message_reference?.message_id === edit.messageId);
+  return candidates.length === 1 && matchingNotice(candidates[0], context, after, pinAt) ? candidates[0] : null;
 }
 
 async function cleanupNotice(context, notice, after, pinAt) {
@@ -60,13 +80,14 @@ async function cleanupNotice(context, notice, after, pinAt) {
   if (!edit.pinCleanup) return {};
   try {
     if (!cleanupEnabled || !(await permissions()).has(Permissions.ManageMessages)) return { pinWarning: 'cleanup_permission' };
-    const path = Routes.channelMessage(edit.channelId, notice.id);
-    const fresh = await rest.get(path);
-    if (fresh?.id !== notice.id || !matchingNotice(fresh, context, after, pinAt) ||
-        (await context.read()).pinned !== true ||
+    if (notice.pinned !== false || (await context.read()).pinned !== true ||
         await pinTime(rest, Routes.channelMessages(edit.channelId) + '/pins', edit, context.botId, pinAt) !== pinAt) {
       return { pinWarning: 'cleanup_unverified' };
     }
+    const path = Routes.channelMessage(edit.channelId, notice.id);
+    const fresh = await rest.get(path);
+    if (fresh?.id !== notice.id || fresh.pinned !== false || fresh.timestamp !== notice.timestamp ||
+        !matchingNotice(fresh, context, after, pinAt)) return { pinWarning: 'cleanup_unverified' };
     // Only this newly observed, bot-authored type-6 system notice may be removed.
     await rest.delete(path);
     return {};
@@ -119,11 +140,9 @@ async function syncFerryPin(context) {
     if ((await read()).pinned !== true) return unknown;
     const pinAt = await pinTime(rest, pins, edit, botId);
     if (!pinAt) return unknown;
-    const notices = await rest.get(messages, { query: new URLSearchParams({ after, limit: '5' }) });
-    if (!Array.isArray(notices) || notices.length > 5) return unknown;
-    const matches = notices.filter(value => matchingNotice(value, context, after, pinAt));
-    if (matches.length !== 1) return unknown;
-    return { pinOwned: true, pinAt, ...await cleanupNotice(context, matches[0], after, pinAt) };
+    const notice = await pinNotice(context, messages, after, pinAt);
+    if (!notice) return unknown;
+    return { pinOwned: true, pinAt, ...await cleanupNotice(context, notice, after, pinAt) };
   } catch (error) {
     return { ...previous, pinWarning: warning(error) };
   }

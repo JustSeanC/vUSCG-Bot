@@ -104,6 +104,113 @@ test('forum creation and existing post send use bounded permissions and reject u
 const trainingRoleId = '1186042519029555330';
 const studentId = '991000000000000021';
 const instructorId = '991000000000000022';
+
+// The service uses the same individual DM contract for ordinary and assigned-only ferries.
+function assignmentFixture() {
+  const assignment = { ...identity, marker, audience: 'individual', target: { method: 'dm' }, pilot: '934' };
+  const state = { linked: studentId, sends: [], receipts: [], messages: [], opens: [] };
+  const dm = { type: ChannelType.DM, id: threadId, recipientId: studentId,
+    messages: { fetch: async () => new Collection(state.messages.map(m => [m.id, m])) } };
+  const db = { query: async (_, [pilot]) => {
+    assert.equal(pilot, assignment.pilot);
+    return [state.linked ? [{ id: state.linked }] : []];
+  } };
+  const client = { user: { id: botId }, users: { createDM: async recipient => {
+    state.opens.push(recipient);
+    return dm;
+  } } };
+  const guild = { id: guildId, members: { fetch: async ({ user, force }) => {
+    assert.equal(force, true);
+    return { id: user };
+  } } };
+  const rest = { post: async (url, { body }) => {
+    state.sends.push({ url, body });
+    if (state.denied) throw { status: 403, code: 50007 };
+    const sent = { ...body, id: messageId, channel_id: dm.id, author: { id: botId }, ...state.changed };
+    state.messages.push(sent);
+    if (state.lost) throw Error('lost');
+    return sent;
+  } };
+  const transport = createDiscordNotices(client, db, guild, { rest });
+  const deliver = (changes = {}) => dispatchNotice(async (operation, command) => {
+    if (operation === 'begin') {
+      assert.deepEqual(command, { ...identity, recipient: studentId });
+      state.onBegin?.();
+      return permit;
+    }
+    assert.equal(operation, 'settle');
+    state.receipts.push(command.receipt);
+    if (state.receipts.length === 1) throw Error('lost acknowledgement');
+    return command.receipt;
+  }, transport, { ...assignment, ...changes });
+  return { deliver, state, dm };
+}
+
+test('private assignment verifies the linked pilot and exact DM after begin with no public fallback', async () => {
+  const success = assignmentFixture();
+  assert.deepEqual(await success.deliver(), { status: 'delivered', message: messageId, thread: threadId });
+  assert.equal(success.state.sends.length, 1);
+  assert.equal(success.state.sends[0].url, '/channels/' + threadId + '/messages');
+  assert.deepEqual(success.state.sends[0].body.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false });
+  assert.deepEqual(success.state.receipts[0], success.state.receipts[1]);
+  for (const change of [
+    ({ state }) => { state.linked = null; },
+    ({ state }) => { state.linked = instructorId; },
+    ({ dm }) => { dm.recipientId = instructorId; },
+    ({ dm }) => { dm.type = ChannelType.GuildText; },
+  ]) {
+    const fixture = assignmentFixture();
+    fixture.state.onBegin = () => change(fixture);
+    assert.deepEqual(await fixture.deliver(), { status: 'failed', failure: 'recipient_unlinked' });
+    assert.deepEqual(fixture.state.sends, []);
+  }
+  const closed = assignmentFixture();
+  closed.state.denied = true;
+  assert.deepEqual(await closed.deliver(), { status: 'failed', failure: 'private_delivery_closed' });
+  assert.equal(closed.state.sends.length, 1);
+});
+
+test('a lost assignment DM reply reconciles only the original recipient, channel and bot marker', async () => {
+  const { deliver, state } = assignmentFixture();
+  state.lost = true;
+  const check = { reconcile: true, discordTarget: studentId };
+  assert.deepEqual(await deliver(), { status: 'ambiguous', failure: 'uncertain_send' });
+  assert.deepEqual(await deliver(check), { status: 'delivered', message: messageId, thread: threadId });
+  const sent = state.messages[0];
+  for (const change of [{ webhook_id: botId }, { channel_id: forumId }, { author: { id: instructorId } },
+    { embeds: [{ footer: { text: 'not-a-marker-' + marker } }] }]) {
+    state.messages = [{ ...sent, ...change }];
+    assert.equal((await deliver(check)).status, 'ambiguous');
+  }
+  state.messages = [sent, { ...sent, id: instructorId }];
+  assert.equal((await deliver(check)).status, 'ambiguous');
+  state.linked = instructorId;
+  assert.equal((await deliver(check)).status, 'ambiguous');
+  assert.ok(state.opens.every(id => id === studentId));
+  assert.equal(state.sends.length, 1);
+});
+
+test('an assignment with a public route or forum thread never opens a DM or posts publicly', async () => {
+  for (const change of [
+    { forumThread: threadId }, { target: { method: 'dm', id: forumId } },
+    { target: { method: 'post', id: forumId } }, { audience: 'public', target: { method: 'dm', id: forumId } },
+  ]) {
+    const { deliver, state } = assignmentFixture();
+    assert.deepEqual(await deliver(change), { status: 'failed', failure: 'invalid_message' });
+    assert.deepEqual(state.opens, []);
+    assert.deepEqual(state.sends, []);
+  }
+});
+
+test('an unexpected private assignment receipt cannot confirm delivery or trigger another DM', async () => {
+  for (const changed of [{ webhook_id: botId }, { author: { id: instructorId } }, { embeds: [] }]) {
+    const { deliver, state } = assignmentFixture();
+    state.changed = changed;
+    assert.deepEqual(await deliver(), { status: 'ambiguous', failure: 'uncertain_send' });
+    assert.equal(state.sends.length, 1);
+  }
+});
+
 const trainingJob = { ...identity, marker, audience: 'training', kind: 'training-requested', pilot: '934',
   target: { method: 'training' } };
 const trainingPermit = { state: 'sending', tag: null, message: { embed: { title: 'Training request', footer: { text: marker } },

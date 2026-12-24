@@ -53,6 +53,13 @@ This makes identity resolution more reliable for new activations.
 
 Database lookup failures are reported as command failures; they are not treated as an unlinked account.
 
+## Ferry announcements
+
+Use **Crew Center → Communications → Set up ferry announcements** to preview the approved destination,
+visibility and pin settings. Private assignment DMs require a current linked account.
+See the [D1 operator checks](docs/p23-notifications.md#d1--optional-ferry-pins-and-separate-cleanup--disabled)
+for read-only permission and capacity checks, delivery warnings and rollback.
+
 ---
 
 ## Commands
