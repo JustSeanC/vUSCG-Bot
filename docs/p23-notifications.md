@@ -306,14 +306,29 @@ reconciliation. Its bounded proof requires all of the following:
 - Every role that grants channel visibility, including every Administrator
   role, exactly matches the access roles the Administrator approved in the
   staff policy. The bot's own managed role is treated as the required service
-  access. Another bot's managed role is not silently exempted.
+  access. The only additional exception requires the explicit Dyno approval below.
 - The current guild owner holds one of those approved visible roles. Direct
   member View Channel grants, except the current bot's own grant, hold delivery.
 - Current bot permissions allow viewing/history and, for a create, messages and
   embeds. Optional mention permission is checked separately from role access.
-- At most 300 roles, 250 overwrites and 32 visible roles are inspected; policy
+- At most 300 roles, 250 overwrites and 32 visible roles are inspected. Policy
   access roles are capped at 16. Missing metadata or an exceeded bound fails
   closed. No member enumeration or private operational records are fetched.
+
+**Approved Dyno access.** By default every other bot with Administrator holds
+delivery. For a single owner-approved staff destination, verify the guild,
+text channel, Dyno's managed role and its Discord bot user from the live role
+tag. Set `OC_NOTICE_DYNO_ACCESS` on the bot to those four decimal IDs in that
+order, separated by colons, then restart the single worker. No Discord
+permission change is needed. Keep the channel private, select only approved
+staff roles and leave mentions empty. Confirm a fresh catalog and check for
+pending effects before enabling the storage policy.
+
+The bot verifies the exact tuple and Administrator access in the catalog,
+refresh, send and reconciliation checks. A direct View Channel grant still
+holds delivery. Dyno cannot be selected or pinged. This approval never applies
+to pending reports or trainee threads. To reverse it, pause storage delivery,
+remove the setting, restart the worker and verify the policy is held again.
 
 Catalog entries may include a versioned `staff` access proof with
 `everyoneDenied`, `memberAccess`, `ownerCovered`, `complete` and sorted `roles`.

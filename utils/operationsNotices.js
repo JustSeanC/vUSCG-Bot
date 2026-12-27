@@ -304,7 +304,7 @@ function staffJob(job) {
       (job.kind === 'staff-notice-test' && pings.length)) throw failure('invalid_message');
 }
 
-function staffAccessProof(room, roles, botId, owner) {
+function staffAccessProof(room, roles, botId, owner, dynoAccess) {
   const proof = { version: 1, everyoneDenied: false, memberAccess: false, ownerCovered: false, complete: false, roles: [] };
   const overwrites = room.permissionOverwrites?.cache;
   if (room.type !== ChannelType.GuildText || !roles || typeof roles.values !== 'function' || roles.size < 1 || roles.size > 300 ||
@@ -323,7 +323,12 @@ function staffAccessProof(room, roles, botId, owner) {
   for (const role of roles.values()) {
     if (!snowflake(role.id) || typeof role.permissions?.has !== 'function') return proof;
     if (role.id === room.guildId || (role.managed && role.tags?.botId === botId)) continue;
-    if (role.permissions.has(Permissions.Administrator) || overwrites.get(role.id)?.allow.has(Permissions.ViewChannel, false)) proof.roles.push(role.id);
+    const visible = overwrites.get(role.id)?.allow.has(Permissions.ViewChannel, false);
+    const admin = role.permissions.has(Permissions.Administrator);
+    // Owner approval covers Dyno's existing guild-wide access only. A direct channel grant still counts.
+    if (admin && !visible && role.managed === true && snowflake(role.tags?.botId) && snowflake(room.guildId) &&
+        snowflake(room.id) && dynoAccess === `${room.guildId}:${room.id}:${role.id}:${role.tags.botId}`) continue;
+    if (admin || visible) proof.roles.push(role.id);
   }
   if (proof.roles.length > 32) { proof.roles = []; return proof; }
   proof.roles.sort();
@@ -401,7 +406,8 @@ function verifyDirectChannel(room, recipient) {
       room.recipientId !== recipient) throw failure('recipient_unlinked');
 }
 
-function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, ferryPinCleanup, rest = new REST({ version: '10', retries: 0,
+function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, ferryPinCleanup,
+  dynoAccess = process.env.OC_NOTICE_DYNO_ACCESS, rest = new REST({ version: '10', retries: 0,
   timeout: 8000, rejectOnRateLimit: ['/channels'] }).setToken(client.token) } = {}) {
   const member = () => guild.members.me ?? guild.members.fetchMe();
   const scope = channel => channel?.guildId === guild.id;
@@ -420,10 +426,11 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
     if (own?.id !== client.user.id || owner?.id !== current.ownerId) throw failure('permission_changed');
     return { roles, own, owner };
   }
+  const staffProof = (room, context) => staffAccessProof(room, context.roles, client.user.id, context.owner, dynoAccess);
   async function staffTarget(job, verifyWrite = true) {
     staffJob(job);
     const [room, context] = await Promise.all([channel(job.target.id), staffContext()]);
-    const proof = staffAccessProof(room, context.roles, client.user.id, context.owner);
+    const proof = staffProof(room, context);
     if (!staffProofAllows(proof, job.staff.accessRoles) ||
         room.permissionsFor(context.roles.get(guild.id))?.has(Permissions.ViewChannel) !== false) throw failure('permission_changed');
     const permissions = room.permissionsFor(context.own);
@@ -627,7 +634,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
             .slice(0, 20).map(tag => [tag.id, tag.name]));
           return { id: item.id, guild: guild.id, kind, label: item.name, category: base(item)?.parent?.name ?? '',
             restricted: restricted(item), tags, usable: !!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory, write, Permissions.EmbedLinks]) && !item.locked,
-            ...(kind === 'text' && staff ? { staff: staffAccessProof(item, staff.roles, client.user.id, staff.owner) } : {}) };
+            ...(kind === 'text' && staff ? { staff: staffProof(item, staff) } : {}) };
         }),
         ...[...roles.values()].filter(role => role.id !== guild.id && !role.managed).map(role => ({ id: role.id,
           guild: guild.id, kind: 'role', label: role.name, category: '', restricted: false, tags: {}, usable: true })),
@@ -645,7 +652,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
           entries.push({ id, guild: guild.id, kind: kinds.get(room.type) ?? 'text', label: room.name, category: room.parent?.name ?? '',
             restricted: restricted(room), tags: {}, usable: room.type === ChannelType.GuildText &&
               !!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory, Permissions.SendMessages, Permissions.EmbedLinks]),
-            staff: staffAccessProof(room, context.roles, client.user.id, context.owner) });
+            staff: staffProof(room, context) });
         } catch (error) {
           if (![403, 404].includes(Number(error.status ?? error.statusCode)) && !error.noticeFailure) throw error;
           entries.push({ id, guild: guild.id, kind: 'text', label: 'Unavailable staff destination', category: '', restricted: false, usable: false, tags: {} });

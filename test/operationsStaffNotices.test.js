@@ -61,7 +61,8 @@ function staffFixture(options = {}) {
     state.messages.set(sent.id, sent);
     return sent;
   }, patch: async () => { throw Error('Staff notices cannot edit'); } };
-  const adapter = createDiscordNotices({ user: { id: ids.bot } }, { query: async () => { throw Error('Staff notices cannot read recipient links'); } }, guild, { rest });
+  const adapter = createDiscordNotices({ user: { id: ids.bot } }, { query: async () => { throw Error('Staff notices cannot read recipient links'); } }, guild,
+    { rest, dynoAccess: options.dynoAccess ?? '' });
   return { state, roles, owner, own, room, guild, adapter };
 }
 
@@ -132,6 +133,60 @@ test('approved Administrator roles and own bot access are accounted for independ
   permit.message.content = `<@&${ids.staff}>`; permit.message.mentions.roles = [ids.staff];
   assert.equal((await run(fixture, job, permit)).receipt.status, 'delivered');
   assert.deepEqual(fixture.state.posts[0].allowed_mentions.roles, [ids.staff]);
+});
+
+const dynoId = '991000000000000017';
+const approved = [ids.guild, ids.channel, ids.managed, dynoId].join(':');
+function withDyno(dynoAccess) {
+  const fixture = staffFixture({ dynoAccess });
+  fixture.roles.set(ids.managed, { ...role(ids.managed, [P.Administrator]), managed: true, tags: { botId: dynoId } });
+  return fixture;
+}
+
+test('exact Dyno approval matches the catalog, refresh, delivery and reconciliation without adding a ping target', async () => {
+  const fixture = withDyno(approved);
+  const catalog = await fixture.adapter.catalog();
+  assert.equal(catalog.some(entry => entry.id === ids.managed), false);
+  const full = catalog.find(entry => entry.id === ids.channel).staff;
+  const [refresh] = await fixture.adapter.staffCatalog([ids.channel]);
+  assert.deepEqual(refresh.staff, full);
+  assert.equal(staffProofAllows(full, [ids.staff]), true);
+  // Other consumers such as pending report checks retain the complete administrator set.
+  assert.equal(staffProofAllows(staffAccessProof(fixture.room, fixture.roles, ids.bot, fixture.owner), [ids.staff]), false);
+  assert.equal((await run(fixture)).receipt.status, 'delivered');
+  const job = { ...baseJob, reconcile: true, expectedMessage: basePermit.message };
+  assert.equal((await run(fixture, job)).receipt.status, 'delivered');
+  assert.equal(fixture.state.posts.length, 1);
+  assert.deepEqual(fixture.state.posts[0].allowed_mentions.roles, []);
+  assert.equal((await run(fixture, { ...baseJob, staff: { accessRoles: [ids.staff], pingRoles: [ids.managed] } })).receipt.failure,
+    'invalid_message');
+  fixture.roles.get(ids.managed).tags = null;
+  assert.equal((await run(fixture, job)).receipt.failure, 'permission_changed');
+  assert.equal(fixture.state.posts.length, 1);
+});
+
+test('unset or mismatched Dyno approval and other visible identities still hold staff alerts', async () => {
+  for (const setting of ['', approved + ':extra', ...approved.split(':').map(id => approved.replace(id, ids.other))]) {
+    const fixture = withDyno(setting);
+    assert.equal((await run(fixture)).receipt.failure, 'permission_changed');
+    assert.equal(fixture.state.posts.length, 0);
+  }
+  for (const change of [
+    f => { f.roles.get(ids.managed).managed = false; },
+    f => { f.roles.get(ids.managed).tags = null; },
+    f => { f.roles.get(ids.managed).tags = { botId: ids.other }; },
+    f => f.room.permissionOverwrites.cache.set(ids.managed, overwrite(ids.managed, [P.ViewChannel])),
+    f => { f.roles.get(ids.managed).permissions = bits([]); f.room.permissionOverwrites.cache.set(ids.managed, overwrite(ids.managed, [P.ViewChannel])); },
+    f => f.roles.set(ids.other, { ...role(ids.other, [P.Administrator]), managed: true, tags: { botId: dynoId } }),
+    f => f.room.permissionOverwrites.cache.set(dynoId, overwrite(dynoId, [P.ViewChannel], [], OverwriteType.Member)),
+    f => f.owner.roles.cache.clear(),
+  ]) {
+    const fixture = withDyno(approved);
+    const result = await run(fixture, baseJob, basePermit, () => change(fixture));
+    assert.equal(result.calls[0].operation, 'begin');
+    assert.equal(result.receipt.failure, 'permission_changed');
+    assert.equal(fixture.state.posts.length, 0);
+  }
 });
 
 test('private staff proof bounds and malformed permission metadata fail closed', () => {
