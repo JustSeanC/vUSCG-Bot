@@ -274,6 +274,8 @@ Set optional `CGAS_TOUR_ROLE_ID` to award new, linked guild members a completion
 
 Set `CGAS_TOUR_AWARD_ID=16` to grant the phpVMS **CGAS Grand Tour** award shown at `/admin/awards/16/`. First apply `migrations/003_cgas_phpvms_awards.sql`. Award delivery is idempotent (`INSERT IGNORE` into the detected phpVMS `user_awards` or `award_user` pivot), retried and tracked separately from Discord delivery. Existing stored completions are intentionally queued by migration 003 so previously earned tours appear on the website too. Confirm that award 16 exists in the same phpVMS database before enabling it; leave the setting empty to disable website grants.
 
+The worker needs exactly one visible award table and confirms one matching pilot and award row before recording success. Review [unconfirmed or duplicate awards](docs/fb057-dual-tours.md#private-campaign-review) privately. Keep existing receipts intact.
+
 The public completion embed uses the pilot's first name and last initial (plus public Pilot ID), not a Discord mention or full surname. Its footer contains only the `/mycgas` prompt; reconciliation compares the persisted pilot ID, final stop, and completion date instead of displaying an internal identifier.
 
 Command Staff and Instructor Pilots can run the ephemeral `/cgasleaderboard` command. It lists every active pilot, ordered from most current-tour stations visited to least, marks completed tours with 🏆, paginates ten pilots at a time, and restricts buttons to the staff requester. It is read-only and does not grant awards or trigger announcements.

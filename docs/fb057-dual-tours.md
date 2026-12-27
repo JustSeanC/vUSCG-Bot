@@ -34,6 +34,7 @@ node scripts/review-tour-history.js preview grand-base-tour announcement 0
 Use each returned `next` cursor in place of 0 until null. Each page covers at most ten baseline achievements, including late acceptances detected by a subsequent scan. Check both outcomes and the target. Only `jobs` are eligible for approval. They identify the receipt, user, original rule version, UTC completion date and evidence fingerprint. A null digest means there is nothing to approve on this page. Revisit earlier pages after a late acceptance or manual review.
 
 - Keep prior awards, confirmed notices and already queued legacy deliveries. Resolve a missing pivot with an awarded receipt, conflicting dates, inactive pilots, missing timestamps or report IDs, and missing or uncertain evidence through staff review. Do not construct a date or clear a receipt. An unidentified native award is never evidence of a complete tour by itself.
+- Verify that the worker can see exactly one award table, `user_awards` or `award_user`. Legacy, current and reviewed award jobs require exactly one matching pilot and award row before recording success. If the row is missing or duplicated, review the failed job and native records privately. Preserve existing rows and receipts.
 - Compare native awards without an achievement on the restored copy. Use the verified pivot table name (`user_awards` or `award_user`) in this read-only query. Preserve all such awards and review the evidence separately.
 
 ```sql

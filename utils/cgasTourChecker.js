@@ -299,12 +299,15 @@ async function awardRoles(db, client, settings, tour) {
 }
 
 async function findPhpVmsAwardPivot(db) {
-  // phpVMS installations can use either name. Only return an allowlisted SQL identifier.
+  // Two visible mappings leave the authoritative destination uncertain.
+  let pivot = null;
   for (const candidate of ['user_awards', 'award_user']) {
     const [tables] = await db.query('SHOW TABLES LIKE ?', [candidate]);
-    if (tables.some(row => Object.values(row).includes(candidate))) return candidate;
+    if (!tables.some(row => Object.values(row).includes(candidate))) continue;
+    if (pivot) return null;
+    pivot = candidate;
   }
-  return null;
+  return pivot;
 }
 
 async function awardPhpVmsAwards(db, settings, tour, reviewedIds) {
@@ -316,7 +319,7 @@ async function awardPhpVmsAwards(db, settings, tour, reviewedIds) {
   }
   const pivotTable = await findPhpVmsAwardPivot(db);
   if (!pivotTable) {
-    console.error('Tour phpVMS award delivery paused: neither user_awards nor award_user exists.');
+    console.error('Tour award delivery paused. Verify that exactly one phpVMS table is visible (user_awards or award_user).');
     return;
   }
   const { table, where, params } = deliveryScope(tour, 'award_id', awardId, reviewedIds);
@@ -325,6 +328,7 @@ async function awardPhpVmsAwards(db, settings, tour, reviewedIds) {
       AND (award_next_attempt_at IS NULL OR award_next_attempt_at <= UTC_TIMESTAMP())
     ORDER BY id LIMIT 10`, [...params, MAX_ATTEMPTS]);
   for (const job of jobs) {
+    let receiptIssue;
     try {
       const [award] = await db.query('SELECT id FROM awards WHERE id=? LIMIT 1', [awardId]);
       if (!award.length) throw new Error(`phpVMS award ${awardId} does not exist`);
@@ -332,16 +336,19 @@ async function awardPhpVmsAwards(db, settings, tour, reviewedIds) {
         SELECT ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP()
         WHERE NOT EXISTS (SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=?)`,
       [awardId, job.user_id, awardId, job.user_id]);
-      if (reviewedIds) {
-        const [[present]] = await db.query(`SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=? LIMIT 1`, [awardId, job.user_id]);
-        if (!present) throw new Error('Historical award insert was not confirmed.');
+      // An ignored insert can mean an existing award or a failed write. Reconcile the exact pair.
+      const [matches] = await db.query(`SELECT 1 FROM ${pivotTable} WHERE award_id=? AND user_id=? LIMIT 2`, [awardId, job.user_id]);
+      if (matches.length !== 1) {
+        receiptIssue = matches.length ? 'Multiple native awards found. Review the original records.'
+          : 'No native award confirmed. Check the phpVMS award mapping and write access.';
+        throw new Error(receiptIssue);
       }
       await db.query(`UPDATE ${table} SET award_status='awarded', award_attempts=award_attempts+1,
         award_last_error=NULL WHERE id=?`, [job.id]);
     } catch (error) {
       await db.query(`UPDATE ${table} SET award_status='failed', award_attempts=award_attempts+1,
         award_last_error=?, award_next_attempt_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) WHERE id=?`,
-      [JSON.stringify(failureCategory(error)), waitMinutes(job.award_attempts), job.id]);
+      [receiptIssue || JSON.stringify(failureCategory(error)), waitMinutes(job.award_attempts), job.id]);
     }
   }
 }

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { loadTour, completionFromVisits } = require('../utils/cgas');
 const { resolveCommandPilot } = require('../utils/pilotStats');
 const { baseline, ensureVersion, insertCompletion, queueHistoricalAnnouncements, deliverAnnouncements, awardRoles, tokenFor,
-  abbreviatedPilotName, completionEmbed, awardPhpVmsAwards } = require('../utils/cgasTourChecker');
+  abbreviatedPilotName, completionEmbed, awardPhpVmsAwards, findPhpVmsAwardPivot } = require('../utils/cgasTourChecker');
 const { fetchCgasLeaderboard } = require('../commands/cgasleaderboard');
 const { sendEphemeralPages } = require('../utils/pagination');
 
@@ -63,6 +63,16 @@ test('completion announcements abbreviate pilot names and contain no reconciliat
   assert.doesNotMatch(linkedEmbed.description, /<@99>|Coast Guard/);
 });
 
+test('a tour award requires one unambiguous native table', async () => {
+  for (const names of [[], ['user_awards'], ['award_user'], ['user_awards', 'award_user']]) {
+    const db = { query: async (sql, [name]) => {
+      assert.match(sql, /^SHOW TABLES LIKE/);
+      return [names.includes(name) ? [{ table: name }] : []];
+    } };
+    assert.equal(await findPhpVmsAwardPivot(db), names.length === 1 ? names[0] : null);
+  }
+});
+
 test('phpVMS award grant is idempotent and tracked separately', async () => {
   const queries = [];
   const db = { query: async (sql, params) => {
@@ -70,6 +80,7 @@ test('phpVMS award grant is idempotent and tracked separately', async () => {
     if (sql.includes('SHOW TABLES')) return params[0] === 'user_awards' ? [[{ Tables_in_test: 'user_awards' }]] : [[]];
     if (sql.includes('SELECT id, user_id')) return [[{ id: 3, user_id: 7, award_attempts: 0 }]];
     if (sql.includes('SELECT id FROM awards')) return [[{ id: 16 }]];
+    if (sql.includes('SELECT 1 FROM user_awards')) return [[{}]];
     return [{ affectedRows: 1 }];
   }};
   await awardPhpVmsAwards(db, { awardId: '16' });

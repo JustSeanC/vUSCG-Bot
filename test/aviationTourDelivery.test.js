@@ -175,6 +175,7 @@ test('native delivery selects only the tour and its pinned award and safely retr
       nativeAwards.add(award + ':' + user);
       return [{ affectedRows: 1 }];
     }
+    if (sql.startsWith('SELECT 1 FROM user_awards')) return [nativeAwards.has(params.join(':')) ? [{}] : []];
     if (sql.startsWith('UPDATE bot_aviation_tour_completions')) {
       const job = jobs.find(candidate => candidate.id === params.at(-1));
       if (sql.includes("award_status='awarded'")) {
@@ -206,15 +207,16 @@ test('native delivery selects only the tour and its pinned award and safely retr
   assert.deepEqual(nativeAwards, new Set(['16:1007', '27:1007']));
 });
 
-test('historical award failure schedules only that job for retry and lets the reviewed batch continue', async () => {
-  for (const failure of ['rejected', 'ignored']) {
+async function verifyAwardBatch(tour, ids) {
+  for (const failure of ['rejected', 'ignored', 'duplicate']) {
     const outcomes = [];
     const native = new Set();
     const db = { query: async (sql, params) => {
       if (sql.startsWith('SHOW TABLES LIKE')) return [[{ table: 'user_awards' }]];
       if (sql.includes('SELECT id, user_id, award_attempts')) {
-        assert.match(sql, /baselined=1 AND id IN \(\?,\?\)/);
-        assert.deepEqual(params, [cgas.id, 16, 1, 2, 6]);
+        if (ids) assert.match(sql, /baselined=1 AND id IN \(\?,\?\)/);
+        else if (tour) assert.match(sql, /baselined=0/);
+        assert.deepEqual(params, tour ? [tour.id, 16, ...(ids || []), 6] : [6]);
         return [[{ id: 1, user_id: 101, award_attempts: 2 }, { id: 2, user_id: 102, award_attempts: 0 }]];
       }
       if (sql.startsWith('SELECT id FROM awards')) return [[{ id: 16 }]];
@@ -226,11 +228,18 @@ test('historical award failure schedules only that job for retry and lets the re
         native.add(params[1]);
         return [{ affectedRows: 1 }];
       }
-      if (sql.startsWith('SELECT 1 FROM user_awards')) return [native.has(params[1]) ? [{}] : []];
-      if (sql.startsWith('UPDATE bot_aviation_tour_completions')) {
+      if (sql.startsWith('SELECT 1 FROM user_awards')) {
+        assert.match(sql, /WHERE award_id=\? AND user_id=\?/);
+        if (failure === 'duplicate' && params[1] === 101) return [sql.includes('LIMIT 1') ? [{}] : [{}, {}]];
+        return [native.has(params[1]) ? [{}] : []];
+      }
+      if (sql.startsWith(tour ? 'UPDATE bot_aviation_tour_completions' : 'UPDATE bot_cgas_completions')) {
         assert.match(sql, /award_attempts=award_attempts\+1/);
         if (sql.includes("award_status='failed'")) {
           assert.match(sql, /award_next_attempt_at=DATE_ADD/);
+          if (failure === 'ignored') assert.match(params[0], /No native award confirmed/);
+          if (failure === 'duplicate') assert.match(params[0], /Multiple native awards/);
+          assert.doesNotMatch(params[0], /synthetic insert rejection/);
           outcomes.push([params[2], 'failed', params[1]]);
         } else {
           assert.match(sql, /award_status='awarded'/);
@@ -238,11 +247,15 @@ test('historical award failure schedules only that job for retry and lets the re
         }
         return [{ affectedRows: 1 }];
       }
-      throw new Error('Unexpected historical award query ' + sql);
+      throw new Error('Unexpected award query ' + sql);
     } };
 
-    await awardPhpVmsAwards(db, { awardId: 16 }, cgas, [1, 2]);
+    await awardPhpVmsAwards(db, { awardId: 16 }, tour, ids);
     assert.deepEqual(outcomes, [[1, 'failed', 4], [2, 'awarded']]);
     assert.deepEqual([...native], [102]);
   }
-});
+}
+
+for (const [label, tour, ids] of [['legacy', undefined], ['current', cgas], ['reviewed', cgas, [1, 2]]]) {
+  test(label + ' awards require one native receipt and isolate failures to the affected pilot', () => verifyAwardBatch(tour, ids));
+}
