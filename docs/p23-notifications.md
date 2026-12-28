@@ -1,5 +1,13 @@
 # P23 · Operations Center notification worker
 
+### #93 · Optional private appointment notices
+
+Crew Center and Pickles default `OC_NOTICE_TRAINING_APPOINTMENTS_ENABLED` to off. The ordinary worker, signed service, managed calendar and notice admission and dispatch gates still apply. An approved rollout requires the paired contract. No command registration or public channel is needed.
+
+Pickles offers `training-appointment-dm-v1` only after the signed service advertises `X-OC-Training-Appointments`. Each eligible participant receives a separate direct message. The current Discord link, guild membership, exact DM room and delivery deadline must still match. The worker never redirects to an instructor thread or public destination, and never pings users or roles. Meeting instructions appear only in approved private messages. Keep them out of logs and test artifacts.
+
+For a lost send response, check only the bot marker in the same recipient's original DM room. A missing or ambiguous match never triggers another post. An unavailable DM leaves the booking intact in Training Center. Pause with the appointment switch on both sides, allow active sends to settle and retain the delivery ledger. Unrelated private assignments and existing training thread notices continue independently.
+
 `main` includes the deployed baseline `676187a741d3d2398ad2877d9caf19d971a624c9` by fast-forward. The original R06B source remains reachable from both shared bot branches. [Exact R06B source](https://github.com/JustSeanC/vUSCG-Bot/commit/676187a741d3d2398ad2877d9caf19d971a624c9) The existing native bridge, manual filing, pending PIREP review, training and role synchronization use their original paths.
 
 The existing bot can use a dedicated signed HTTP scope for Crew Center communications. Configure `OC_NOTICE_WORKER_ENABLED`, `OC_NOTICE_ORIGIN`, `OC_NOTICE_ENVIRONMENT` and a dedicated `OC_NOTICE_SERVICE_SECRET` through the existing protected deployment mechanism during a separately authorized rollout. Use the installed guild identity from `GUILD_ID`. The worker is off by default. The PHP service also has separate settings for source admission and dispatch. Use distinct service credentials, origins and guilds for the isolated test and live environments. A standard development push does not deploy or start the bot.

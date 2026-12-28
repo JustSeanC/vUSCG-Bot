@@ -1,0 +1,150 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { ChannelType, Collection } = require('discord.js');
+const { createNoticeBridge, leaseNotices, createDiscordNotices, dispatchNotice } = require('../utils/operationsNotices');
+
+const capability = 'training-appointment-dm-v1';
+const guild = '991000000000000001';
+const author = '991000000000000002';
+const recipient = '991000000000000003';
+const thread = '991000000000000004';
+const sent = '991000000000000005';
+const marker = 'OC-' + 'a'.repeat(24);
+const job = { id: '86', lease: '00000000-0000-4000-8000-000000000086', kind: 'training-appointment',
+  audience: 'individual', target: { method: 'dm' }, pilot: '91001', marker, reconcile: false, discordThread: null,
+  discordTarget: null, forumThread: null };
+const message = process.env.OC_P93_SYNTHETIC_EMBED ? JSON.parse(process.env.OC_P93_SYNTHETIC_EMBED) :
+  { content: '', mentions: { users: [], roles: [] }, embed: { title: 'Training · Session in one hour',
+    description: '<t:1981857600:F> · Open Training Center → Calendar for details.', footer: { text: marker },
+    fields: [{ name: 'Session instructions', value: 'Synthetic room' }] } };
+
+function service(settings = {}) {
+  const requests = [];
+  let lease = [];
+  const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64), guild,
+    environment: 'internal', ...settings, fetchImpl: async (url, options) => {
+      requests.push({ path: url.pathname, data: JSON.parse(options.body).data });
+      const headers = { 'X-OC-Training-Appointments': capability, 'X-OC-Ferry-Pins': 'ferry-message-pin-v1',
+        'X-OC-Notice-Recovery': 'notice-recovery-v1' };
+      return { ok: true, headers: { get: key => headers[key] }, json: async () => ({ deliveries: lease }) };
+    } });
+  return { requests, bridge, next: jobs => { lease = jobs; } };
+}
+
+test('legacy workers and unadvertised services cannot negotiate appointment DMs', async () => {
+  const old = service();
+  await leaseNotices(old.bridge);
+  await leaseNotices(old.bridge);
+  assert.equal(old.bridge.appointmentsAvailable(), false);
+  assert.ok(old.requests.every(request => !request.data.capabilities.includes(capability)));
+  old.next([job]);
+  await assert.rejects(leaseNotices(old.bridge), /Invalid notice lease/);
+  const current = service({ trainingAppointments: 'true', ferryPins: 'true' });
+  await assert.rejects(current.bridge('lease', { capabilities: [capability] }), /not advertised/);
+  await leaseNotices(current.bridge);
+  current.next([job]);
+  assert.deepEqual(await leaseNotices(current.bridge), { deliveries: [job] });
+  assert.ok(current.requests.at(-1).path.endsWith('/pin-lease'));
+  assert.ok(current.requests.at(-1).data.capabilities.includes(capability));
+  current.next([{ ...job, audience: 'public' }]);
+  await assert.rejects(leaseNotices(current.bridge), /Invalid notice lease/);
+  assert.equal(current.bridge.appointmentsAvailable(), false);
+});
+
+function scenario() {
+  const state = { linked: recipient, posts: [], reads: 0, settles: [], begins: [], opens: 0 };
+  const dm = { type: ChannelType.DM, id: thread, recipientId: recipient, messages: {
+    fetch: async () => { state.reads++; return new Collection(state.posts.map(entry => [entry.id, entry])); },
+  } };
+  const db = { query: async (_, [pilot]) => {
+    assert.equal(pilot, job.pilot);
+    return [[{ id: state.linked }]];
+  } };
+  const client = { user: { id: author }, users: { createDM: async id => {
+    assert.equal(id, recipient);
+    state.opens++;
+    return dm;
+  } } };
+  const server = { id: guild, members: { fetch: async ({ user, force }) => {
+    assert.equal(force, true);
+    return { id: user };
+  } } };
+  const rest = { post: async (path, { body }) => {
+    assert.equal(path, '/channels/' + thread + '/messages');
+    if (state.closed) throw { status: 403, code: 50007 };
+    const reply = { ...body, id: sent, author: { id: author }, channel_id: thread };
+    state.posts.push(reply);
+    if (state.lost) throw Error('lost response');
+    return reply;
+  } };
+  const discord = createDiscordNotices(client, db, server, { rest });
+  const permit = { state: 'sending', tag: null, expiresUtc: Math.floor(Date.now() / 1000) + 30,
+    message: structuredClone(message) };
+  const bridge = async (action, command) => {
+    if (action === 'begin') {
+      state.begins.push(command);
+      state.change?.();
+      return permit;
+    }
+    assert.equal(action, 'settle');
+    state.settles.push(command.receipt);
+    if (state.settles.length === 1) throw Error('lost receipt');
+    return command.receipt;
+  };
+  const deliver = (change = {}) => dispatchNotice(bridge, discord, { ...job, ...change });
+  return { state, dm, permit, deliver };
+}
+
+test('uses the exact linked DM and one idempotent receipt, with no pings', async () => {
+  const { state, deliver } = scenario();
+  assert.deepEqual(await deliver(), { status: 'delivered', message: sent, thread });
+  assert.deepEqual(state.begins, [{ id: job.id, lease: job.lease, recipient, thread }]);
+  assert.equal(state.posts.length, 1);
+  assert.deepEqual(state.posts[0].allowed_mentions, { parse: [], users: [], roles: [], replied_user: false });
+  assert.equal(state.posts[0].enforce_nonce, true);
+  assert.equal(state.posts[0].content, '');
+  assert.deepEqual(state.posts[0].embeds, [message.embed]);
+  assert.equal(state.settles.length, 2);
+  assert.deepEqual(state.settles[0], state.settles[1]);
+});
+
+test('no public, thread, role, account change, expired or closed-DM fallback', async () => {
+  for (const invalid of [{ audience: 'public' }, { target: { method: 'training' } }, { target: { method: 'dm', id: thread } },
+    { forumThread: thread }, { replacement: true }, { reconcile: true }, { pilot: '' }, { edit: {} }]) {
+    const { state, deliver } = scenario();
+    await deliver(invalid);
+    assert.equal(state.opens, 0);
+    assert.equal(state.posts.length, 0);
+  }
+  for (const alter of [
+    ({ state }) => { state.change = () => { state.linked = author; }; },
+    ({ state, dm }) => { state.change = () => { dm.recipientId = author; }; },
+    ({ state }) => { state.closed = true; },
+    ({ permit }) => { permit.expiresUtc = 1; },
+    ({ permit }) => { delete permit.expiresUtc; },
+    ({ permit }) => { permit.message.mentions.users = [recipient]; permit.message.content = '<@' + recipient + '>'; },
+    ({ permit }) => { permit.message.embed.fields[0].value = '@everyone'; },
+    ({ permit }) => { permit.message.embed.footer.text = 'x · ' + marker; },
+    ({ permit }) => { permit.message.embed.url = 'https://fixture.invalid'; },
+  ]) {
+    const fixture = scenario();
+    alter(fixture);
+    assert.equal((await fixture.deliver()).status, 'failed');
+    assert.equal(fixture.state.posts.length, 0);
+  }
+});
+
+test('ambiguous outcomes inspect only the original private room and never post again', async () => {
+  const { state, deliver } = scenario();
+  state.lost = true;
+  assert.deepEqual(await deliver(), { status: 'ambiguous', failure: 'uncertain_send' });
+  const inspection = { reconcile: true, discordThread: thread, discordTarget: recipient };
+  assert.equal((await deliver({ ...inspection, discordThread: sent })).status, 'ambiguous');
+  assert.equal((await deliver({ ...inspection, discordTarget: author })).status, 'ambiguous');
+  assert.equal(state.reads, 0);
+  assert.deepEqual(await deliver(inspection), { status: 'delivered', message: sent, thread });
+  state.posts[0].author.id = recipient;
+  assert.equal((await deliver(inspection)).status, 'ambiguous');
+  assert.equal(state.posts.length, 1);
+  assert.equal(state.begins.length, 1);
+});
