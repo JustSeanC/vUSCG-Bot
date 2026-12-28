@@ -184,6 +184,23 @@ for (const program of ['rw', 'fw', 'stage-zero', 'dlq', 'hitron', 'blackjack', '
   });
 }
 
+test('the first lesson belongs only to the No choice, even after switching and retrying Yes', async t => {
+  const summary = 'First lesson when ready · Circuits.';
+  let writes = 0;
+  const h = harness(t, { program: 'rw', lookup: { canEnroll: true, choices: [], summary },
+    steps: ['No', 'Yes', 'Confirm enrollment', 'Retry same decision'],
+    route: data => { if (data.action === 'enrollment' && ++writes === 1) return deny(503); } });
+  await manage(h.root);
+  const [initial, ready, fundamentals, retry] = h.log.edits.map(edit => edit.embeds[0].description);
+  assert.doesNotMatch(initial, /Circuits/);
+  assert.match(initial, /Stage Zero/);
+  assert.equal(ready, summary);
+  assert.match(fundamentals, /Stage Zero CFI/);
+  assert.doesNotMatch(fundamentals, /Circuits/);
+  assert.equal(retry, fundamentals);
+  assert.deepEqual(h.log.calls.slice(1).map(call => call.stageZero), ['yes', 'yes']);
+});
+
 test('enrollment changes its answer before confirmation and freezes the exact signed retry after uncertainty', async t => {
   let writes = 0;
   const h = harness(t, { lookup: { canEnroll: true }, steps: ['Yes', 'No', 'Confirm enrollment', 'Retry same decision'],

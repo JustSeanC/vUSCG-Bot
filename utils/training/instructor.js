@@ -126,8 +126,7 @@ async function decision(event, fields, record) {
   return null;
 }
 
-async function enroll(root, edit, record, lookup, first, deadline, note) {
-  if (note) first.addFields({ name: 'Private instructor note', value: safe(note) });
+async function enroll(root, edit, record, lookup, deadline, note) {
   let stageZero;
   let retry;
   try {
@@ -145,8 +144,16 @@ async function enroll(root, edit, record, lookup, first, deadline, note) {
       controls.push(row(button(confirm, retry ? 'Retry same decision' : 'Confirm enrollment', ButtonStyle.Primary)
         .setDisabled(!allowed.includes(confirm)), button(cancel, retry ? 'Close' : 'Cancel')));
       const stage = needsAnswer ? 'Stage Zero required?' + (stageZero ? (stageZero === 'yes' ? ' Yes' : ' No') : '') : '';
+      // The shared lookup describes the ordinary first lesson only.
+      let summary = lookup.summary;
+      if (needsAnswer && !stageZero) summary = 'Does this trainee need Stage Zero before starting the program?';
+      if (stageZero === 'yes') {
+        summary = 'Confirm to enroll and queue private instructions. If completion is not already verified, a Stage Zero CFI must arrange the first lesson.';
+      }
+      const preview = card(record, lookup.name, summary);
+      if (note) preview.addFields({ name: 'Private instructor note', value: safe(note) });
       const message = await edit([retry && uncertain, stage || 'Review this enrollment.'].filter(Boolean).join('\n'),
-        first, controls);
+        preview, controls);
       const click = await collect(root, message, deadline, allowed, needsAnswer && !retry ? select : null);
       await acknowledge(click, 'deferUpdate');
       if (click.customId === cancel) return await edit(retry ? uncertain : 'Cancelled without changes.');
@@ -178,8 +185,8 @@ async function manage(root, entry = null) {
     const record = target(root.options, entry);
     const lookup = await managed.instructorRequest(root, { action: 'lookup', ...record });
     verify(lookup, record);
+    if (lookup.canEnroll) return await enroll(root, edit, record, lookup, deadline, entry?.note);
     const first = card(record, lookup.name, lookup.summary);
-    if (lookup.canEnroll) return await enroll(root, edit, record, lookup, first, deadline, entry?.note);
     if (entry) return await edit('No enrollment made. Check the current record in /training manage.', first);
     if (!lookup.choices.length) return await edit(null, first);
     const select = opaque();

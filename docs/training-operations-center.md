@@ -157,7 +157,7 @@ The menu uses the seven public disciplines, independent of active requests or un
 
 Staff use `/training manage` in the configured guild. Enter the public pilot number without the C and choose **Program**. The reply is visible only to you.
 
-**New enrollment.** Check the pilot and program. For Rotary Wing or Fixed Wing, select **Yes** or **No** in the **Stage Zero required?** menu. There is no default. Choose **Confirm enrollment** once. For specialty programs and Stage Zero itself there is no extra question. Crew Center checks prerequisites, authority and availability for the individual trainee. The menu lists program names without granting access. If the result is uncertain, **Retry same decision** keeps the original program, choice and record version.
+**New enrollment.** Check the pilot and program. For Rotary Wing or Fixed Wing, select **Yes** or **No** in the **Stage Zero required?** menu. There is no default. **Yes** directs you to a Stage Zero CFI when prior completion is unverified. **No** shows the regular lesson or the reason it must wait. Choose **Confirm enrollment** once. For specialty programs and Stage Zero itself there is no extra question. Crew Center checks prerequisites, authority and availability for the individual trainee. The menu lists program names without granting access. If the result is uncertain, **Retry same decision** keeps the original program, choice and record version.
 
 **Current trainee.** Add `pirep_id` to select a specific original flight.
 
