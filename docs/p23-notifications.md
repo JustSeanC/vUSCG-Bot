@@ -1,5 +1,11 @@
 # P23 · Operations Center notification worker
 
+### #93 · Private exam reminders
+
+Keep `OC_NOTICE_TRAINING_EXAM_LIMITS_ENABLED` off on both Crew Center and Pickles. The current assessment service is isolated. In a disposable paired rehearsal, enable both ends plus the existing managed assessments and notification admission and dispatch gates. The signed service advertises `X-OC-Training-Exam-Limits` and the matching worker opts into `training-exam-limit-dm-v1` separately from the calendar.
+
+When a new required exam grade reaches the configured attempt limit, Pickles can send the trainee and their assigned instructor separate fixed prompts. Neither contains names, marks, questions, remarks, instructions or member links. Open Training Center → Assessments to act. No alternate recipient or thread is used. A changed assignment, appeal, extra attempt, disconnected account or expired notice stops the affected send. The deadline is 24 hours. If Discord is unavailable, the grade and instructor workflow remain in Crew Center. For an uncertain send, reconcile the original marker and DM only. Pause with the exam switch on both ends and keep all receipts. No retrospective generation or automated qualification follows.
+
 ### #93 · Optional private appointment notices
 
 Crew Center and Pickles default `OC_NOTICE_TRAINING_APPOINTMENTS_ENABLED` to off. The ordinary worker, signed service, managed calendar and notice admission and dispatch gates still apply. An approved rollout requires the paired contract. No command registration or public channel is needed.

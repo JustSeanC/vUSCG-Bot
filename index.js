@@ -177,6 +177,7 @@ client.once('ready', () => {
     enabled: process.env.OC_NOTICE_WORKER_ENABLED,
     ferryPins: process.env.OC_NOTICE_FERRY_PINS_ENABLED,
     trainingAppointments: process.env.OC_NOTICE_TRAINING_APPOINTMENTS_ENABLED,
+    trainingExamLimits: process.env.OC_NOTICE_TRAINING_EXAM_LIMITS_ENABLED,
     ferryPinCleanup: process.env.OC_NOTICE_FERRY_PIN_CLEANUP_ENABLED,
     origin: process.env.OC_NOTICE_ORIGIN,
     secret: process.env.OC_NOTICE_SERVICE_SECRET,
