@@ -229,6 +229,65 @@ test('staff discover the action privately only while enabled', async t => {
   assert.doesNotMatch(await rendered(true), /training manage/);
 });
 
+test('/training enroll uses the same one-confirmation Fixed Wing review and preserves private instructions exactly once', async t => {
+  const h = harness(t, { program: 'fw', steps: ['No', 'Confirm enrollment', 'Retry same decision'],
+    lookup: { choices: [], canEnroll: true }, route: data => {
+      if (data.action === 'enrollment' && !lost) { lost = true; throw new Error('Lost receipt'); }
+    } });
+  let lost = false;
+  const command = definition();
+  const now = Date.now() + 5000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(managed, 'enrollmentRoute', async () => 'review');
+  h.root.options.getSubcommand = () => 'enroll';
+  h.root.options.getBoolean = () => null;
+  const note = 'Bring the lesson checklist.';
+  h.root.options.getString = key => ({ track: 'fw', note })[key];
+  const db = { execute: async sql => {
+    if (sql.startsWith('SELECT CAST')) return [[{ id: 4, pilot_id: 123 }]];
+    if (sql.startsWith('SELECT program_id')) return [[{ program_id: 'fw', name: 'Fixed Wing' }]];
+    if (sql.startsWith('SELECT e.*')) return [[]];
+    throw new Error('Unexpected legacy write');
+  } };
+  await command.execute({ interaction: h.root, db });
+  assert.equal(h.log.acks[0], MessageFlags.Ephemeral);
+  assert.deepEqual(h.actions(), ['lookup', 'enrollment', 'enrollment']);
+  assert.ok(!('note' in h.log.calls[0]));
+  assert.equal(h.log.edits[0].embeds[0].fields.at(-1).value, note);
+  for (const call of h.log.calls.slice(1)) {
+    assert.equal(call.pilot, original.pilot);
+    assert.equal(call.program, 'fw');
+    assert.equal(call.stageZero, 'no');
+    assert.equal(call.stamp, stamp);
+    assert.equal(call.note, note);
+  }
+  assert.equal(h.last().embeds[0].description, 'Recorded once.');
+});
+
+test('new enrollment never switches to another action when the eligibility record changes', async t => {
+  const h = harness(t, { program: 'dlq', lookup: { canEnroll: false, summary: 'Mission Ready required.' } });
+  await manage(h.root, { program: 'dlq' });
+  assert.deepEqual(h.actions(), ['lookup']);
+  assert.deepEqual(h.last().components, []);
+  assert.match(h.last().content, /No enrollment made/);
+  assert.match(h.last().embeds[0].description, /Mission Ready required/);
+});
+
+test('ordinary flight outcomes use direct private buttons and preserve the exact selected review', async t => {
+  const selected = { ...choice, id: 'evaluate-needs-training', label: 'Needs more training' };
+  const h = harness(t, { selected, steps: [selected.label, 'Confirm'], lookup: { choices: [
+    { ...choice, id: 'evaluate-passed', label: 'Pass lesson' }, selected,
+    { ...choice, id: 'evaluate-in-progress', label: 'Keep in progress' },
+  ] } });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
+  const controls = h.log.edits[0].components[0].components;
+  assert.deepEqual(controls.map(c => c.label), ['Pass lesson', selected.label, 'Keep in progress', 'Close']);
+  assert.equal(h.log.calls[1].choice, selected.id);
+  assert.equal(h.log.edits[1].embeds[0].title, selected.label);
+  assert.equal(h.log.modals.length, 0);
+});
+
 test('multiple choices use a private indexed menu', async t => {
   const h = harness(t, { lookup: { choices: [choice, { ...choice, id: 'start-fundamentals', label: 'Enroll · Require Stage Zero' }] } });
   await manage(h.root);

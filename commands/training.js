@@ -175,6 +175,13 @@ async function managedEnrollment(ctx, pilotId, action, program, route) {
   const reason = action === 'reopen' ? text(options.getString('reason'), 'Reopening reason', true) : null;
   if (action === 'reopen' && !completionEvent) throw new TrainingError('This enrollment has no recorded completion to reopen.');
   if (action === 'enroll' && completionEvent) throw new TrainingError('This enrollment is completed. Use /training reopen if the trainee needs to return to training.');
+  if (action === 'enroll' && !enrollment && managed.instructorEnabled() &&
+      instructor.programs.some(entry => entry.value === program)) {
+    if (repeat) throw new TrainingError('Repeat applies only to an active enrollment. Start this enrollment without repeat.');
+    // Use the same private Stage Zero choice, admission checks and signed receipt
+    // as /training manage. Never fall back to a legacy write after a failed review.
+    return instructor.manage(interaction, { program, note });
+  }
   managed.requireEntryReview(route, action, enrollment);
   if (action === 'pause' && (options.getBoolean('repeat') || options.getString('note'))) {
     throw new TrainingError('Pause requests cannot send instructional notes.');

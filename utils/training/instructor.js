@@ -24,10 +24,10 @@ const row = (...controls) => new ActionRowBuilder().addComponents(controls);
 const button = (id, label, style = ButtonStyle.Secondary) =>
   new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 
-function target(options) {
+function target(options, entry) {
   const pilot = 'C' + pilotNumber(options.getInteger('pilot_id'));
-  const program = options.getString('program')?.trim().toLowerCase();
-  const report = options.getString('pirep_id')?.trim();
+  const program = entry ? entry.program : options.getString('program')?.trim().toLowerCase();
+  const report = entry ? null : options.getString('pirep_id')?.trim();
   if (pilot.length > 11 || !programs.some(entry => entry.value === program) ||
       (report != null && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(report))) {
     throw new TrainingError('Enter a public pilot number and choose a program. For a flight, enter only its original report ID.');
@@ -126,7 +126,8 @@ async function decision(event, fields, record) {
   return null;
 }
 
-async function enroll(root, edit, record, lookup, first, deadline) {
+async function enroll(root, edit, record, lookup, first, deadline, note) {
+  if (note) first.addFields({ name: 'Private instructor note', value: safe(note) });
   let stageZero;
   let retry;
   try {
@@ -155,7 +156,8 @@ async function enroll(root, edit, record, lookup, first, deadline) {
         continue;
       }
       remaining(deadline);
-      const fields = retry || { action: 'enrollment', ...record, stamp: lookup.stamp, ...(needsAnswer && { stageZero }) };
+      const fields = retry || { action: 'enrollment', ...record, stamp: lookup.stamp,
+        ...(needsAnswer && { stageZero }), ...(note && { note }) };
       const receipt = await decision(click, fields, record);
       retry = fields;
       if (receipt) return await edit(null, receipt);
@@ -166,32 +168,37 @@ async function enroll(root, edit, record, lookup, first, deadline) {
   }
 }
 
-async function manage(root) {
+async function manage(root, entry = null) {
   const deadline = Date.now() + 10 * 60_000;
   const edit = (content, embed, components = []) => root.editReply({
     content, embeds: embed ? [embed] : [], components, allowedMentions: noMentions,
   });
   let pending = false;
   try {
-    const record = target(root.options);
+    const record = target(root.options, entry);
     const lookup = await managed.instructorRequest(root, { action: 'lookup', ...record });
     verify(lookup, record);
     const first = card(record, lookup.name, lookup.summary);
-    if (lookup.canEnroll) return await enroll(root, edit, record, lookup, first, deadline);
+    if (lookup.canEnroll) return await enroll(root, edit, record, lookup, first, deadline, entry?.note);
+    if (entry) return await edit('No enrollment made. Check the current record in /training manage.', first);
     if (!lookup.choices.length) return await edit(null, first);
     const select = opaque();
     const close = opaque();
-    const single = lookup.choices.length === 1 && lookup.choices[0].label.length <= 80;
-    const actions = single ? [row(button(select, lookup.choices[0].label, ButtonStyle.Primary), button(close, 'Close'))] :
+    const options = lookup.choices;
+    const direct = options.length === 1 && options[0].label.length <= 80 ||
+      options.length <= 3 && options.every(option => option.id.startsWith('evaluate-') && option.label.length <= 32);
+    const ids = direct ? options.map(opaque) : [];
+    const actions = direct ? [row(...options.map(({ label }, index) =>
+      button(ids[index], label, options.length === 1 ? ButtonStyle.Primary : ButtonStyle.Secondary)), button(close, 'Close'))] :
       [row(new StringSelectMenuBuilder().setCustomId(select).setPlaceholder('Choose an action to review')
         .addOptions(lookup.choices.map(({ label }, index) => ({ label, value: String(index) })))), row(button(close, 'Close'))];
     const initial = await edit('Only you can see this review. Nothing changes until you confirm.', first, actions);
-    const click = await collect(root, initial, deadline, single ? [select, close] : [close], single ? null : select);
+    const click = await collect(root, initial, deadline, [...ids, close], direct ? null : select);
     if (click.customId === close) {
       await acknowledge(click, 'deferUpdate');
       return await edit('Closed without changes.');
     }
-    const choice = single ? lookup.choices[0] :
+    const choice = direct ? options[ids.indexOf(click.customId)] :
       click.values?.length === 1 && /^(?:[0-9]|1[0-9])$/.test(click.values[0]) && lookup.choices[click.values[0]];
     if (!choice) throw new TrainingError(invalid);
     let input = { event: click, values: {} };
