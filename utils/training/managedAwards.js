@@ -4,26 +4,29 @@ const { managedAwardsEnabled, configuredBridge } = require('./managed');
 const { TrainingError, snowflake, recordId } = require('./validation');
 const { getProgram, enrollment } = require('./service');
 const { preview, commitChange } = require('./qualifications');
+const { qualificationForProgram } = require('./programPolicy');
 
 const fields = ['requestId', 'actorId', 'actorPilot', 'actorDiscord', 'pilotId', 'pilotNumber', 'pilotDiscord',
   'program', 'qualification', 'date', 'version', 'prior', 'digest', 'expires'];
 
 function requireReview(valid) {
-  if (!valid) throw new TrainingError('The Mission Rated review is no longer verifiable. Check the current training record.');
+  if (!valid) throw new TrainingError('The qualification review is no longer verifiable. Check the current training record.');
 }
 
 function checkJob(job) {
   const now = Math.floor(Date.now() / 1000);
+  const award = qualificationForProgram(job?.program);
   requireReview(job && Object.keys(job).length === fields.length && fields.every(key => Object.hasOwn(job, key)) &&
     typeof job.requestId === 'string' && /^oc[a-f0-9]{18}$/.test(job.requestId) &&
     typeof job.digest === 'string' && /^[a-f0-9]{64}$/.test(job.digest) &&
     Number.isSafeInteger(job.expires) && job.expires > now && job.expires <= now + 300 &&
-    job.date === new Date().toISOString().slice(0, 10) && job.qualification === 'mr' && ['rw', 'fw'].includes(job.program) &&
+    job.date === new Date().toISOString().slice(0, 10) && award && job.qualification === award.id &&
     typeof job.version === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6}$/.test(job.version) &&
     [job.actorId, job.actorPilot, job.pilotId, job.pilotNumber].every(id => Number.isSafeInteger(id) && id > 0) &&
     job.actorId !== job.pilotId && job.actorPilot !== job.pilotNumber &&
     snowflake(job.actorDiscord) !== snowflake(job.pilotDiscord));
   if (job.prior !== null) recordId(job.prior);
+  return award;
 }
 
 async function reviewer(client, guildId, job) {
@@ -54,11 +57,13 @@ async function runManagedAward(client, db, guildId, bridge) {
   bridge ??= configuredBridge();
   const { job } = await bridge('award', { guildId, action: 'poll' });
   if (job === null) return;
-  checkJob(job);
+  const award = checkJob(job);
   const actor = { id: String(job.actorId), pilotId: String(job.actorPilot), discordId: job.actorDiscord };
-  const change = await preview(db, { pilotId: job.pilotNumber, action: 'grant', program: job.program,
-    qualification: 'mr', date: job.date });
-  requireReview(change.pilot.id === String(job.pilotId) && change.graduateDiscordId === job.pilotDiscord);
+  // The enrollment always has a program. Only MR graduation has a track scope and graduation DM.
+  const change = await preview(db, { pilotId: job.pilotNumber, action: 'grant', program: award.scope,
+    qualification: award.id, date: job.date });
+  requireReview(change.pilot.id === String(job.pilotId) &&
+    change.graduateDiscordId === (award.id === 'mr' ? job.pilotDiscord : null));
   // Keep the human-reviewed predecessor. The transaction checks this after looking for an exact replay.
   change.expectedEventId = job.prior;
   return commitChange(db, change, actor, {
@@ -91,7 +96,7 @@ function startManagedAwards(client, db, guildId) {
       await runManagedAward(client, db, guildId);
     } catch (error) {
       // No local retries or acknowledgement. Crew Center reconciles the exact native receipt.
-      logFailure('Reviewed Mission Rated decision could not be confirmed.', error);
+      logFailure('Reviewed qualification decision could not be confirmed.', error);
     } finally {
       running = false;
     }

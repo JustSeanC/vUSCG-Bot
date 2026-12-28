@@ -1668,13 +1668,13 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal(qualification.grants, 0);
   });
 
-  await t.test('a reviewed managed MR grant rechecks its exact enrollment and commits one native graduation', async subtest => {
+  await t.test('reviewed managed MR and specialty decisions complete only the matching enrollment once', async subtest => {
     const { runManagedAward } = require('../utils/training/managedAwards');
     const guildId = '110000000000000008';
     const instructor = '110000000000000009';
     const settings = { OC_TRAINING_MANAGED_BRIDGE_ENABLED: 'true', OC_TRAINING_INSTRUCTOR_ACTIONS: 'true',
       OC_TRAINING_MANAGED_AWARDS: 'true', COMMAND_STAFF_ROLE_ID: '110000000000000010',
-      INSTRUCTOR_PILOT_ROLE_ID: instructor, GUILD_ID: guildId };
+      INSTRUCTOR_PILOT_ROLE_ID: instructor, GUILD_ID: guildId, VUSCG_VIP_AWARD_OUTBOX_ENABLED: 'false' };
     for (const [key, value] of Object.entries(settings)) {
       const old = process.env[key];
       subtest.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
@@ -1702,6 +1702,15 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
       verifies++;
       return { job: proof };
     });
+    // A legacy specialty enrollment can predate the MR requirement. It must never substitute for MR.
+    const graduate = { ...job };
+    await training.setEnrollment(db, { ...identity, programId: 'dlq', active: true });
+    Object.assign(job, { program: 'dlq', qualification: 'dlq', requestId: 'oc000000000000000010' });
+    job.version = (await read()).version;
+    await assert.rejects(run(), /Mission Ready/);
+    assert.equal(await qualifications.state(db, job.pilotId, 'dlq', ''), undefined);
+    assert.equal((await read()).active, 1);
+    Object.assign(job, graduate);
     await assert.rejects(run(), /no longer verifiable/);
     await training.setEnrollment(db, { ...identity, active: true });
     await assert.rejects(run(), /no longer verifiable/);
@@ -1726,6 +1735,33 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.deepEqual(events, [{ interaction_id: job.requestId, reviewer_role: 'instructor_pilot' }]);
     const [delivery] = await db.execute('SELECT target FROM vuscg_training_qualification_sync WHERE event_id=?', [results[0].id]);
     assert.deepEqual(delivery.map(row => row.target).sort(), ['award', 'graduation', 'type_rating']);
+
+    for (const [index, program] of ['dlq', 'hitron', 'blackjack', 'mq9', 'vip'].entries()) {
+      if (program !== 'dlq') await training.setEnrollment(db, { ...identity, programId: program, active: true });
+      Object.assign(job, { program, qualification: program, requestId: 'oc00000000000000002' + index });
+      job.version = (await read()).version;
+      await assert.rejects(run({ ...job, program: 'fw' }), /no longer verifiable/);
+      assert.equal(await qualifications.state(db, job.pilotId, program, ''), undefined);
+      assert.equal((await read()).active, 1);
+      const pair = await Promise.all([run(), run()]);
+      assert.equal(pair[0].id, pair[1].id);
+      assert.deepEqual(pair.map(result => result.created).sort(), [false, true]);
+      const eventId = pair[0].id;
+      const enrollment = await read();
+      assert.equal(enrollment.active, 0);
+      assert.equal(enrollment.completion_qualification_event_id, eventId);
+      assert.equal((await qualifications.state(db, job.pilotId, program, '')).last_event_id, eventId);
+      assert.equal(await qualifications.state(db, job.pilotId, program, program), undefined);
+      const [events] = await db.execute('SELECT qualification_id, program_id, graduate_discord_id FROM vuscg_training_qualification_events WHERE interaction_id=?', [job.requestId]);
+      assert.deepEqual(events, [{ qualification_id: program, program_id: '', graduate_discord_id: null }]);
+      const [targets] = await db.execute('SELECT target FROM vuscg_training_qualification_sync WHERE event_id=?', [eventId]);
+      const expected = program === 'vip' ? [] : ['blackjack', 'mq9'].includes(program) ? ['award', 'type_rating'] : ['award'];
+      assert.deepEqual(targets.map(row => row.target).sort(), expected);
+    }
+    // Reusing a valid specialty receipt for a different specialty is never an acknowledgement.
+    Object.assign(job, { program: 'dlq', qualification: 'dlq' });
+    await assert.rejects(run(), /different qualification change/);
+    assert.equal((await qualifications.state(db, job.pilotId, 'mr', 'rw')).last_event_id, results[0].id);
   });
 
 });

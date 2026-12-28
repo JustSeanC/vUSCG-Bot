@@ -189,12 +189,19 @@ The bot fetches current guild membership and roles for each managed command. Sta
 
 Private request notifications are independently controlled by the existing P23 worker and Crew Center's managed-notice settings. The one initial notice uses the pilot's verified private training thread and the approved Instructor Pilot role (1186042519029555330). A missing link, thread, current member or mention permission leaves the request available in Crew Center. Verify the installed role, training parent, private thread access and role approval in the Crew Center destination catalog before enabling delivery. There is no alternate destination for these requests.
 
-## Managed Mission Ready decisions
+## Managed qualification decisions
 
-After the final flight, review the trainee and choose the separate MR decision in the same application. The decision must be confirmed by an authorized reviewer for a different pilot. A pass alone cannot grant a qualification. A pending decision means eligibility and delivery are still being checked. Refresh the record. If it remains pending after five minutes, inspect the qualification history before making another decision.
+After the final flight, review the trainee and choose the separate qualification decision in the same application. An authorized reviewer must confirm the decision for a different pilot. A pass alone cannot grant a qualification. If the decision remains pending after five minutes, refresh the record and inspect qualification history before retrying.
 
-Keep `OC_TRAINING_MANAGED_AWARDS=false` until the matching Crew Center service and worker have been qualified and activated together. The worker also requires the managed bridge and instructor actions flags, the correct guild and distinct Command Staff and Instructor Pilot roles. Only those two live Discord roles can authorize MR grants, in addition to Crew Center's program-scoped review. No new Discord command or inbound bot listener is needed for the worker.
+Keep `OC_TRAINING_MANAGED_AWARDS=false` until the matching Crew Center service and worker have been qualified and activated together. The worker also requires the managed bridge and instructor actions flags, the correct guild and distinct Command Staff and Instructor Pilot roles. A reviewer needs one of those current Discord roles plus Crew Center authority for the exact program. No new Discord command or inbound bot listener is needed.
 
-The worker polls the signed `POST /api/oc/v1/service/training/award` endpoint for one explicitly confirmed RW or FW decision. It verifies the exact decision again under native locks. The existing qualification writer commits the event, active status, matching enrollment completion and delivery jobs together. The unique `oc`-prefixed receipt ties retries to the existing decision. Native award, rating, rank and Discord delivery still use their separate controls.
+The worker polls the signed `POST /api/oc/v1/service/training/award` endpoint for one human-confirmed decision and verifies that exact decision again under native locks. The existing qualification writer commits the event, active status, matching enrollment completion and eligible delivery jobs together. The unique `oc`-prefixed receipt ties retries to the existing decision.
+
+| Enrollment program | Qualification and delivery |
+| --- | --- |
+| RW or FW | MR for that track only. Retains the existing graduation workflow. |
+| DLQ, HITRON, Blackjack, MQ-9 or VIP | The matching organization-wide qualification only, with a fresh check for current RW or FW Mission Ready status. Only that specialty's enrollment closes. Existing rating targets and the separate VIP award delivery setting are preserved. No MR graduation or rank change. |
+
+The signed `program` identifies the enrollment. The signed `qualification` is `mr` for a track or the exact specialty program ID. The writer derives native scope from the existing program policy. It refuses Stage Zero, IP, unmapped awards, self-approval and mismatched scopes. Both pilot links are rechecked.
 
 To pause, disable managed awards on Crew Center and Pickles, then restart the single bot instance under the approved operating procedure. Keep committed events and receipts. Check any in-flight decision against its native event and enrollment before retrying. Do not grant again to fix a delivery problem. Exercise `test/managedAwards.test.js` and the disposable `test/trainingMysql.test.js` lane before rollout.

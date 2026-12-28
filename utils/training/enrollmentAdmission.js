@@ -72,4 +72,4 @@ async function requireEnrollmentAdmission(db, userId, programId) {
   throw new TrainingError(vipAdmissionRequired);
 }
 
-module.exports = { requireEnrollmentAdmission, vipAdmissionRequired };
+module.exports = { hasCurrentMissionReady, requireEnrollmentAdmission, vipAdmissionRequired };

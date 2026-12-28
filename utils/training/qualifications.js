@@ -3,6 +3,7 @@ const { first, transaction, findPilot, linkedPilot, linkedDiscordForPilot } = re
 const { TrainingError, code, trainingDate, text, snowflake } = require('./validation');
 const { completeFromGrant } = require('./enrollmentLifecycle');
 const { programForQualification } = require('./programPolicy');
+const { hasCurrentMissionReady } = require('./enrollmentAdmission');
 
 const instructorAwards = new Set(['mr', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip']);
 
@@ -129,9 +130,9 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
   // Crew Center decisions have their own namespace within the existing unique 20-byte receipt.
   // Ordinary Discord interactions must still be snowflakes.
   if (managedAward && (typeof requestId !== 'string' || !/^oc[a-f0-9]{18}$/.test(requestId) ||
-      change.action !== 'grant' || change.qualification !== 'mr' || !['rw', 'fw'].includes(change.program) ||
+      change.action !== 'grant' || !programForQualification(change.qualification, change.program) ||
       change.source || actor.id === change.pilot.id || policy === validateGrant)) {
-    throw new TrainingError('This decision is not a reviewed Mission Rated graduation.');
+    throw new TrainingError('This decision is not a reviewed program qualification.');
   }
   const id = managedAward ? requestId : snowflake(requestId);
   const importId = change.source?.candidate_id ?? null;
@@ -145,7 +146,10 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
       if (!await verifyIdentity(connection, actor)) {
         throw new TrainingError('Your linked pilot account changed.');
       }
-      await catalogEntry(connection, change.qualification, change.program, change.action, true);
+      const entry = await catalogEntry(connection, change.qualification, change.program, change.action, true);
+      if (managedAward && entry.scope !== (change.qualification === 'mr' ? 'program' : 'organization')) {
+        throw new TrainingError('The qualification scope changed. Check the program and review again.');
+      }
       await connection.execute(`INSERT INTO vuscg_training_qualification_status
         (user_id, qualification_id, program_id, active) VALUES (?, ?, ?, FALSE)
         ON DUPLICATE KEY UPDATE active = vuscg_training_qualification_status.active`, identity);
@@ -167,6 +171,9 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
       }
       if (prior.effective_date && prior.effective_date > change.date) {
         throw new TrainingError('The effective date cannot precede the latest event in this scope.');
+      }
+      if (managedAward && change.qualification !== 'mr' && !await hasCurrentMissionReady(connection, target.id)) {
+        throw new TrainingError('A current Rotary Wing or Fixed Wing Mission Ready qualification is required.');
       }
       if (active) await policy(connection, change);
       if (!importId && active && change.qualification === 'mr' &&

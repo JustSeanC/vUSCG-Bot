@@ -98,7 +98,7 @@ function harness(t, { selected = choice, lookup = {}, steps = ['choose', 'Confir
       if (override) return override;
       if (data.action === 'lookup') return reply({ ...original, program, name: 'Example @everyone', summary: 'Basic flight.',
         stamp, choices: [selected], ...lookup });
-      if (data.action === 'review') return reply({ ...original, label: selected.label, summary: 'Review this training decision.',
+      if (data.action === 'review') return reply({ ...original, program, label: selected.label, summary: 'Review this training decision.',
         review: String(++reviewNo).repeat(64) });
       return reply({ message: 'Recorded once.' });
     } });
@@ -245,6 +245,25 @@ test('a separate MR decision is confirmed only with the supplied eligibility sta
   assert.equal(h.log.calls[1].stamp, stamp);
   assert.equal(h.log.edits[1].embeds[0].title, 'Approve MR');
   assert.ok(!('choice' in h.log.calls.at(-1)));
+});
+
+test('a specialty decision shows the exact program and requires separate human confirmation', async t => {
+  const h = harness(t, { program: 'hitron', selected: { ...choice, id: 'grant-specialty', label: 'Grant HITRON' } });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
+  assert.equal(h.log.calls[1].choice, 'grant-specialty');
+  assert.equal(h.log.calls[1].program, 'hitron');
+  assert.equal(h.log.calls[1].stamp, stamp);
+  assert.equal(h.log.edits[1].embeds[0].title, 'Grant HITRON');
+  assert.ok(!('qualification' in h.log.calls.at(-1)));
+});
+
+test('a review returned for another program cannot be confirmed', async t => {
+  const selected = { ...choice, id: 'grant-specialty', label: 'Grant HITRON' };
+  const h = harness(t, { program: 'hitron', selected, route: ({ action }) => action === 'review' &&
+    reply({ ...original, label: selected.label, summary: 'Incorrect program.', review: 'b'.repeat(64) }) });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review']);
 });
 
 test('disabled at the last step, no confirm or alternate route', async t => {
