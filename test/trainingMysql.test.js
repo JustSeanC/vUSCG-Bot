@@ -73,17 +73,18 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
   if (mysql57) {
     await assert.rejects(requireTrainingIntegrity(db), /verified MySQL 5.7.44 migration path/);
     for (const file of ['005_training_pirep_link.sql', '006_training_qualifications.sql']) {
-      await assert.rejects(db.query(await phaseSql(file)), /VUSCG_STOP_WRONG_VERSION/);
+      // Windows MySQL normalizes the deliberate unknown-table guard name to lowercase.
+      await assert.rejects(db.query(await phaseSql(file)), /VUSCG_STOP_WRONG_VERSION/i);
     }
   } else {
-    await assert.rejects(db.query(await sql('migrations/mysql57/004_training_records.sql')), /VUSCG_STOP_WRONG_VERSION/);
+    await assert.rejects(db.query(await sql('migrations/mysql57/004_training_records.sql')), /VUSCG_STOP_WRONG_VERSION/i);
   }
   if (mysql57) {
     const uninitialized = await mysql.createConnection(options);
     try {
       const [[modes]] = await uninitialized.query('SELECT @@GLOBAL.sql_mode AS global_mode, @@SESSION.sql_mode AS session_mode');
       assert.deepEqual(modes, { global_mode: '', session_mode: '' }, 'Start the disposable 5.7.44 fixture with --sql-mode=');
-      await assert.rejects(uninitialized.query(await phaseSql('004_training_records.sql')), /VUSCG_STOP_WRONG_VERSION/);
+      await assert.rejects(uninitialized.query(await phaseSql('004_training_records.sql')), /VUSCG_STOP_WRONG_VERSION/i);
     } finally {
       await uninitialized.end();
     }
@@ -1665,6 +1666,66 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal(result.reports, 3);
     const [[qualification]] = await db.execute('SELECT COUNT(*) AS grants FROM vuscg_training_qualification_status WHERE user_id = 7450');
     assert.equal(qualification.grants, 0);
+  });
+
+  await t.test('a reviewed managed MR grant rechecks its exact enrollment and commits one native graduation', async subtest => {
+    const { runManagedAward } = require('../utils/training/managedAwards');
+    const guildId = '110000000000000008';
+    const instructor = '110000000000000009';
+    const settings = { OC_TRAINING_MANAGED_BRIDGE_ENABLED: 'true', OC_TRAINING_INSTRUCTOR_ACTIONS: 'true',
+      OC_TRAINING_MANAGED_AWARDS: 'true', COMMAND_STAFF_ROLE_ID: '110000000000000010',
+      INSTRUCTOR_PILOT_ROLE_ID: instructor, GUILD_ID: guildId };
+    for (const [key, value] of Object.entries(settings)) {
+      const old = process.env[key];
+      subtest.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+      process.env[key] = value;
+    }
+    const identity = { userId: '7451', programId: 'rw', actor };
+    const pilotDiscord = '230000000000007451';
+    await db.execute("INSERT INTO users (id,pilot_id,name) VALUES (7451,8451,'Managed graduate')");
+    await db.execute('INSERT INTO discord_links (discord_id,pilot_id) VALUES (?,8451)', [pilotDiscord]);
+    const guild = { id: guildId, members: { fetch: async ({ user, force }) => {
+      assert.equal(force, true);
+      return { id: user, guild: { id: guildId }, roles: { cache: new Set([instructor]) } };
+    } } };
+    const client = { guilds: { fetch: async () => guild } };
+    const job = { requestId: 'oc0123456789abcdef01', actorId: 30, actorPilot: 11, actorDiscord: actor.discordId,
+      pilotId: 7451, pilotNumber: 8451, pilotDiscord, program: 'rw', qualification: 'mr', prior: null,
+      date: new Date().toISOString().slice(0, 10), digest: 'e'.repeat(64), expires: Math.floor(Date.now() / 1000) + 240,
+      version: '2026-01-01 00:00:00.000000' };
+    const read = () => training.enrollment(db, job.pilotId, job.program);
+    let verifies = 0;
+    const run = (proof = job) => runManagedAward(client, db, guildId, async (operation, body) => {
+      assert.equal(operation, 'award');
+      if (body.action === 'poll') return { job: { ...job } };
+      assert.deepEqual(body, { guildId, action: 'verify', requestId: job.requestId, digest: job.digest });
+      verifies++;
+      return { job: proof };
+    });
+    await assert.rejects(run(), /no longer verifiable/);
+    await training.setEnrollment(db, { ...identity, active: true });
+    await assert.rejects(run(), /no longer verifiable/);
+    await training.setEnrollment(db, { ...identity, active: false });
+    job.version = (await read()).version;
+    await assert.rejects(run(), /no longer verifiable/);
+    assert.equal(verifies, 0);
+    await training.setEnrollment(db, { ...identity, active: true });
+    job.version = (await read()).version;
+    await assert.rejects(run({ ...job, digest: 'f'.repeat(64) }), /no longer verifiable/);
+    assert.equal(await qualifications.state(db, job.pilotId, 'mr', 'rw'), undefined);
+    assert.equal((await read()).active, 1);
+    const results = await Promise.all([run(), run()]);
+    assert.equal(results[0].id, results[1].id);
+    assert.deepEqual(results.map(result => result.created).sort(), [false, true]);
+    assert.equal((await run()).created, false);
+    assert.equal(verifies, 2);
+    const completed = await read();
+    assert.equal(completed.active, 0);
+    assert.equal(completed.completion_qualification_event_id, results[0].id);
+    const [events] = await db.execute('SELECT interaction_id, reviewer_role FROM vuscg_training_qualification_events WHERE user_id=7451');
+    assert.deepEqual(events, [{ interaction_id: job.requestId, reviewer_role: 'instructor_pilot' }]);
+    const [delivery] = await db.execute('SELECT target FROM vuscg_training_qualification_sync WHERE event_id=?', [results[0].id]);
+    assert.deepEqual(delivery.map(row => row.target).sort(), ['award', 'graduation', 'type_rating']);
   });
 
 });

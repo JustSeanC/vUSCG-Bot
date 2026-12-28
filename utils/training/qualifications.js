@@ -119,13 +119,21 @@ async function readReceipt(db, id, change, actor) {
   return { id: event.event_id, created: false };
 }
 
-async function commitChange(db, change, original, { requestId, authorizeActor, verifyIdentity, policy = validateGrant }) {
+async function commitChange(db, change, original, { requestId, authorizeActor, verifyIdentity, policy = validateGrant,
+  managedAward = false }) {
   const actor = await authorizeActor(change);
   checkChange(actor.role, change.action, change.qualification);
   if (actor.id !== original.id || actor.pilotId !== original.pilotId || actor.discordId !== original.discordId) {
     throw new TrainingError('Your linked pilot account changed. Run the command again.');
   }
-  const id = snowflake(requestId);
+  // Crew Center decisions have their own namespace within the existing unique 20-byte receipt.
+  // Ordinary Discord interactions must still be snowflakes.
+  if (managedAward && (typeof requestId !== 'string' || !/^oc[a-f0-9]{18}$/.test(requestId) ||
+      change.action !== 'grant' || change.qualification !== 'mr' || !['rw', 'fw'].includes(change.program) ||
+      change.source || actor.id === change.pilot.id || policy === validateGrant)) {
+    throw new TrainingError('This decision is not a reviewed Mission Rated graduation.');
+  }
+  const id = managedAward ? requestId : snowflake(requestId);
   const importId = change.source?.candidate_id ?? null;
   const identity = [change.pilot.id, change.qualification, change.program];
   try {
@@ -175,8 +183,11 @@ async function commitChange(db, change, original, { requestId, authorizeActor, v
         actor.pilotId, actor.discordId, actor.role, change.reason, id, importId, change.graduateDiscordId]);
       await connection.execute(`UPDATE vuscg_training_qualification_status SET active = ?, last_event_id = ?
         WHERE user_id = ? AND qualification_id = ? AND program_id = ?`, [active, eventId, ...identity]);
-      if (active) await completeFromGrant(connection, { userId: target.id, qualification: change.qualification,
-        program: change.program, qualificationEvent: eventId, actor });
+      if (active) {
+        const completed = await completeFromGrant(connection, { userId: target.id, qualification: change.qualification,
+          program: change.program, qualificationEvent: eventId, actor });
+        if (managedAward && !completed) throw new TrainingError('The reviewed enrollment could not be completed.');
+      }
       if (!importId && (change.qualification !== 'vip' || vipAwardOutboxEnabled())) {
         const targets = ['award'];
         if (change.qualification === 'ip') targets.push('ip_role');

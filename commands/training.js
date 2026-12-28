@@ -3,6 +3,7 @@ const { MessageFlags, EmbedBuilder, SlashCommandBuilder } = require('discord.js'
 const service = require('../utils/training/service');
 const { instruction } = require('../utils/training/instructions');
 const managed = require('../utils/training/managed');
+const instructor = require('../utils/training/instructor');
 const { instructorProgram } = require('../utils/training/programPolicy');
 const { instructionGroup, commitInstruction } = require('../utils/training/operations');
 const { tryInstructionDelivery, deliverySummary } = require('../utils/training/instructionDelivery');
@@ -84,6 +85,17 @@ const definition = new SlashCommandBuilder()
   .addSubcommand(sub => dateOptions(sub.setName('stats').setDescription('Staff: view training and qualification statistics')))
   .addSubcommand(sub => dateOptions(sub.setName('instructors').setDescription('Staff: view verified instructor activity'))
     .addIntegerOption(pageOption));
+
+if (managed.instructorEnabled()) {
+  definition.addSubcommand(sub => sub.setName('request').setDescription('Privately request instructor review for your own training')
+    .addStringOption(o => o.setName('program').setDescription('Program to request. An instructor decides enrollment.')
+      .setRequired(true).addChoices(...instructor.programs.filter(p => instructorProgram(p.value)))));
+  definition.addSubcommand(sub => sub.setName('manage').setDescription('Staff: enroll a trainee, review a flight or confirm a qualification privately')
+    .addIntegerOption(o => pilotOption(o).setMaxValue(9999999999))
+    .addStringOption(o => o.setName('program').setDescription('Training program').setRequired(true)
+      .addChoices(...instructor.programs))
+    .addStringOption(o => o.setName('pirep_id').setDescription('Original report to evaluate, if applicable').setMaxLength(64)));
+}
 
 async function record(ctx, staffPilot, pilotId) {
   const { db, interaction } = ctx;
@@ -278,14 +290,23 @@ async function execute(ctx) {
   const action = subcommand === 'enroll' && interaction.options.getBoolean('active') === false ? 'pause' : subcommand;
   const pilotId = interaction.options.getInteger('pilot_id');
   const managedAction = ['enroll', 'pause', 'reopen'].includes(action) && managed.enabled();
+  if (action === 'request' && (!managed.instructorEnabled() || pilotId != null)) {
+    return reply('Use Training Center to request a program for yourself. No request was sent.');
+  }
+  if (action === 'manage' && !managed.instructorEnabled()) return reply('Private instructor actions are unavailable. No change was submitted.');
   if (action === 'confirm' && !managed.enabled()) return reply('Crew Center training confirmation is unavailable.');
-  if (!managedAction && action !== 'confirm' && !canUse(action, pilotId != null, hasRole, roles)) {
+  if (!managedAction && !['confirm', 'manage', 'request'].includes(action) && !canUse(action, pilotId != null, hasRole, roles)) {
     return reply('You do not have permission to use that training command.');
   }
 
   try {
     checkRate(interaction.user.id);
     await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
+    if (action === 'request') {
+      const message = await managed.pilotRequest(interaction, interaction.options.getString('program'));
+      return await interaction.editReply({ content: safe(message), allowedMentions: noMentions });
+    }
+    if (action === 'manage') return await instructor.manage(interaction);
     if (action === 'confirm') {
       const result = await managed.confirmChallenge(interaction, interaction.options.getString('code'));
       const content = result.status === 'held' ? 'Confirmed. Training Center explains what still needs review before an assignment can be created.'

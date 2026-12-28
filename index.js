@@ -8,6 +8,7 @@ const path = require('path');
 const turf = require('@turf/turf');
 const { startInstructionWorker } = require('./utils/training/instructionDelivery');
 const { startGraduationWorker } = require('./utils/training/graduation');
+const { startManagedAwards } = require('./utils/training/managedAwards');
 const { handlePirepTraining } = require('./utils/training/pirepSignoff');
 const { prefix: pilotOpsPrefix, handle: handlePilotOps } = require('./utils/training/operationsDiscord');
 const { startPendingPirepWatcher, handlePirepButton } = require('./utils/pendingPireps');
@@ -185,6 +186,7 @@ client.once('ready', () => {
 
   // Handle PIREP button interactions
   startGraduationWorker(client, db, process.env.GUILD_ID);
+  startManagedAwards(client, db, process.env.GUILD_ID);
   startInstructionWorker(client, db, process.env.GUILD_ID);
   startPendingPirepWatcher({
     client,

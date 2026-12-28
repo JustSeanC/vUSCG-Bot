@@ -149,9 +149,35 @@ A future `crew.vuscg.com/training` interface can call a trusted server-side adap
 This branch contains the Discord interface and service boundary. Web routes, staff role mappings and a browser implementation are future work.
 
 
+## Private instructor actions
+
+**Development only · #55 / #78.** Pilots can use `/training request`, choose **Program** and send once. An instructor reviews the request before any enrollment. There is no pilot number, mandatory reason or second confirmation. The reply is private. Check **Training Center → Your training requests** for pending or uncertain results.
+
+The menu uses the seven public disciplines, independent of active requests or unpublished curricula. Crew Center checks the linked pilot and current program availability. The signed `POST /api/oc/v1/service/training/request` contains only the current guild and member proof, interaction ID and program. A lost response permits one retry with the same interaction ID and unchanged proof after a fresh member check. A denial, throttling or changed membership stops the retry. Existing private review notifications retain their own controls.
+
+Staff use `/training manage` in the configured guild. Enter the public pilot number without the C and choose **Program**. The reply is visible only to you.
+
+**New enrollment.** Check the pilot and program. For Rotary Wing or Fixed Wing, select **Yes** or **No** in the **Stage Zero required?** menu. There is no default. Choose **Confirm enrollment** once. For specialty programs and Stage Zero itself there is no extra question. Crew Center checks prerequisites, authority and availability for the individual trainee. The menu lists program names without granting access. If the result is uncertain, **Retry same decision** keeps the original program, choice and record version.
+
+**Current trainee.** Add `pirep_id` to select a specific original flight.
+
+1. Check the pilot and choose an available action. If nothing is available, read the explanation in the card.
+2. Enter evidence or a reason only when requested. Use **Add comments** for optional flight feedback. **Edit details** keeps your previous text and generates a new review.
+3. Check the result shown and choose **Confirm** once. **Cancel** ends the review. No code or second application is needed. A flight evaluation alone grants no qualification, flight hours or credit. When the separate MR decision is available, review its own requirements and confirmation. A queued decision still awaits the authorized award worker.
+
+If a record changed, rerun the command. If confirmation timed out, **Retry same decision** rechecks the exact reviewed request. Never repeat an uncertain change through a different command. If the card has closed, check the current record first.
+
+### Compatibility and rollback
+
+The compatible Crew Center managed writer, signed `request` and `instructor` endpoints under `/api/oc/v1/service/training/` and the instructor-actions gate must be ready first. Legacy training and qualification commands retain their separate authorization. Leave `OC_TRAINING_INSTRUCTOR_ACTIONS=false` on Pickles until separately authorized. It requires the existing enabled managed bridge, its protected HTTPS configuration and the configured guild. In a separately approved rollout use the same settings for the command definition and single running bot. Verify the guild registration diff adds only `request` and `manage` to `/training`. Restore the prior flag and command definition on rollback. A stale registered command is refused when disabled.
+
+Every lookup, review and confirmation uses a fresh guild membership check, a new signed interaction and a server-side check of the linked instructor and program. No pilot data or review key is stored in a control ID. The bot holds only the current card in memory, up to ten minutes. A separate review expires within five minutes. Only the matching caller, guild and private reply can advance the current card. No managed change falls through to a native bot write.
+
+Exercise `node --test test/trainingRequest.test.js test/trainingInstructor.test.js test/trainingManaged.test.js test/training.test.js` with synthetic responses. This covers disabled behavior, private self-service requests, review, corrections, stale controls, changed permissions and uncertain receipts. Guild registration, a real Discord session and uncoached acceptance require separate evidence.
+
 ## P24D managed programs
 
-**Fixed Wing with two Stage 3 options.** Start from the usual enrollment or reopening command. Follow the private Crew Center link, find the pilot and choose **Little Rock** or **Mobile**. Review the current curriculum, enter the reopening reason if needed, then use `/training confirm` with your own fresh code. Only the linked, authorized instructor may complete that review. If the curriculum changed, reopen the review and check the choice again. For an uncertain result, check the enrollment first. Never repeat a write through a legacy command.
+**Existing commands and Fixed Wing with two Stage 3 options.** When using the original enrollment or reopening command, follow the private Crew Center link, find the pilot and choose **Little Rock** or **Mobile**. Review the current curriculum, enter the reopening reason if needed, then use `/training confirm` with your own fresh code. Only the linked, authorized instructor may complete that review. If the curriculum changed, reopen the review and check the choice again. For an uncertain result, check the enrollment first. Never repeat a write through a legacy command.
 
 The signed program check can return `requiresTrackReview` after staff authorization. The bot leaves track and published revision together on the server. A confirmation rechecks authority and revision under the enrollment lock. Resume, pause and updated instructions retain the original run. Single-path and unmanaged programs keep their existing workflow. Install the compatible Crew Center change first. Leave the bridge disabled until installed protections and staff acceptance pass. No command registration change.
 
@@ -162,3 +188,13 @@ A protected flight-linked evaluation is reviewed in Crew Center Training Center.
 The bot fetches current guild membership and roles for each managed command. Staff use `/training confirm` to complete a reviewed Crew Center or Operations Center command with the code shown there. Existing enrollment commands use the reviewed enrollment version for managed writes. A lost managed response is an uncertain outcome. Check the authoritative enrollment or request before submitting a new command. Unmanaged programs retain their existing commands and instruction delivery. The database fence protects managed programs even if an older bot is restored.
 
 Private request notifications are independently controlled by the existing P23 worker and Crew Center's managed-notice settings. The one initial notice uses the pilot's verified private training thread and the approved Instructor Pilot role (1186042519029555330). A missing link, thread, current member or mention permission leaves the request available in Crew Center. Verify the installed role, training parent, private thread access and role approval in the Crew Center destination catalog before enabling delivery. There is no alternate destination for these requests.
+
+## Managed Mission Ready decisions
+
+After the final flight, review the trainee and choose the separate MR decision in the same application. The decision must be confirmed by an authorized reviewer for a different pilot. A pass alone cannot grant a qualification. A pending decision means eligibility and delivery are still being checked. Refresh the record. If it remains pending after five minutes, inspect the qualification history before making another decision.
+
+Keep `OC_TRAINING_MANAGED_AWARDS=false` until the matching Crew Center service and worker have been qualified and activated together. The worker also requires the managed bridge and instructor actions flags, the correct guild and distinct Command Staff and Instructor Pilot roles. Only those two live Discord roles can authorize MR grants, in addition to Crew Center's program-scoped review. No new Discord command or inbound bot listener is needed for the worker.
+
+The worker polls the signed `POST /api/oc/v1/service/training/award` endpoint for one explicitly confirmed RW or FW decision. It verifies the exact decision again under native locks. The existing qualification writer commits the event, active status, matching enrollment completion and delivery jobs together. The unique `oc`-prefixed receipt ties retries to the existing decision. Native award, rating, rank and Discord delivery still use their separate controls.
+
+To pause, disable managed awards on Crew Center and Pickles, then restart the single bot instance under the approved operating procedure. Keep committed events and receipts. Check any in-flight decision against its native event and enrollment before retrying. Do not grant again to fix a delivery problem. Exercise `test/managedAwards.test.js` and the disposable `test/trainingMysql.test.js` lane before rollout.

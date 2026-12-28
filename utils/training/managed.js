@@ -2,9 +2,13 @@ const { createHmac, randomBytes } = require('node:crypto');
 const fetch = require('node-fetch');
 const { TrainingError, snowflake, code, text, pilotNumber } = require('./validation');
 const { vipAdmissionRequired } = require('./enrollmentAdmission');
+const { instructorProgram } = require('./programPolicy');
 
 const unavailable = 'Crew Center could not confirm this training action. Check the current enrollment or request before retrying.';
 const rejected = 'Crew Center did not authorize this training action. Refresh the program or request and check your staff access.';
+const pilotUnknown = 'Crew Center could not confirm your request. Check Your training requests in Training Center before trying again.';
+const pilotUnavailable = 'Training requests are unavailable in Discord. Check available programs in Training Center.';
+const pilotUnverified = 'Your membership could not be verified. Use the vUSCG server and check your linked Discord account.';
 const versionPattern = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/;
 const challengePattern = /^[a-f0-9]{12}$/;
 const eventPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -23,6 +27,18 @@ function trackReview(origin, changed = false) {
 }
 
 function refusal(operation, status, problem, origin) {
+  if (operation === 'request') {
+    if (status === 409) return 'You may already have a pending request. Check Your training requests in Training Center.';
+    if (status === 403 || status === 422) {
+      return 'You cannot request this program right now. Check your enrollment, available programs and linked account in Training Center.';
+    }
+    return pilotUnavailable;
+  }
+  if (operation === 'instructor') {
+    if (status === 409) return 'This review expired or the record changed. Run /training manage again to check the current choices.';
+    if (status === 422) return 'Check the pilot, program and original report in /training manage. No change was confirmed.';
+    return status === 401 || status === 403 ? rejected : unavailable;
+  }
   if (operation !== 'program') {
     if (status === 403 && problem?.code === 'TRAINING_COMMAND_DENIED' && problem.type === 'urn:vuscg:problem:training-prerequisite') {
       return vipAdmissionRequired;
@@ -53,7 +69,9 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     return null;
   }
   return async (operation, data) => {
-    if (!['program', 'enrollment', 'challenge'].includes(operation) || data.guildId !== guild) {
+    if ((!['program', 'enrollment', 'challenge'].includes(operation) &&
+        !(['instructor', 'request'].includes(operation) && instructorEnabled()) &&
+        !(operation === 'award' && managedAwardsEnabled())) || data.guildId !== guild) {
       throw new TrainingError(rejected);
     }
     const body = JSON.stringify(data);
@@ -63,7 +81,7 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     const signature = createHmac('sha256', secret).update(['POST', path, timestamp, nonce, body].join('\n')).digest('hex');
     try {
       const response = await fetchImpl(new URL(path, root), {
-        method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(7500), size: 16000,
+        method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(operation === 'award' ? 3500 : 7500), size: 16000,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json',
           'X-OC-Training-Timestamp': timestamp, 'X-OC-Training-Nonce': nonce, 'X-OC-Training-Signature': signature },
       });
@@ -71,12 +89,15 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
         const problem = typeof response.json === 'function' ? await response.json().catch(() => null) : null;
         throw new TrainingError(refusal(operation, response.status, problem, root.origin));
       }
-      if (!response.ok) throw new TrainingError(unavailable);
+      if (operation === 'request' && response.status === 429) throw new TrainingError(pilotUnknown);
+      if (!response.ok) throw new Error();
       const result = await response.json();
-      if (!result || typeof result !== 'object' || Array.isArray(result)) throw new TrainingError(unavailable);
+      if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
       return result;
     } catch (error) {
       if (error instanceof TrainingError) throw error;
+      if (operation === 'request') throw new UncertainPilotRequest(pilotUnknown);
+      if (operation === 'instructor' && ['confirm', 'enrollment'].includes(data.action)) throw new UncertainReview(unavailable);
       throw new TrainingError(unavailable);
     }
   };
@@ -84,6 +105,57 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
 
 function enabled() {
   return process.env.OC_TRAINING_MANAGED_BRIDGE_ENABLED === 'true';
+}
+
+class UncertainReview extends TrainingError {}
+class UncertainPilotRequest extends TrainingError {}
+
+function instructorEnabled() {
+  return enabled() && process.env.OC_TRAINING_INSTRUCTOR_ACTIONS === 'true';
+}
+
+function managedAwardsEnabled() {
+  return instructorEnabled() && process.env.OC_TRAINING_MANAGED_AWARDS === 'true';
+}
+
+async function instructorRequest(interaction, fields, bridge = configuredBridge()) {
+  if (!instructorEnabled()) throw new TrainingError(rejected);
+  const proof = await freshRoleProof(interaction);
+  if (!instructorEnabled()) throw new TrainingError(rejected);
+  return bridge('instructor', { ...fields, interactionId: snowflake(interaction.id), ...proof });
+}
+
+// Self-service only. The original interaction identifies one request at Crew Center.
+// Retry a lost reply once, with a new signature but exactly the same identity and input.
+async function pilotRequest(interaction, program, bridge = configuredBridge()) {
+  if (!instructorEnabled()) throw new TrainingError(pilotUnavailable);
+  if (!instructorProgram(program)) throw new TrainingError('Choose a listed training program.');
+  const interactionId = snowflake(interaction.id);
+  const proof = async () => {
+    const member = await freshRoleProof(interaction).catch(() => null);
+    if (!member) throw new TrainingError(pilotUnverified);
+    if (!instructorEnabled()) throw new TrainingError(pilotUnavailable);
+    return { ...member, interactionId, program };
+  };
+  const data = await proof();
+  let result;
+  try {
+    result = await bridge('request', data);
+  } catch (error) {
+    if (!(error instanceof UncertainPilotRequest)) throw error;
+    const checked = await proof().catch(() => null);
+    if (JSON.stringify(checked) !== JSON.stringify(data)) throw new TrainingError(pilotUnknown);
+    try {
+      result = await bridge('request', data);
+    } catch {
+      throw new TrainingError(pilotUnknown);
+    }
+  }
+  if (typeof result?.message !== 'string' || !result.message.trim() || result.message.length > 500 ||
+      /[\u0000-\u001f\u007f@<>]|https?:\/\//i.test(result.message) || Object.keys(result).length !== 1) {
+    throw new TrainingError(pilotUnknown);
+  }
+  return result.message;
 }
 
 function configuredBridge() {
@@ -162,4 +234,6 @@ async function confirmChallenge(interaction, value, bridge = configuredBridge())
   return result;
 }
 
-module.exports = { enabled, createManagedBridge, freshRoleProof, findManagedPilot, enrollmentRoute, requireEntryReview, changeEnrollment, confirmChallenge };
+module.exports = { enabled, createManagedBridge, freshRoleProof, findManagedPilot, enrollmentRoute, requireEntryReview,
+  changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, UncertainReview,
+  managedAwardsEnabled, configuredBridge, pilotRequest };
