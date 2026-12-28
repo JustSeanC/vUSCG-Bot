@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ChannelType, Collection } = require('discord.js');
-const { createNoticeBridge, leaseNotices, createDiscordNotices, dispatchNotice } = require('../utils/operationsNotices');
+const { createNoticeBridge, leaseNotices, createDiscordNotices, dispatchNotice, dispatchBatch } = require('../utils/operationsNotices');
 
 const capability = 'training-appointment-dm-v1';
 const guild = '991000000000000001';
@@ -30,6 +30,42 @@ function service(settings = {}) {
     } });
   return { requests, bridge, next: jobs => { lease = jobs; } };
 }
+
+test('a group drains full successful leases without overriding the provider or overlapping batches', async () => {
+  const contact = { recipient, channel: { id: thread } };
+  const group = Array.from({ length: 21 }, (_, index) => ({ ...job, id: String(index + 1) }));
+  const sends = [];
+  const settled = [];
+  let outcome = 'delivered';
+  let synchronized = true;
+  const bridge = async (action, data) => {
+    if (action === 'begin') {
+      if (sends.length !== settled.length) synchronized = false;
+      return { state: 'sending' };
+    }
+    if (outcome === 'timeout') throw Error('lost response');
+    settled.push(data.id);
+    return { state: outcome };
+  };
+  const discord = { resolve: async () => contact, send: async entry => {
+    sends.push(entry.id);
+    return { thread, message: sent };
+  } };
+  const drain = items => dispatchBatch(bridge, discord, items);
+  const delays = [];
+  for (let index = 0; index < group.length; index += 5) delays.push(await drain(group.slice(index, index + 5)));
+  assert.deepEqual(delays, [5000, 5000, 5000, 5000, 30000]);
+  assert.ok(delays.slice(0, -1).reduce((sum, delay) => sum + delay, 0) < 90000);
+  assert.ok(Math.ceil(60000 / delays[0]) * (1 + 5 * 2) < 180);
+  assert.deepEqual(settled, group.map(item => item.id));
+  assert.deepEqual(sends, settled);
+  assert.equal(synchronized, true);
+  const full = group.slice(0, 5);
+  assert.equal(await drain(full.map(item => ({ ...item, kind: undefined }))), 30000);
+  for (outcome of ['retry', 'ambiguous', 'suppressed', 'failed', 'timeout']) {
+    assert.equal(await drain(full), 30000);
+  }
+});
 
 test('legacy workers and unadvertised services cannot negotiate appointment DMs', async () => {
   const old = service();

@@ -879,6 +879,26 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
   };
 }
 
+// A group workshop can fill several leases at the same instant. Fetch the next five
+// promptly only after successful receipts. A slow, paused or uncertain batch keeps
+// the existing poll delay. Individual retries remain entirely under Crew Center control.
+async function dispatchBatch(bridge, discord, deliveries) {
+  const started = Date.now();
+  let drain = deliveries.length === 5 && deliveries.some(item => item?.kind === appointmentKind);
+  for (const delivery of deliveries) {
+    try {
+      const receipt = await dispatchNotice(bridge, discord, delivery);
+      if (receipt?.state !== 'delivered') drain = false;
+    } catch {
+      // Keep the lease for Crew Center recovery. Never repeat an ambiguous send here.
+      drain = false;
+    }
+  }
+  // Five begin/receipt pairs plus one lease. A five-second floor leaves capacity
+  // on the shared 180 requests/minute service route for catalog and recovery calls.
+  return drain && Date.now() - started < 30000 ? 5000 : 30000;
+}
+
 function startOperationsNotices(client, db, settings) {
   if (settings.enabled !== 'true') return () => {};
   const bridge = createNoticeBridge(settings);
@@ -888,6 +908,7 @@ function startOperationsNotices(client, db, settings) {
   let catalogAt = 0;
   let discord;
   const poll = async () => {
+    let delay = 30000;
     try {
       if (!client.isReady()) return;
       discord ??= createDiscordNotices(client, db, await client.guilds.fetch(settings.guild), settings);
@@ -905,16 +926,13 @@ function startOperationsNotices(client, db, settings) {
           if (entries.length) await bridge('catalog', { entries });
         } catch { /* A missing fresh staff observation holds that route; ordinary leases still run. */ }
       }
-      for (const delivery of response.deliveries) {
-        try { await dispatchNotice(bridge, discord, delivery); }
-        catch { /* The server retains the lease and reconciles it without a blind resend. */ }
-      }
+      delay = await dispatchBatch(bridge, discord, response.deliveries);
     } catch { /* The Crew Center monitor retains delivery state. Never log raw transport objects. */ }
-    finally { if (!stopped) timer = setTimeout(poll, 30000).unref(); }
+    finally { if (!stopped) timer = setTimeout(poll, delay).unref(); }
   };
   timer = setTimeout(poll, 2500).unref();
   return () => { stopped = true; clearTimeout(timer); };
 }
 
-module.exports = { createNoticeBridge, leaseNotices, dispatchNotice, createDiscordNotices, startOperationsNotices, classify,
+module.exports = { createNoticeBridge, leaseNotices, dispatchNotice, dispatchBatch, createDiscordNotices, startOperationsNotices, classify,
   staffAccessProof, staffProofAllows };
