@@ -58,6 +58,11 @@ function refusal(operation, status, problem, origin) {
   return status === 401 || status === 403 ? rejected : unavailable;
 }
 
+// A review reference only preselects a report for the same signed-in instructor.
+// Never accept a URL from the response body or include the reference in serialized details.
+const reviewLinks = new WeakMap();
+const recordingReviewLink = result => reviewLinks.get(result);
+
 function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
   let root;
   try {
@@ -78,11 +83,13 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     const timestamp = String(Math.floor(Date.now() / 1000));
     const nonce = randomBytes(16).toString('hex');
     const path = '/api/oc/v1/service/training/' + operation;
+    const lookup = operation === 'instructor' && data.action === 'lookup';
     const signature = createHmac('sha256', secret).update(['POST', path, timestamp, nonce, body].join('\n')).digest('hex');
     try {
       const response = await fetchImpl(new URL(path, root), {
         method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(operation === 'award' ? 3500 : 7500), size: 16000,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json',
+          ...(lookup && { 'X-OC-Review-Selection': '1' }),
           'X-OC-Training-Timestamp': timestamp, 'X-OC-Training-Nonce': nonce, 'X-OC-Training-Signature': signature },
       });
       if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
@@ -93,6 +100,10 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
+      const selection = lookup && response.headers?.get?.('X-OC-Review-Selection');
+      if (typeof selection === 'string' && selection.length === 32 && /^[a-f0-9]+$/.test(selection)) {
+        reviewLinks.set(result, root.origin + '/operations-center/training-center/review#selection=' + selection);
+      }
       return result;
     } catch (error) {
       if (error instanceof TrainingError) throw error;
@@ -235,5 +246,5 @@ async function confirmChallenge(interaction, value, bridge = configuredBridge())
 }
 
 module.exports = { enabled, createManagedBridge, freshRoleProof, findManagedPilot, enrollmentRoute, requireEntryReview,
-  changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, UncertainReview,
+  changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, recordingReviewLink, UncertainReview,
   managedAwardsEnabled, configuredBridge, pilotRequest };

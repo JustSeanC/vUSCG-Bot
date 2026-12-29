@@ -31,16 +31,16 @@ function definition() {
   return require(path);
 }
 
-function harness(t, { selected = choice, lookup = {}, steps = ['choose', 'Confirm'], program = 'rw', report, route } = {}) {
+function harness(t, { requester = actor, selected = choice, lookup = {}, steps = ['choose', 'Confirm'], program = 'rw', report, route } = {}) {
   configure(t);
   const log = { calls: [], edits: [], modals: [], roleChecks: [], filtered: [], times: [], acks: [], proofs: [] };
   let seq = 0;
   let roles = [role];
   let previousButton;
   let reviewNo = 0;
-  const who = { guildId, inGuild: () => true, user: { id: actor }, guild: { members: { fetch: async args => {
+  const who = { guildId, inGuild: () => true, user: { id: requester }, guild: { members: { fetch: async args => {
     log.roleChecks.push(args);
-    return { id: actor, guild: { id: guildId }, roles: { cache: new Map([guildId, ...roles].map(id => [id, {}])) } };
+    return { id: requester, guild: { id: guildId }, roles: { cache: new Map([guildId, ...roles].map(id => [id, {}])) } };
   } } } };
   function event() {
     return { ...who, message: { id: messageId }, id: String(990000000000000010n + BigInt(seq++)),
@@ -94,6 +94,7 @@ function harness(t, { selected = choice, lookup = {}, steps = ['choose', 'Confir
       const mac = createHmac('sha256', secret).update(['POST', url.pathname, opts.headers['X-OC-Training-Timestamp'],
         nonce, opts.body].join('\n')).digest('hex');
       log.proofs.push({ path: url.pathname, nonce, valid: opts.redirect === 'error' && mac === opts.headers['X-OC-Training-Signature'] });
+      assert.equal(opts.headers['X-OC-Review-Selection'], data.action === 'lookup' ? '1' : undefined);
       const override = route?.(data, values => { roles = values; });
       if (override) return override;
       if (data.action === 'lookup') return reply({ ...original, program, name: 'Example @everyone', summary: 'Basic flight.',
@@ -109,7 +110,7 @@ function harness(t, { selected = choice, lookup = {}, steps = ['choose', 'Confir
     assert.ok(log.times.every(time => time > 0 && time <= 600000));
     for (const edit of log.edits) {
       assert.deepEqual(edit.allowedMentions, { parse: [], repliedUser: false });
-      assert.doesNotMatch(JSON.stringify(edit), /[a-f0-9]{64}|@everyone|private server diagnostic|990000000000000002/);
+      assert.doesNotMatch(JSON.stringify(edit), /[a-f0-9]{64}|@everyone|private server diagnostic|990000000000000002|990000000000000021/);
     }
     for (const proof of log.proofs) {
       assert.equal(proof.path, '/api/oc/v1/service/training/instructor');
@@ -119,6 +120,35 @@ function harness(t, { selected = choice, lookup = {}, steps = ['choose', 'Confir
   });
   return { root, log, last: () => log.edits.at(-1), actions: () => log.calls.map(d => d.action) };
 }
+
+test('only private lookup offers the recording selector, from the configured bridge origin', async t => {
+  const selection = '3c'.repeat(16);
+  const pass = { id: 'evaluate-pass', label: 'Pass lesson', reason: false, comments: false };
+  const h = harness(t, { requester: '990000000000000021', selected: pass, route: data => {
+    if (data.action !== 'lookup') return;
+    return { ...reply({ ...original, name: 'Trainee', summary: 'Review recording 2.', stamp, choices: [pass] }),
+      headers: { get: name => name === 'X-OC-Review-Selection' ? selection : null } };
+  } });
+  await definition().execute({ interaction: h.root });
+  assert.equal(h.log.acks[0], MessageFlags.Ephemeral);
+  const link = h.log.edits[0].components.at(-1).components[0];
+  assert.equal(link.label, 'Review recording in Crew Center');
+  assert.equal(link.url, 'https://office.fixture.invalid/operations-center/training-center/review#selection=' + selection);
+  assert.equal(link.custom_id, undefined);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
+  assert.ok(!JSON.stringify([h.log.calls, ...h.log.edits.slice(1)]).includes(selection));
+});
+
+test('ignore missing or invalid selectors and links supplied in JSON, without blocking a closed review', async t => {
+  const h = harness(t, { steps: ['Close'], route: () => ({
+    ...reply({ ...original, name: 'Trainee', summary: 'Existing report.', stamp,
+      recordingReviewLink: 'https://untrusted.invalid', choices: [choice] }),
+    headers: { get: () => 'a'.repeat(32) + '?pilot=123' },
+  }) });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup']);
+  assert.doesNotMatch(JSON.stringify(h.log.edits), /https:|pilot=123|#selection/);
+});
 
 test('disabled by default, no registered subcommand or legacy fallback after rollback', async t => {
   configure(t, false);

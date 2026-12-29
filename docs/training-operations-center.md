@@ -161,6 +161,10 @@ Staff use `/training manage` in the configured guild. Enter the public pilot num
 
 **Current trainee.** Add `pirep_id` to select a specific original flight.
 
+**Required recording.** When a verified recording is available, choose **Review recording in Crew Center**, then **Download recording**. Sign in as the same instructor. Check the version before deciding. If the selection expires, the recording changes or access is unavailable, run `/training manage` again. Opening or downloading a recording never accepts a report or passes a lesson.
+
+The signed instructor lookup optionally requests `X-OC-Review-Selection: 1`. Only a 32-character lowercase hexadecimal response header from that lookup can add the private button. The URL uses the configured Crew Center origin and a ten-minute fragment. The selection grants no access and leaves the desktop selection intact. Earlier services can omit it without changing the JSON contract or the decision workflow.
+
 1. Check the pilot and choose an available action. If nothing is available, read the explanation in the card.
 2. Enter evidence or a reason only when requested. Use **Add comments** for optional flight feedback. **Edit details** keeps your previous text and generates a new review.
 3. Check the result shown and choose **Confirm** once. **Cancel** ends the review. No code or second application is needed. A flight evaluation alone grants no qualification, flight hours or credit. When the separate MR decision is available, review its own requirements and confirmation. A queued decision still awaits the authorized award worker.
