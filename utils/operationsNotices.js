@@ -18,7 +18,13 @@ const appointmentCapability = 'training-appointment-dm-v1';
 const appointmentKind = 'training-appointment';
 const examLimitCapability = 'training-exam-limit-dm-v1';
 const examLimitKind = 'training-exam-limit';
-const directTrainingDM = kind => kind === appointmentKind || kind === examLimitKind;
+const certificateCapability = 'training-certificate-dm-v1';
+const certificateKind = 'training-certificate';
+const certificatePrompt = {
+  title: 'Training · Certificate ready', color: 0x005e9b,
+  description: 'Open Training Center → My Certificates to view or download your certificate.',
+};
+const directTrainingDM = kind => kind === appointmentKind || kind === examLimitKind || kind === certificateKind;
 const examLimitMessages = new Set([
   'Ask your instructor to review your next steps.\nOpen Training Center → Assessments.',
   'A trainee needs your review before another attempt.\nOpen Training Center → Assessments.',
@@ -33,7 +39,8 @@ const kinds = new Map([
   [ChannelType.PublicThread, 'thread'], [ChannelType.AnnouncementThread, 'thread'], [ChannelType.GuildForum, 'forum'],
 ]);
 
-function createNoticeBridge({ origin, secret, environment, guild, ferryPins, trainingAppointments, trainingExamLimits, fetchImpl = fetch }) {
+function createNoticeBridge({ origin, secret, environment, guild, ferryPins, trainingAppointments, trainingExamLimits,
+  trainingCertificates, fetchImpl = fetch }) {
   let root;
   try {
     root = new URL(origin);
@@ -44,6 +51,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
   let pins = false;
   let appointments = false;
   let examLimits = false;
+  let certificates = false;
   // The worker finishes each batch (including settlement retries) before polling again.
   const pinLeases = new Set();
   const leaseKey = job => job.id + ':' + job.lease;
@@ -57,6 +65,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
     const has = capability => Array.isArray(data.capabilities) && data.capabilities.includes(capability);
     const recoveryLease = operation === 'recovery-lease' || (pinLease && has(recoveryCapability));
     if (leasing) {
+      if (has(certificateCapability) && !certificates) throw new Error('Certificate delivery is not advertised');
       if (has(examLimitCapability) && !examLimits) throw new Error('Exam limit delivery is not advertised');
       if (has(appointmentCapability) && !appointments) throw new Error('Appointment delivery is not advertised');
       if (pinLease && (!pins || !has(ferryEditCapability) || !has(pinCapability))) throw new Error('Invalid pin lease');
@@ -68,6 +77,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
       pins = false;
       appointments = false;
       examLimits = false;
+      certificates = false;
       recovery = false;
       pinLeases.clear();
     } else if (operation !== 'catalog') {
@@ -92,8 +102,12 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
       });
     }
     const response = await res.json();
+    const certificatePeer = trainingCertificates === 'true' &&
+      res.headers?.get?.('X-OC-Training-Certificates') === certificateCapability;
     if (leasing) {
       if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5 ||
+          response.deliveries.some(job => job?.kind === certificateKind &&
+            (!has(certificateCapability) || !certificatePeer || !privateDMJob(job))) ||
           response.deliveries.some(job => job?.kind === appointmentKind && (!has(appointmentCapability) || !privateDMJob(job))) ||
           response.deliveries.some(job => job?.kind === examLimitKind && (!has(examLimitCapability) || !privateDMJob(job))) ||
           (!recoveryLease && response.deliveries.some(job => job?.checkOnly !== undefined ||
@@ -110,6 +124,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
       for (const job of pinJobs) pinLeases.add(leaseKey(job));
     }
     if (leasing || operation === 'catalog') {
+      certificates = certificatePeer;
       examLimits = trainingExamLimits === 'true' && res.headers?.get?.('X-OC-Training-Exam-Limits') === examLimitCapability;
       appointments = trainingAppointments === 'true' && res.headers?.get?.('X-OC-Training-Appointments') === appointmentCapability;
       pins = ferryPins === 'true' && res.headers?.get?.('X-OC-Ferry-Pins') === pinCapability;
@@ -121,6 +136,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
   bridge.pinsAvailable = () => pins;
   bridge.appointmentsAvailable = () => appointments;
   bridge.examLimitsAvailable = () => examLimits;
+  bridge.certificatesAvailable = () => certificates;
   bridge.recoveryAvailable = () => recovery;
   return bridge;
 }
@@ -130,6 +146,7 @@ async function leaseNotices(bridge) {
   const capabilities = [ferryEditCapability, staffCapability, progressionCapability];
   if (bridge.appointmentsAvailable?.()) capabilities.push(appointmentCapability);
   if (bridge.examLimitsAvailable?.()) capabilities.push(examLimitCapability);
+  if (bridge.certificatesAvailable?.()) capabilities.push(certificateCapability);
   const versions = recovery ? [[...capabilities, recoveryCapability]] :
     [capabilities, [ferryEditCapability, staffCapability], [ferryEditCapability], []];
   if (bridge.pinsAvailable?.()) {
@@ -162,7 +179,17 @@ function classify(error, sending) {
   return sending ? { status: 'ambiguous', failure: 'uncertain_send' } : { status: 'retry', failure: 'temporary' };
 }
 
+function onlyKeys(value, keys) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).every(key => keys.includes(key));
+}
+
 function privateDMJob(job) {
+  if (job.kind === certificateKind && (!onlyKeys(job, ['id', 'lease', 'kind', 'audience', 'target', 'pilot', 'marker',
+    'reconcile', 'discordThread', 'discordTarget', 'forumThread']) || !onlyKeys(job.target, ['method']) ||
+    typeof job.id !== 'string' || !/^[1-9]\d{0,17}$/.test(job.id) || typeof job.lease !== 'string' ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(job.lease) || typeof job.pilot !== 'string' ||
+    typeof job.marker !== 'string' || !markerPattern.test(job.marker))) return false;
   return job.audience === 'individual' && job.target?.method === 'dm' && job.target.id == null &&
     job.target.tag == null && job.forumThread == null && job.staff == null && job.operation === undefined &&
     job.edit === undefined && job.checkOnly === undefined && job.replacement === undefined && job.missingThread === undefined &&
@@ -310,6 +337,15 @@ async function settle(bridge, identity, receipt, pin = false) {
 
 function allowedPayload(message, job) {
   const { embed, content, mentions } = message ?? {};
+  // The private prompt cannot be routed through an appointment or a generic channel job.
+  if (job.kind === certificateKind) {
+    if (!onlyKeys(message, ['content', 'mentions', 'embed']) || !onlyKeys(mentions, ['users', 'roles']) ||
+        !onlyKeys(embed, ['title', 'description', 'color', 'footer']) || embed.footer?.text !== job.marker ||
+        embed.title !== certificatePrompt.title || embed.description !== certificatePrompt.description ||
+        embed.color !== certificatePrompt.color) throw failure('invalid_message');
+  } else if (embed?.title === certificatePrompt.title || embed?.description === certificatePrompt.description) {
+    throw failure('invalid_message');
+  }
   const authorized = role => snowflake(role);
   if (!embed || typeof embed.title !== 'string' || typeof content !== 'string' || !embed.footer?.text?.endsWith(job.marker) ||
       !Array.isArray(mentions?.roles) || mentions.roles.length > 5 || !mentions.roles.every(authorized) ||
@@ -432,6 +468,20 @@ function matchesEdit(message, payload) {
     return message.content === payload.content && message.embeds?.length === 1 &&
       JSON.stringify(canonicalEmbed(message.embeds[0], { observed: true })) === JSON.stringify(canonicalEmbed(payload.embeds[0]));
   } catch { return false; }
+}
+
+function matchesPrivateNotice(message, job) {
+  const embed = message.embeds[0];
+  if (job.kind === certificateKind) {
+    return !(message.attachments?.size ?? message.attachments?.length) && !message.components?.length &&
+      !(message.stickers?.size ?? message.sticker_items?.length) && (!embed?.type || embed.type === 'rich') &&
+      matchesEdit(message, { content: '', embeds: [{ ...certificatePrompt, footer: { text: job.marker } }] });
+  }
+  if (job.kind === examLimitKind) {
+    return embed.footer?.text === job.marker && embed.title === 'Training · Exam attempt limit reached' &&
+      examLimitMessages.has(embed.description) && !message.content && !embed.fields?.length;
+  }
+  return hasNoticeMarker(embed.footer?.text, job.marker);
 }
 
 async function resolveLinkedRecipient(db, guild, pilot) {
@@ -773,6 +823,9 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
             /<@|@everyone|@here/i.test(JSON.stringify(message.embed))) throw failure('invalid_message');
         canonicalEmbed(message.embed);
       }
+      if (job.kind === certificateKind && !onlyKeys(permit, ['state', 'tag', 'expiresUtc', 'message'])) {
+        throw failure('invalid_message');
+      }
       if (directTrainingDM(job.kind) ? !privateDMJob(job) || job.reconcile ||
           permit.state !== 'sending' || permit.tag !== null || !Number.isSafeInteger(permit.expiresUtc)
           : permit.expiresUtc !== undefined) throw failure('invalid_message');
@@ -867,10 +920,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
         const matches = messages.filter(message => snowflake(message.id) &&
           (message.channelId ?? message.channel_id) === room.id && message.author?.id === client.user.id &&
           !message.webhookId && !message.webhook_id && message.embeds?.length === 1 &&
-          (job.kind === examLimitKind
-            ? message.embeds[0].footer?.text === job.marker && message.embeds[0].title === 'Training · Exam attempt limit reached' &&
-              examLimitMessages.has(message.embeds[0].description) && !message.content && !message.embeds[0].fields?.length
-            : hasNoticeMarker(message.embeds[0].footer?.text, job.marker)));
+          matchesPrivateNotice(message, job));
         return matches.size === 1 ? { thread: room.id, message: matches.first().id } : null;
       }
       if (job.target.method !== 'forum' || job.forumThread) {

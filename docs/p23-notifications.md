@@ -1,5 +1,11 @@
 # P23 · Operations Center notification worker
 
+### #93 · Private certificate notices
+
+Keep `OC_NOTICE_TRAINING_CERTIFICATES_ENABLED` off on both Crew Center and Pickles. For an isolated rehearsal the signed service must advertise `X-OC-Training-Certificates` with the exact value `training-certificate-dm-v1`. Enable the matching worker option only with the paired service, certificate library and existing notice controls. Calendar and exam settings grant no certificate access.
+
+On a new eligible issuance, the linked owner can receive one fixed DM directing them to **Training Center → My Certificates**. The document, certificate number, name, program and links stay out of Discord. Historical issuance and later revisions stay quiet. A closed DM has no fallback. If a send is uncertain, check the exact message and marker in the original DM only. To pause, turn the certificate option off on both sides and retain the receipts. The pilot can still open the library.
+
 ### #93 · Private exam reminders
 
 Keep `OC_NOTICE_TRAINING_EXAM_LIMITS_ENABLED` off on both Crew Center and Pickles. The current assessment service is isolated. In a disposable paired rehearsal, enable both ends plus the existing managed assessments and notification admission and dispatch gates. The signed service advertises `X-OC-Training-Exam-Limits` and the matching worker opts into `training-exam-limit-dm-v1` separately from the calendar.
