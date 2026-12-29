@@ -147,8 +147,8 @@ test('unique completion insert and stable token make repeated/restarted detectio
 function deliveryDb(sendError) {
   const updates = [];
   return { updates, query: async (sql) => {
-    if (sql.includes("announcement_status = 'sending' LIMIT")) return [[]];
-    if (sql.includes("announcement_status='pending'" ) && sql.includes('SELECT *')) return [[{
+    if (sql.includes("announcement_status = 'sending'")) return [[]];
+    if (sql.includes("announcement_status='pending'") && sql.includes('SELECT c.*')) return [[{
       id: 1, user_id: 7, completed_at: '2026-01-02', final_station_name: 'CGAS B',
       announcement_token: tokenFor('v1', 7), announcement_attempts: 0,
     }]];

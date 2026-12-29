@@ -10,6 +10,7 @@ const {
 } = require('../utils/aviationTourAchievements');
 
 const { previewHistory } = require('../utils/aviationTourHistory');
+const { deliverAnnouncements } = require('../utils/cgasTourChecker');
 
 const port = process.env.AVIATION_TOUR_TEST_MYSQL_PORT;
 const version = process.env.AVIATION_TOUR_TEST_MYSQL_VERSION;
@@ -394,6 +395,64 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
       await run();
       await run();
       assert.equal(await countFor(16), before + 11);
+      await assertLegacyUnchanged();
+    });
+
+    await t.test('conflicting legacy notices stay pending without blocking other pilots or Base', async () => {
+      const connection = await db.getConnection();
+      const discord = mockDiscord();
+      try {
+        await connection.beginTransaction();
+        const add = (pilot, version, status, message = null, channel = null) => connection.execute(`
+          INSERT INTO bot_cgas_completions (user_id, tour_version, completed_at, final_station_id, final_station_name,
+            announcement_status, announcement_token, announcement_message_id, announcement_channel_id)
+          VALUES (?, ?, ?, 'astoria', 'Astoria', ?, ?, ?, ?)`,
+        [pilot, version, historicalDate, status, pilot + '-' + version, message, channel]);
+        await add(user.legacy, 'another', 'pending'); // Already sent in the original version.
+        await add(user.invalid, 'a', 'pending', 'original-message');
+        await add(user.inactive, 'a', 'pending', null, 'original-channel');
+        for (const [pilot, status] of [[user.future, 'uncertain'], [user.historical, 'sending'], [user.cgasOnly, 'pending']]) {
+          await add(pilot, 'a', 'pending');
+          await add(pilot, 'b', status);
+        }
+        await add(user.uncertain, 'a', 'pending');
+        await add(user.uncertain, 'b', 'none', 'saved-receipt');
+        await add(user.nativeAward, 'a', 'pending');
+        await add(user.delayed, 'a', 'pending');
+        await add(user.delayed, 'b', 'none');
+
+        // A conflicting receipt can appear after selection while the recipient is being resolved.
+        let injected = false;
+        const worker = { async query(sql, params) {
+          if (!injected && sql.startsWith('SELECT pilot_id') && Number(params[0]) === user.nativeAward) {
+            injected = true;
+            await add(user.nativeAward, 'b', 'sent', 'late-receipt');
+          }
+          return connection.query(sql, params);
+        } };
+        for (let i = 0; i < 2; i++) await deliverAnnouncements(worker, discord.client, settings.cgas, legacy.stations.length);
+        assert.ok(injected);
+        assert.equal(discord.announcements.length, 1);
+        assert.ok(discord.announcements[0].payload.embeds[0].toJSON().description.includes(`(C${6500000 + user.delayed})`));
+        const [held] = await connection.query(`SELECT announcement_attempts, announcement_message_id, announcement_channel_id
+          FROM bot_cgas_completions WHERE announcement_status='pending' ORDER BY id`);
+        assert.equal(held.length, 9);
+        assert.ok(held.every(row => Number(row.announcement_attempts) === 0));
+        assert.equal(held[1].announcement_message_id, 'original-message');
+        assert.equal(held[2].announcement_channel_id, 'original-channel');
+
+        await connection.execute(`INSERT INTO bot_aviation_tour_completions (user_id, tour_id, tour_version,
+          completed_at, final_station_id, final_station_name, announcement_status, announcement_target_id)
+          VALUES (?, ?, ?, ?, 'astoria', 'Astoria', 'pending', ?)`,
+        [user.invalid, base.id, base.version, historicalDate, settings.base.channelId]);
+        const destination = { guildId: settings.guildId, ...settings.base };
+        for (let i = 0; i < 2; i++) await deliverAnnouncements(connection, discord.client, destination, base.stations.length, base);
+        assert.equal(discord.announcements.length, 2);
+        assert.equal(discord.announcements[1].payload.embeds[0].toJSON().title, '🏆 Grand Base Tour Complete!');
+      } finally {
+        await connection.rollback();
+        connection.release();
+      }
       await assertLegacyUnchanged();
     });
   });

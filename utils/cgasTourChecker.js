@@ -245,10 +245,17 @@ async function deliverAnnouncements(db, client, settings, stationCount, tour, re
     return;
   }
   await reconcileSending(db, channel, tour, client.user?.id, reviewedIds);
-  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', settings.channelId, reviewedIds);
-  const [jobs] = await db.query(`SELECT * FROM ${table} WHERE announcement_status='pending'${where}
-    AND announcement_attempts < ? AND (announcement_next_attempt_at IS NULL OR announcement_next_attempt_at <= UTC_TIMESTAMP())
-    ORDER BY id LIMIT 10`, [...params, MAX_ATTEMPTS]);
+  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', settings.channelId, reviewedIds, 'c.');
+  // Legacy versions share a single CGAS notice. Exclude conflicts before paging and again at claim time.
+  // The dual ledger already has one row per pilot and tour, so Base remains independent.
+  const peer = tour ? '' : `LEFT JOIN bot_cgas_completions other ON other.user_id=c.user_id AND other.id<>c.id
+    AND (other.announcement_status<>'none' OR other.announcement_message_id IS NOT NULL
+      OR other.announcement_channel_id IS NOT NULL)`;
+  const pending = `c.announcement_status='pending' AND c.announcement_message_id IS NULL
+    AND c.announcement_channel_id IS NULL${tour ? '' : ' AND other.id IS NULL'}`;
+  const [jobs] = await db.query(`SELECT c.* FROM ${table} c ${peer} WHERE ${pending}${where}
+    AND c.announcement_attempts < ? AND (c.announcement_next_attempt_at IS NULL OR c.announcement_next_attempt_at <= UTC_TIMESTAMP())
+    ORDER BY c.id LIMIT 10`, [...params, MAX_ATTEMPTS]);
   for (const job of jobs) {
     // Fetch content before claiming so a read error does not make delivery ambiguous.
     const recipient = await resolveRecipient(db, client, settings.guildId, job.user_id);
@@ -257,8 +264,9 @@ async function deliverAnnouncements(db, client, settings, stationCount, tour, re
     const embed = completionEmbed(job, recipient, originalCount || stationCount, tour);
     if (Number(job.baselined) && settings.reserveRetrospective
         && !await settings.reserveRetrospective(db, job, tour)) break;
-    const [claim] = await db.query(`UPDATE ${table} SET announcement_status='sending', announcement_attempts=announcement_attempts+1
-      WHERE id=? AND announcement_status='pending'`, [job.id]);
+    const [claim] = await db.query(`UPDATE ${table} c ${peer}
+      SET c.announcement_status='sending', c.announcement_attempts=c.announcement_attempts+1
+      WHERE c.id=? AND ${pending}${where}`, [job.id, ...params]);
     if (claim.affectedRows !== 1) continue;
     let sent;
     try {
