@@ -2,7 +2,7 @@
 
 `main` includes the deployed baseline `676187a741d3d2398ad2877d9caf19d971a624c9` by fast-forward. The original R06B source remains reachable from both shared bot branches. [Exact R06B source](https://github.com/JustSeanC/vUSCG-Bot/commit/676187a741d3d2398ad2877d9caf19d971a624c9) The existing native bridge, manual filing, pending PIREP review, training and role synchronization use their original paths.
 
-The existing bot can use a dedicated signed HTTP scope for Crew Center communications. Configure `OC_NOTICE_WORKER_ENABLED`, `OC_NOTICE_ORIGIN`, `OC_NOTICE_ENVIRONMENT` and a dedicated `OC_NOTICE_SERVICE_SECRET` through the existing protected deployment mechanism during a separately authorized rollout. Use the installed guild identity from `GUILD_ID`. The worker is off by default. The PHP service also has separate settings for source admission and dispatch. Use distinct service credentials, origins and guilds for the isolated test and live environments. A standard development push does not deploy or start the bot.
+The existing bot can use a dedicated signed HTTP scope for Crew Center communications. Configure `OC_NOTICE_WORKER_ENABLED`, `OC_NOTICE_ORIGIN`, `OC_NOTICE_ENVIRONMENT` and a dedicated `OC_NOTICE_SERVICE_SECRET` through the existing protected deployment mechanism during a separately authorized rollout. Use the installed guild identity from `GUILD_ID`. The worker is off by default. The PHP service also has separate settings for source admission and dispatch. Use mock transport and synthetic credentials for isolated qualification. Only an authorized rollout may exercise the operational guild and existing bot. A standard development push does not deploy or start the bot.
 
 The catalog refreshes every 30 minutes and uploads bounded pages of channel, forum, active thread and role names. Crew Center administrators approve the destinations. The worker polls every 30 seconds for at most five leases. Each lease is held for 120 seconds; the backend rechecks the authoritative event and destination before it permits a send. The worker fetches the current guild, channel/thread and permission information before sending. A verified private recipient comes from the existing linked pilot relationship. Training request and progression notices use the existing private thread mapper and `TRAINING_CHANNEL_ID`.
 
@@ -368,3 +368,7 @@ Generate that fixture with the backend's `backend/tests/staff-notice-portable.ph
 an explicitly authorized installed private test-channel acceptance remain
 separate gates. The owner-nominated live channel and actual Discord access have
 not been verified by these mocks.
+
+## Earlier paired qualification
+
+Retain the [original P23 receipts, approved operational guild boundary and rollback instructions](https://github.com/JustSeanC/vUSCG-Bot/blob/fa730fd79ac5f9d3d33e9e6917f89d3ebf0b3d78/docs/p23-notifications.md#qualified-pair). The historical checkout procedure does not apply to the current service layout. For current paths, backups, worker drain and verification use [integration and release](integration-and-release.md).
