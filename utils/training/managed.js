@@ -58,7 +58,7 @@ function refusal(operation, status, problem, origin) {
   return status === 401 || status === 403 ? rejected : unavailable;
 }
 
-// A review reference only preselects a report for the same signed-in instructor.
+// A review reference only preselects a flight or ground lesson for the same signed-in instructor.
 // Never accept a URL from the response body or include the reference in serialized details.
 const reviewLinks = new WeakMap();
 const recordingReviewLink = result => reviewLinks.get(result);

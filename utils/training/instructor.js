@@ -264,7 +264,7 @@ async function manage(root, entry = null) {
     if (entry) return await edit('No enrollment made. Check the current record in /training manage.', first);
     const link = managed.recordingReviewLink(lookup);
     const reviewLink = link ? row(new ButtonBuilder().setStyle(ButtonStyle.Link)
-      .setLabel(lookup.choices.length ? 'Review recording in Crew Center' : 'Open flight review').setURL(link)) : null;
+      .setLabel(lookup.choices.length ? 'Review recording in Crew Center' : 'Open Crew Center review').setURL(link)) : null;
     if (!lookup.choices.length) return await edit(null, first, reviewLink ? [reviewLink] : []);
     const select = opaque();
     const close = opaque();

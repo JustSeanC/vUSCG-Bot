@@ -140,8 +140,9 @@ test('only private lookup offers the recording selector, from the configured bri
   assert.ok(!JSON.stringify([h.log.calls, ...h.log.edits.slice(1)]).includes(selection));
 });
 
-for (const [i, summary] of ['Review the complete criteria.', 'This lesson is graded. The PIREP is pending.'].entries()) {
-  test('private lookup opens the exact flight without implying a recording: ' + summary, async t => {
+for (const [i, summary] of ['Review the complete criteria.', 'This lesson is graded. The PIREP is pending.',
+  'Open this assignment in Crew Center to review the full criteria before deciding.'].entries()) {
+  test('private lookup opens the exact review without implying a recording: ' + summary, async t => {
     const selection = '5a'.repeat(16);
     const h = harness(t, { requester: '99000000000000008' + i, steps: [], route: () => ({
       ...reply({ ...original, name: 'Trainee', summary, stamp, choices: [] }),
@@ -150,7 +151,7 @@ for (const [i, summary] of ['Review the complete criteria.', 'This lesson is gra
     await definition().execute({ interaction: h.root });
     assert.equal(h.log.acks[0], MessageFlags.Ephemeral);
     const link = h.last().components[0].components[0];
-    assert.equal(link.label, 'Open flight review');
+    assert.equal(link.label, 'Open Crew Center review');
     assert.equal(link.url, 'https://office.fixture.invalid/operations-center/training-center/review#selection=' + selection);
     assert.equal(link.custom_id, undefined);
     assert.deepEqual(h.actions(), ['lookup']);
