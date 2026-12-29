@@ -1,6 +1,6 @@
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { completionFromVisits } = require('./cgas');
-const { fetchPilotVisits, withTourLock, findPhpVmsAwardPivot,
+const { fetchPilotVisits, MAX_ATTEMPTS, findPhpVmsAwardPivot,
   awardPhpVmsAwards, deliverAnnouncements } = require('./cgasTourChecker');
 
 const limit = 10;
@@ -40,7 +40,7 @@ function inspectAchievement(row, prior, visits, tour, legacy) {
       && String(origin.final_pirep_id) === String(row.final_pirep_id)
       && origin.final_station_id === row.final_station_id
       && +new Date(origin.completed_at) === +new Date(row.completed_at)));
-  if (!matches || row.tour_version !== rule.version || Number(row.state) !== 1
+  if (!matches || row.tour_version !== rule.version
     || !row.final_pirep_id || !row.pilot_id || !Number.isSafeInteger(Number(row.id))) return null;
   const earned = completionFromVisits(rule, visits);
   if (!earned.complete || +earned.completedAt !== +new Date(row.completed_at)
@@ -50,7 +50,7 @@ function inspectAchievement(row, prior, visits, tour, legacy) {
     earned.results.map(s => [s.id, s.firstVisit, s.firstPirepId])]);
 }
 
-async function inspect(db, context, { tourId, action, after = 0 }, ids) {
+async function inspect(db, context, { tourId, action, after = 0 }, automatic = false) {
   const { legacy, tours, delivery } = context;
   const index = tours.findIndex(item => item.id === tourId);
   if (index < 0 || !['award', 'announcement'].includes(action)
@@ -58,14 +58,19 @@ async function inspect(db, context, { tourId, action, after = 0 }, ids) {
   const tour = tours[index];
   const settings = delivery[index];
   await context.verifyLegacyLedger(db);
-  if (!await context.readVersion(db, tour)) throw new Error('A reviewed dual-tour baseline is required.');
+  if (!await context.readVersion(db, tour)) throw new Error('A dual-tour baseline is required.');
   const pivot = await findPhpVmsAwardPivot(db);
   const [[award]] = settings.awardId ? await db.query('SELECT name FROM awards WHERE id=?', [settings.awardId]) : [[]];
-  const verified = Boolean(pivot && award?.name === tour.name);
+  const verified = Boolean(pivot && award?.name?.toUpperCase() === tour.name.toUpperCase());
   const destination = settings.guildId && settings.channelId ? [settings.guildId, settings.channelId] : null;
-  const [rows] = await db.query(`SELECT c.*, u.state, u.pilot_id FROM bot_aviation_tour_completions c
+  const due = `c.${action}_attempts < ${MAX_ATTEMPTS}
+    AND (c.${action}_next_attempt_at IS NULL OR c.${action}_next_attempt_at <= UTC_TIMESTAMP())`;
+  const work = action === 'award'
+    ? `c.award_status IN ('disabled','pending','failed') AND ${due}`
+    : `c.announcement_status='sending' OR (c.announcement_status IN ('none','pending') AND ${due})`;
+  const [rows] = await db.query(`SELECT c.*, u.pilot_id FROM bot_aviation_tour_completions c
     LEFT JOIN users u ON u.id=c.user_id WHERE c.tour_id=? AND c.baselined=1
-    AND ${ids ? `c.id IN (${placeholders(ids)})` : 'c.id>?'} ORDER BY c.id LIMIT 10`, [tourId, ...(ids || [after])]);
+    AND c.id>? ${automatic ? `AND (${work})` : ''} ORDER BY c.id LIMIT 10`, [tourId, after]);
   const results = [];
   if (rows.length) {
     const users = rows.map(r => r.user_id);
@@ -79,13 +84,15 @@ async function inspect(db, context, { tourId, action, after = 0 }, ids) {
       const samePilot = other => String(other.user_id) === String(row.user_id);
       const prior = old.filter(samePilot);
       const evidence = inspectAchievement(row, prior, visits.filter(samePilot), tour, legacy);
-      const status = projectionState(row, prior, native.some(samePilot), verified, destination, evidence);
+      const nativeCount = native.filter(samePilot).length;
+      const status = projectionState(row, prior, nativeCount > 0, verified, destination, evidence);
+      if (nativeCount > 1) status.award = 'review: duplicate native awards';
       results.push({
         id: Number(row.id), pilot: String(row.user_id), version: row.tour_version,
         completed: new Date(row.completed_at).toISOString(), evidence,
-        recognition: prior.length || native.some(samePilot) || status.announcement === 'confirmed'
+        recognition: prior.length || nativeCount || status.announcement === 'confirmed'
           ? 'previously recognized' : (evidence ? 'newly eligible' : 'review: historical evidence'),
-        ...status, attempts: Number(row[action + '_attempts']),
+        ...status, stored: row[action + '_status'], attempts: Number(row[action + '_attempts']),
         pinnedTarget: action === 'award' ? row.award_id : row.announcement_target_id,
       });
     }
@@ -109,63 +116,91 @@ async function previewHistory(pool, context, request) {
       const page = await inspect(db, context, request);
       const batch = selection(page, request);
       await db.commit();
-      return { ...batch, results: page.results, digest: batch.jobs.length ? digestOf(batch) : null,
+      return { ...batch, results: page.results,
         next: page.results.length === limit ? page.results.at(-1).id : null };
     } catch (error) { await db.rollback(); throw error; }
   } finally { if (db !== pool) db.release(); }
 }
 
-async function approveHistory(pool, context, request, { digest, operator, reason }) {
-  if (!/^[a-f0-9]{64}$/.test(digest || '') || !operator?.trim() || operator.length > 80
-      || !reason?.trim() || reason.length > 255) throw new Error('Provide the exact preview digest, operator and approval reason.');
-  return withTourLock(pool, async db => {
-    await db.beginTransaction();
-    try {
-      const [[existing]] = await db.query('SELECT digest FROM bot_aviation_tour_approvals WHERE digest=?', [digest]);
-      if (existing) {
-        await db.rollback();
-        return { digest, replay: true, queued: 0 };
+// The existing append-only ledger records what this activation recognized.
+// The worker can insert and read receipts, never amend them.
+async function record(db, digest, event, actor, reason) {
+  await db.query(`INSERT INTO bot_aviation_tour_approvals
+    (digest, batch_json, operator_name, database_actor, reason, approved_at)
+    VALUES (?, ?, ?, CURRENT_USER(), ?, UTC_TIMESTAMP())`, [digest, JSON.stringify(event), actor, reason]);
+}
+
+// All checkers hold the same MySQL lock. Reserve before the Discord call so a
+// process restart cannot refill the shared five-minute window. A crash before
+// the claim costs at most one window, leaving the original pending job intact.
+async function reserveRetrospective(db, job, tour) {
+  const [[recent]] = await db.query(`SELECT 1 FROM bot_aviation_tour_approvals
+    WHERE operator_name='FB-057 retrospective'
+      AND approved_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE) LIMIT 1`);
+  if (recent) return false;
+  const event = [tour?.id || 'legacy-cgas', String(job.id), Number(job.announcement_attempts) + 1, randomUUID()];
+  await record(db, digestOf(event), event, 'FB-057 retrospective', 'Reserve one retrospective announcement attempt');
+  return true;
+}
+
+// A retry must still match the exact recipient, roster, accepted arrivals,
+// original completion and destination recorded with the initial claim.
+async function prepare(db, page, action, row) {
+  const { tour, target } = page;
+  if (!target || !row.evidence) return false;
+  const award = action === 'award';
+  const pinned = award ? target : target[1];
+  const fresh = row[action] === 'missing' && !row.pinnedTarget && !row.attempts;
+  const retry = award ? ['pending', 'failed'].includes(row.stored) && ['pending', 'failed', 'present'].includes(row.award)
+    : ['pending', 'sending'].includes(row.announcement);
+  if (!fresh && !(retry && String(row.pinnedTarget) === String(pinned))) return false;
+  const event = [tour.id, action, target, row.id, row.pilot, row.version, row.completed, row.evidence];
+  const digest = digestOf(event);
+  const [[saved]] = await db.query('SELECT digest FROM bot_aviation_tour_approvals WHERE digest=?', [digest]);
+  if (!fresh || saved) return !fresh && Boolean(saved);
+
+  await db.beginTransaction();
+  try {
+    await record(db, digest, event, 'FB-057 automatic', 'Verified historical ' + action);
+    const [update] = await db.query(`UPDATE bot_aviation_tour_completions
+      SET ${award ? "award_id=?, award_status='pending'" : "announcement_target_id=?, announcement_status='pending'"}
+      WHERE baselined=1 AND tour_id=? AND id=? AND ${action}_attempts=0
+      AND ${award ? "award_status='disabled' AND award_id IS NULL" : "announcement_status='none' AND announcement_target_id IS NULL"}`,
+    [pinned, tour.id, row.id]);
+    if (update.affectedRows !== 1) {
+      await db.rollback();
+      return false;
+    }
+    await db.commit();
+    return true;
+  } catch (error) { await db.rollback(); throw error; }
+}
+
+// Page past every retained receipt and exception. Only eligible work consumes
+// the budget. The next tick resumes directly from the durable delivery states.
+async function dispatchHistory(db, client, context) {
+  const selected = { award: 0, announcement: 0 };
+  for (const action of ['award', 'announcement']) {
+    const budget = action === 'award' ? limit : 1;
+    for (const tour of context.tours) {
+      let after = 0;
+      while (selected[action] < budget) {
+        const page = await inspect(db, context, { tourId: tour.id, action, after }, true);
+        const ids = [];
+        for (const row of page.results) {
+          if (!await prepare(db, page, action, row)) continue;
+          ids.push(row.id);
+          if (++selected[action] === budget) break;
+        }
+        if (ids.length && action === 'award') await awardPhpVmsAwards(db, page.settings, tour, ids);
+        if (ids.length && action === 'announcement') await deliverAnnouncements(db, client,
+          { ...page.settings, originalStationCount: context.legacy.stations.length }, tour.stations.length, tour, ids);
+        if (page.results.length < limit) break;
+        after = page.results.at(-1).id;
       }
-      const page = await inspect(db, context, request);
-      const batch = selection(page, request);
-      if (!batch.jobs.length || digest !== digestOf(batch)) throw new Error('Selection changed. Preview again.');
-      await db.query(`INSERT INTO bot_aviation_tour_approvals
-        (digest, batch_json, operator_name, database_actor, reason) VALUES (?, ?, ?, CURRENT_USER(), ?)`,
-      [digest, JSON.stringify(batch), operator.trim(), reason.trim()]);
-      const award = request.action === 'award';
-      const [update] = await db.query(`UPDATE bot_aviation_tour_completions
-        SET ${award ? "award_id=?, award_status='pending'" : "announcement_target_id=?, announcement_status='pending'"}
-        WHERE baselined=1 AND tour_id=? AND id IN (${placeholders(batch.jobs)})
-          AND ${award ? "award_status='disabled' AND award_id IS NULL" : "announcement_status='none' AND announcement_target_id IS NULL"}`,
-      [award ? batch.target : page.settings.channelId, batch.tourId, ...batch.jobs.map(job => job[0])]);
-      if (update.affectedRows !== batch.jobs.length) throw new Error('Delivery changed. Preview again.');
-      await db.commit();
-      return { digest, queued: update.affectedRows };
-    } catch (error) { await db.rollback(); throw error; }
-  });
-}
-
-// Called only by the dual worker holding the checker lock. A paused, stale,
-// missing or renamed mapping must never redirect the approved projection.
-async function dispatchHistoricalBatch(db, client, context, digest) {
-  if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('A historical batch requires a reviewed SHA-256 digest.');
-  const [[saved]] = await db.query('SELECT batch_json FROM bot_aviation_tour_approvals WHERE digest=?', [digest]);
-  if (!saved) throw new Error('Unknown historical batch. Pause and review.');
-  const { tourId, action, target, jobs } = typeof saved.batch_json === 'string'
-    ? JSON.parse(saved.batch_json) : saved.batch_json;
-  if (digest !== digestOf({ tourId, action, target, jobs }) || !jobs.length || jobs.length > limit) {
-    throw new Error('Historical approval failed its integrity check.');
+    }
   }
-  const { results, settings, tour, target: current } = await inspect(db, context, { tourId, action }, jobs.map(job => job[0]));
-  if (digestOf(target) !== digestOf(current)) throw new Error('Historical destination changed. Pause and review.');
-  const ids = results.filter(row => {
-    const state = action === 'award' ? ['pending', 'failed', 'present'] : ['pending', 'sending'];
-    return state.includes(row[action]) && String(row.pinnedTarget) === String(action === 'award' ? target : target[1])
-      && jobs.some(job => digestOf(job) === digestOf([row.id, row.pilot, row.version, row.completed, row.evidence]));
-  }).map(r => r.id);
-  if (ids.length && action === 'award') await awardPhpVmsAwards(db, settings, tour, ids);
-  if (ids.length && action === 'announcement') await deliverAnnouncements(db, client,
-    { ...settings, originalStationCount: context.legacy.stations.length }, tour.stations.length, tour, ids);
+  return selected;
 }
 
-module.exports = { previewHistory, approveHistory, dispatchHistoricalBatch, inspectAchievement, projectionState };
+module.exports = { previewHistory, dispatchHistory, reserveRetrospective, inspectAchievement, projectionState };

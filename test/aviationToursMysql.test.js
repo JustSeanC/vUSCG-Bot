@@ -9,7 +9,7 @@ const {
   historyContext, initializeAviationTours, previewAviationTourTransition, readTourAchievements, runAviationTours,
 } = require('../utils/aviationTourAchievements');
 
-const { previewHistory, approveHistory } = require('../utils/aviationTourHistory');
+const { previewHistory } = require('../utils/aviationTourHistory');
 
 const port = process.env.AVIATION_TOUR_TEST_MYSQL_PORT;
 const version = process.env.AVIATION_TOUR_TEST_MYSQL_VERSION;
@@ -22,10 +22,11 @@ const user = {
   legacy: 1001, historical: 1002, invalid: 1003, inactive: 1004,
   future: 1005, cgasOnly: 1006, delayed: 1007, uncertain: 1008, nativeAward: 1009,
 };
+const priorCgas = [2011, 2012, 2013, 2014];
 const settings = {
   guildId: '190000000000000001',
   cgas: { channelId: '190000000000000011', roleId: '190000000000000012', awardId: 16 },
-  base: { channelId: '190000000000000021', roleId: '190000000000000022', awardId: 22 },
+  base: { channelId: '190000000000000011', roleId: '190000000000000022', awardId: 22 },
 };
 
 function mockDiscord() {
@@ -38,6 +39,7 @@ function mockDiscord() {
         assert.ok([settings.cgas.channelId, settings.base.channelId].includes(channelId));
         return {
           id: channelId,
+          name: 'mission-notices',
           guildId: settings.guildId,
           isTextBased: () => true,
           messages: { fetch: async () => [] },
@@ -106,11 +108,11 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
     for (const file of ['001_cgas_tour.sql', '002_cgas_historical_announcements.sql', '003_cgas_phpvms_awards.sql']) {
       await db.query(await sql(file));
     }
-    await db.query('INSERT INTO users VALUES ?', [Object.values(user).map(id =>
+    await db.query('INSERT INTO users VALUES ?', [[...Object.values(user), ...priorCgas].map(id =>
       [id, 6500000 + id, `FixturePilot${id} PrivateSurname`, id === user.inactive ? 2 : 1])]);
     await db.query('INSERT INTO discord_links VALUES ?', [Object.values(user).map(id =>
       [String(190000000000000000n + BigInt(id)), 6500000 + id])]);
-    await db.query('INSERT INTO awards (id, name) VALUES ?', [[[16, 'CGAS Grand Tour'], [22, 'Grand Base Tour']]]);
+    await db.query('INSERT INTO awards (id, name) VALUES ?', [[[16, 'CGAS GRAND TOUR'], [22, 'Grand Base Tour']]]);
     await db.execute('INSERT INTO user_awards (award_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?)',
       [settings.base.awardId, user.nativeAward, legacyDate, legacyDate]);
     await db.execute(`INSERT INTO bot_cgas_tour_versions (version, requirement_hash, roster_json, baseline_status,
@@ -125,6 +127,17 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
        '190000000000090001', '190000000000099001', 'awarded', 'awarded')`, [
       user.legacy, legacy.version, legacyDate, 'b'.repeat(64),
     ]);
+    for (const [index, id] of priorCgas.entries()) {
+      await db.execute(`INSERT INTO bot_cgas_completions (user_id, tour_version, completed_at, final_station_id,
+        final_station_name, final_pirep_id, announcement_status, announcement_token, announcement_channel_id,
+        announcement_message_id, role_status, award_status) VALUES
+        (?, ?, '2025-10-02 12:00:00', 'san-diego', 'CGAS San Diego', ?, 'sent', ?, ?, ?, 'awarded', 'awarded')`, [
+        id, legacy.version, `private-fixture-${id}-san-diego`, String(index + 1).repeat(64),
+        settings.cgas.channelId, String(190000000000099002n + BigInt(index)),
+      ]);
+      await db.execute('INSERT INTO user_awards (award_id, user_id, created_at, updated_at) VALUES (16, ?, ?, ?)',
+        [id, historicalDate, historicalDate]);
+    }
     const [legacyVersion] = await db.query('SELECT * FROM bot_cgas_tour_versions');
     const [legacyReceipt] = await db.query('SELECT * FROM bot_cgas_completions');
     const codeOf = station => station.airportCodes.find(code => code.length === 3) ?? station.airportCodes[0];
@@ -136,6 +149,9 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
     const arrivals = (id, stations) => db.query('INSERT INTO pireps VALUES ?', [stations.map(station => [
       `private-fixture-${id}-${station.id}`, id, 2, 'NONE', codeOf(station), historicalDate, null,
     ])]);
+    for (const id of priorCgas) await arrivals(id, base.stations);
+    await db.query("UPDATE pireps SET submitted_at='2025-10-02 12:00:00' WHERE user_id IN (?) AND arr_airport_id=?",
+      [priorCgas, codeOf(retiredLastStop)]);
     await arrivals(user.historical, base.stations);
     await arrivals(user.cgasOnly, cgas.stations);
     await arrivals(user.invalid, omitLast(cgas.stations));
@@ -184,7 +200,9 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
       const preview = await previewAviationTourTransition(db, { baseAwardId: settings.base.awardId });
       assert.ok(preview && typeof preview === 'object');
       assert.equal(preview.qualifying.cgasOnly, 2);
-      assert.equal(preview.qualifying.both, 1);
+      assert.equal(preview.qualifying.both, 6);
+      assert.equal(preview.qualifying.cgasWithLegacyReceipt, 4);
+      assert.equal(preview.qualifying.baseWithLegacyReceipt, 4);
       assert.doesNotMatch(JSON.stringify(preview), /FixturePilot|PrivateSurname|private-fixture|private-legacy-report|6501001/);
       assert.deepEqual(await completions(), []);
       assert.deepEqual((await db.query('SELECT * FROM bot_aviation_tour_versions'))[0], []);
@@ -211,27 +229,121 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
       await Promise.all([initializeAviationTours(db), initializeAviationTours(db)]);
       const seeded = await completions();
       assert.deepEqual(keysOf(seeded), [
-        [user.legacy, cgas.id], [user.historical, cgas.id], [user.historical, base.id], [user.cgasOnly, cgas.id],
+        [user.legacy, cgas.id], [user.historical, cgas.id], [user.historical, base.id],
+        [user.inactive, cgas.id], [user.inactive, base.id], [user.cgasOnly, cgas.id],
         [user.nativeAward, cgas.id],
+        ...priorCgas.flatMap(id => [[id, cgas.id], [id, base.id]]),
       ]);
       assert.equal(Number(seeded[0].legacy_completion_id), 228);
       assert.equal(new Date(seeded[0].completed_at).toISOString(), '2025-08-01T09:45:00.000Z');
       assert.equal(new Date(seeded[1].completed_at).toISOString(), '2025-10-01T12:00:00.000Z');
       seeded.forEach(assertSilent);
-      assert.deepEqual(seeded.slice(1).map(row => row.tour_version), [cgas.version, base.version, cgas.version, cgas.version]);
+      assert.deepEqual(seeded.slice(1).map(row => row.tour_version),
+        [cgas.version, base.version, cgas.version, base.version, cgas.version, cgas.version,
+          ...priorCgas.flatMap(() => [legacy.version, base.version])]);
       await initializeAviationTours(db);
-      await run();
       assert.deepEqual(await completions(), seeded);
       assert.deepEqual(mock.announcements, []);
       assert.deepEqual(mock.roles, []);
       await assertLegacyUnchanged();
     });
 
-    await t.test('concurrent scans deliver both new milestones independently and preserve an existing native award', async () => {
+    const preview = (tour, action = 'award') => previewHistory(db, historyContext(settings), { tourId: tour.id, action });
+    const countFor = async id => (await db.query('SELECT user_id FROM user_awards WHERE award_id=?', [id]))[0].length;
+    // Only the disposable fixture administrator advances the pacing clock.
+    const advance = async () => db.query(`UPDATE bot_aviation_tour_approvals
+      SET approved_at=DATE_SUB(approved_at, INTERVAL 6 MINUTE) WHERE operator_name='FB-057 retrospective'`);
+
+    await t.test('read-only inventory retains prior receipts and wrong award or channel mappings stop before effects', async () => {
+      const page = await preview(cgas);
+      const old = page.results.find(row => row.pilot === String(user.legacy));
+      assert.equal(old.announcement, 'confirmed');
+      assert.equal(old.evidence, null);
+      assert.equal(old.award, 'review: receipt without native award');
+      assert.equal(page.jobs.length, 4);
+      assert.doesNotMatch(JSON.stringify(page), /FixturePilot|PrivateSurname|private-fixture|private-legacy-report|6501001/);
+      await db.query('UPDATE awards SET name=? WHERE id=22', ['Incorrect award']);
+      await assert.rejects(run(), /must match/);
+      assert.deepEqual((await preview(base)).jobs, []);
+      await db.query('UPDATE awards SET name=? WHERE id=22', [base.name]);
+      await assert.rejects(runAviationTours({ db, client: mock.client, settings: {
+        ...settings, base: { ...settings.base, channelId: 'another-channel' },
+      } }), /same mission-notices/);
+      assert.equal((await db.query('SELECT * FROM bot_aviation_tour_approvals'))[0].length, 0);
+      assert.equal(await countFor(16), 4);
+      assert.equal(mock.announcements.length, 0);
+    });
+
+    await t.test('automatic history preserves inactive completions, recovers after interruption and limits both tours together', async () => {
+      await Promise.all([run(), run()]);
+      await run();
+      assert.equal(await countFor(16), 8);
+      assert.equal(await countFor(22), 7);
+      assert.equal(mock.announcements.length, 1);
+      const inactive = rows => rows.find(row => Number(row.user_id) === user.inactive && row.tour_id === cgas.id);
+      assert.equal(inactive(await completions()).announcement_status, 'pending');
+      await db.query('UPDATE pireps SET state=1 WHERE user_id=?', [user.inactive]);
+      await advance();
+      await run();
+      assert.equal(inactive(await completions()).announcement_status, 'pending');
+      assert.equal(mock.announcements.length, 2, 'a held receipt must not block other pilots');
+      await db.query('UPDATE pireps SET state=2 WHERE user_id=?', [user.inactive]);
+      await advance();
+      await run();
+      assert.equal(inactive(await completions()).announcement_status, 'sent');
+      await advance();
+      await run();
+      mock.failNext();
+      await advance();
+      await run();
+      await advance();
+      await run();
+      await advance();
+      await run();
+      for (let i = 0; i < 4; i++) {
+        await advance();
+        await run();
+      }
+      const history = await preview(base, 'announcement');
+      assert.deepEqual(history.results.map(row => row.announcement).sort(), [...Array(5).fill('confirmed'), 'uncertain']);
+      assert.equal(mock.announcements.length, 10);
+      for (const { payload } of mock.announcements) {
+        const embed = payload.embeds[0].toJSON();
+        assert.match(embed.description, /Retrospective recognition/);
+        assert.doesNotMatch(embed.description, /PrivateSurname/);
+        const earned = priorCgas.some(id => embed.description.includes(`(C${6500000 + id})`))
+          ? '2025-10-02T12:00:00Z' : '2025-10-01T12:00:00Z';
+        assert.equal(embed.fields[2].value, '<t:' + Date.parse(earned) / 1000 + ':d>');
+        assert.deepEqual(payload.allowedMentions, { parse: [], users: [] });
+      }
+      assert.equal(mock.roles.length, 0);
+      const [audit] = await db.query(`SELECT operator_name, COUNT(*) AS n FROM bot_aviation_tour_approvals
+        GROUP BY operator_name ORDER BY operator_name`);
+      assert.deepEqual(audit.map(row => [row.operator_name, Number(row.n)]),
+        [['FB-057 automatic', 20], ['FB-057 retrospective', 10]]);
+      await assertLegacyUnchanged();
+    });
+
+    await t.test('four prior CGAS completers earn only Base while the fifth earns only current CGAS', async () => {
+      for (const id of [...priorCgas, user.cgasOnly]) {
+        const [awards] = await db.execute('SELECT award_id FROM user_awards WHERE user_id=? ORDER BY award_id', [id]);
+        assert.deepEqual(awards.map(row => row.award_id), id === user.cgasOnly ? [16] : [16, 22]);
+        const titles = mock.announcements.map(item => item.payload.embeds[0].toJSON())
+          .filter(embed => embed.description.includes(`(C${6500000 + id})`)).map(embed => embed.title);
+        assert.deepEqual(titles, [id === user.cgasOnly ? '🏆 CGAS Grand Tour Complete!' : '🏆 Grand Base Tour Complete!']);
+      }
+      await assertLegacyUnchanged();
+    });
+
+    await t.test('ongoing scans deliver both milestones and recognize late history without replacing native awards', async () => {
       await arrivals(user.delayed, base.stations);
       await addNewLastStop(user.future);
       await addNewLastStop(user.nativeAward, codeOf(retiredLastStop));
       await Promise.all([run(), run()]);
+      await advance();
+      await run();
+      await advance();
+      await run();
       await run();
       const rows = await completions();
       const newTours = rows.filter(row => Number(row.user_id) === user.future);
@@ -240,25 +352,26 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
         [[0, 'sent', 'awarded', 'awarded'], [0, 'sent', 'awarded', 'awarded']]);
       const delayed = rows.filter(row => Number(row.user_id) === user.delayed);
       assert.deepEqual(keysOf(delayed), [[user.delayed, cgas.id], [user.delayed, base.id]]);
-      delayed.forEach(assertSilent);
-      const preexisting = rows.filter(row => Number(row.user_id) === user.nativeAward);
-      assert.deepEqual(keysOf(preexisting), [[user.nativeAward, cgas.id], [user.nativeAward, base.id]]);
-      preexisting.forEach(assertSilent);
+      assert.ok(delayed.every(row => Number(row.baselined) === 1 && row.announcement_status === 'sent'
+        && row.award_status === 'awarded' && row.role_status === 'disabled'));
+      const native = rows.find(row => Number(row.user_id) === user.nativeAward && row.tour_id === base.id);
+      assert.equal(native.announcement_status, 'sent');
+      assert.equal(native.award_status, 'disabled');
+      const [original] = await db.query('SELECT created_at FROM user_awards WHERE award_id=22 AND user_id=?', [user.nativeAward]);
+      assert.equal(original.length, 1);
+      assert.equal(new Date(original[0].created_at).toISOString(), '2025-08-01T09:45:00.000Z');
       const achievementsFor = async tour => (await readTourAchievements(db, tour, [user.legacy, user.future]))
         .map(row => Number(row.user_id)).sort();
       assert.deepEqual(await achievementsFor(cgas), [user.legacy, user.future]);
       assert.deepEqual(await achievementsFor(base), [user.future]);
-      assert.deepEqual(mock.announcements.map(item => item.channelId).sort(), [settings.cgas.channelId, settings.base.channelId]);
-      for (const { payload } of mock.announcements) assert.deepEqual(payload.allowedMentions.parse, []);
+      assert.equal(await countFor(16), 10);
+      assert.equal(await countFor(22), 9);
+      assert.equal(mock.announcements.length, 15);
       assert.deepEqual(mock.roles.map(item => item.roleId).sort(), [settings.cgas.roleId, settings.base.roleId]);
-      const [awards] = await db.query('SELECT award_id, user_id, created_at FROM user_awards ORDER BY award_id, user_id');
-      assert.deepEqual(awards.map(row => [Number(row.user_id), row.award_id]),
-        [[user.future, 16], [user.future, 22], [user.nativeAward, 22]]);
-      assert.equal(new Date(awards[2].created_at).toISOString(), '2025-08-01T09:45:00.000Z');
       await assertLegacyUnchanged();
     });
 
-    await t.test('ambiguous delivery is retained and is never retried automatically', async () => {
+    await t.test('ambiguous ongoing delivery is retained and never retried automatically', async () => {
       mock.failNext();
       await addNewLastStop(user.uncertain);
       await run();
@@ -266,68 +379,21 @@ test(`Aviation tour transition on disposable MySQL ${version ?? ''}`.trim(),
       const outcome = (await completions()).filter(row => Number(row.user_id) === user.uncertain);
       assert.deepEqual(keysOf(outcome), [[user.uncertain, cgas.id]]);
       assert.equal(outcome[0].announcement_status, 'uncertain');
-      assert.equal(mock.announcements.length, 3);
+      assert.equal(mock.announcements.length, 16);
       await assertLegacyUnchanged();
     });
 
-    await t.test('historical recognition requires a current bounded approval, then a separate worker release', async () => {
-      const context = historyContext(settings);
-      const preview = (tour, action = 'award') => previewHistory(db, context, { tourId: tour.id, action });
-      const approve = page => approveHistory(db, context, page, {
-        digest: page.digest, operator: 'Fixture', reason: 'Review isolated tour records',
-      });
-      const execute = page => runAviationTours({ db, client: mock.client, settings: { ...settings, historyBatch: page.digest } });
-      const cgasPage = await preview(cgas);
-      const old = cgasPage.results.find(row => row.pilot === String(user.legacy));
-      assert.equal(old.announcement, 'confirmed');
-      assert.equal(old.evidence, null);
-      assert.equal(old.award, 'review: receipt without native award');
-      assert.doesNotMatch(JSON.stringify(cgasPage), /FixturePilot|PrivateSurname|private-fixture|private-legacy-report|6501001/);
-      const page = await preview(base);
-      assert.deepEqual(page.jobs.map(job => job[1]).sort(), [user.historical, user.delayed].map(String));
-      assert.equal(page.results.find(row => row.pilot === String(user.nativeAward)).award, 'present');
-      assert.equal((await db.query('SELECT * FROM bot_aviation_tour_approvals'))[0].length, 0);
-      await db.query('UPDATE awards SET name=? WHERE id=22', ['Incorrect award']);
-      await assert.rejects(approve(page), /Selection changed/);
-      assert.equal((await preview(base)).digest, null);
-      await db.query('UPDATE awards SET name=? WHERE id=22', [base.name]);
-      assert.equal((await approve(page)).queued, 2);
-      assert.equal((await approve(page)).replay, true);
-      const countFor = async id => (await db.query('SELECT user_id FROM user_awards WHERE award_id=?', [id]))[0].length;
-      await run();
-      assert.equal(await countFor(22), 2);
-      // Changing a report after approval must put the original affected row on hold.
-      await db.query('UPDATE pireps SET state=1 WHERE user_id=?', [user.delayed]);
-      await execute(page);
-      assert.equal(await countFor(22), 3);
-      await db.query('UPDATE pireps SET state=2 WHERE user_id=?', [user.delayed]);
-      await execute(page);
-      await execute(page);
-      assert.equal(await countFor(22), 4);
-      assert.equal((await preview(base)).digest, null);
-      assert.equal((await approve(page)).replay, true);
-      assert.equal((await approve(cgasPage)).queued, 4);
-      await execute(cgasPage);
-      assert.equal(await countFor(16), 6);
-      assert.equal(mock.announcements.length, 3);
-      const notices = await preview(base, 'announcement');
-      assert.equal((await approve(notices)).queued, 3);
-      await run();
-      assert.equal(mock.announcements.length, 3);
-      mock.failNext();
-      await execute(notices);
-      await execute(notices);
-      assert.equal(mock.announcements.length, 6);
-      const history = await preview(base, 'announcement');
-      assert.equal(history.digest, null);
-      assert.deepEqual(history.results.map(row => row.announcement).sort(), ['confirmed', 'confirmed', 'uncertain']);
-      for (const { payload } of mock.announcements.slice(3)) {
-        const embed = payload.embeds[0].toJSON();
-        assert.match(embed.description, /Retrospective recognition/);
-        assert.doesNotMatch(embed.description, /PrivateSurname/);
-        assert.deepEqual(payload.allowedMentions.parse, []);
+    await t.test('more than ten late historical awards drain automatically across ticks and replay once', async () => {
+      for (let id = 3000; id < 3011; id++) {
+        await db.execute("INSERT INTO users VALUES (?, ?, 'Fixture Pilot', 1)", [id, 6500000 + id]);
+        await arrivals(id, cgas.stations);
       }
-      assert.equal(mock.roles.length, 3);
+      const before = await countFor(16);
+      await run();
+      assert.equal(await countFor(16), before + 10);
+      await run();
+      await run();
+      assert.equal(await countFor(16), before + 11);
       await assertLegacyUnchanged();
     });
   });

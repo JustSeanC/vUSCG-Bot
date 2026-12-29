@@ -20,7 +20,7 @@ async function main() {
   try {
     const result = await withTourLock(db, async connection => {
       if (await hasBaseline(connection)) {
-        throw new Error('A dual-tour baseline exists. Retrospective announcements require a separately reviewed reconciliation.');
+        throw new Error('A dual-tour baseline exists. The enabled dual-tour worker handles retrospective announcements automatically. No legacy jobs were queued.');
       }
       return queueHistoricalAnnouncements(connection, tour);
     });
