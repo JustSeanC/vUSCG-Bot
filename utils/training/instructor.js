@@ -189,9 +189,9 @@ async function manage(root, entry = null) {
     const first = card(record, lookup.name, lookup.summary);
     if (entry) return await edit('No enrollment made. Check the current record in /training manage.', first);
     const link = managed.recordingReviewLink(lookup);
-    const recording = link ? row(new ButtonBuilder().setStyle(ButtonStyle.Link)
-      .setLabel('Review recording in Crew Center').setURL(link)) : null;
-    if (!lookup.choices.length) return await edit(null, first, recording ? [recording] : []);
+    const reviewLink = link ? row(new ButtonBuilder().setStyle(ButtonStyle.Link)
+      .setLabel(lookup.choices.length ? 'Review recording in Crew Center' : 'Open flight review').setURL(link)) : null;
+    if (!lookup.choices.length) return await edit(null, first, reviewLink ? [reviewLink] : []);
     const select = opaque();
     const close = opaque();
     const options = lookup.choices;
@@ -202,7 +202,7 @@ async function manage(root, entry = null) {
       button(ids[index], label, options.length === 1 ? ButtonStyle.Primary : ButtonStyle.Secondary)), button(close, 'Close'))] :
       [row(new StringSelectMenuBuilder().setCustomId(select).setPlaceholder('Choose an action to review')
         .addOptions(lookup.choices.map(({ label }, index) => ({ label, value: String(index) })))), row(button(close, 'Close'))];
-    if (recording) actions.push(recording);
+    if (reviewLink) actions.push(reviewLink);
     const initial = await edit('Only you can see this review. Nothing changes until you confirm.', first, actions);
     const click = await collect(root, initial, deadline, [...ids, close], direct ? null : select);
     if (click.customId === close) {

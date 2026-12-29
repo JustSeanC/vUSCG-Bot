@@ -139,6 +139,24 @@ test('only private lookup offers the recording selector, from the configured bri
   assert.ok(!JSON.stringify([h.log.calls, ...h.log.edits.slice(1)]).includes(selection));
 });
 
+for (const [i, summary] of ['Review the complete criteria.', 'This lesson is graded. The PIREP is pending.'].entries()) {
+  test('private lookup opens the exact flight without implying a recording: ' + summary, async t => {
+    const selection = '5a'.repeat(16);
+    const h = harness(t, { requester: '99000000000000008' + i, steps: [], route: () => ({
+      ...reply({ ...original, name: 'Trainee', summary, stamp, choices: [] }),
+      headers: { get: name => name === 'X-OC-Review-Selection' ? selection : null },
+    }) });
+    await definition().execute({ interaction: h.root });
+    assert.equal(h.log.acks[0], MessageFlags.Ephemeral);
+    const link = h.last().components[0].components[0];
+    assert.equal(link.label, 'Open flight review');
+    assert.equal(link.url, 'https://office.fixture.invalid/operations-center/training-center/review#selection=' + selection);
+    assert.equal(link.custom_id, undefined);
+    assert.deepEqual(h.actions(), ['lookup']);
+    assert.deepEqual(h.last().allowedMentions.parse, []);
+  });
+}
+
 test('ignore missing or invalid selectors and links supplied in JSON, without blocking a closed review', async t => {
   const h = harness(t, { steps: ['Close'], route: () => ({
     ...reply({ ...original, name: 'Trainee', summary: 'Existing report.', stamp,
