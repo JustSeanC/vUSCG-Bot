@@ -87,13 +87,18 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     const signature = createHmac('sha256', secret).update(['POST', path, timestamp, nonce, body].join('\n')).digest('hex');
     try {
       const response = await fetchImpl(new URL(path, root), {
-        method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(operation === 'award' ? 3500 : 7500), size: 16000,
+        method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(operation === 'award' ? 3500 : 7500),
+        // Up to 50 private display names, each at most 250 Unicode characters before JSON escaping.
+        size: operation === 'instructor' && data.action === 'requests' ? 164000 : 16000,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json',
           ...(lookup && { 'X-OC-Review-Selection': '1' }),
           'X-OC-Training-Timestamp': timestamp, 'X-OC-Training-Nonce': nonce, 'X-OC-Training-Signature': signature },
       });
       if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
         const problem = typeof response.json === 'function' ? await response.json().catch(() => null) : null;
+        if (operation === 'instructor' && data.requestId && response.status === 409) {
+          throw new TrainingError('This request changed. Reopen /training requests to review the current list.');
+        }
         throw new TrainingError(refusal(operation, response.status, problem, root.origin));
       }
       if (operation === 'request' && response.status === 429) throw new TrainingError(pilotUnknown);

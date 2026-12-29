@@ -296,7 +296,7 @@ On startup (and then every hour), the bot runs rank sync:
 
 With [private training actions](docs/training-operations-center.md#private-instructor-actions) enabled, pilots use **`/training request`** and select a program to send their own request for instructor review. Check **Training Center → Your training requests** for the result.
 
-Staff use **`/training manage`**, enter a pilot number and choose a program. New trainees require one enrollment confirmation. Only Rotary Wing and Fixed Wing ask whether Stage Zero is required. Add the original `pirep_id` to evaluate a specific training flight. Review qualification decisions separately.
+Staff can choose an applicant directly from **`/training requests`**. For other records use **`/training manage`**, enter a pilot number and choose a program. New trainees require one enrollment confirmation. Only Rotary Wing and Fixed Wing ask whether Stage Zero is required. Add the original `pirep_id` to evaluate a specific training flight. Review qualification decisions separately.
 
 Instructor Pilots and Command Staff can open **`/pilot manage pilot_id:3275`** for a pilot’s training operations, or **`/pilot roster`** for the private roster, filters and staff reports. The dashboard also handles audited VIP decisions. [Training Operations Center guide](docs/training-operations-center.md)
 

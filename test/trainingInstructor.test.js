@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
 const { MessageFlags } = require('discord.js');
 const managed = require('../utils/training/managed');
-const { manage } = require('../utils/training/instructor');
+const { manage, requests } = require('../utils/training/instructor');
 
 const guildId = '990000000000000001';
 const actor = '990000000000000002';
@@ -94,6 +94,7 @@ function harness(t, { requester = actor, selected = choice, lookup = {}, steps =
       const mac = createHmac('sha256', secret).update(['POST', url.pathname, opts.headers['X-OC-Training-Timestamp'],
         nonce, opts.body].join('\n')).digest('hex');
       log.proofs.push({ path: url.pathname, nonce, valid: opts.redirect === 'error' && mac === opts.headers['X-OC-Training-Signature'] });
+      assert.equal(opts.size, data.action === 'requests' ? 164000 : 16000);
       assert.equal(opts.headers['X-OC-Review-Selection'], data.action === 'lookup' ? '1' : undefined);
       const override = route?.(data, values => { roles = values; });
       if (override) return override;
@@ -171,7 +172,7 @@ test('ignore missing or invalid selectors and links supplied in JSON, without bl
 test('disabled by default, no registered subcommand or legacy fallback after rollback', async t => {
   configure(t, false);
   const command = definition();
-  assert.equal(command.definition.toJSON().options.some(o => o.name === 'manage'), false);
+  assert.equal(command.definition.toJSON().options.some(o => ['manage', 'requests'].includes(o.name)), false);
   let result;
   await command.execute({ interaction: { inGuild: () => true, guildId, options: {
     getSubcommand: () => 'manage', getInteger: () => 123 }, reply: async body => { result = body; } } });
@@ -181,6 +182,83 @@ test('disabled by default, no registered subcommand or legacy fallback after rol
   process.env.OC_TRAINING_MANAGED_BRIDGE_ENABLED = 'false';
   assert.equal(managed.instructorEnabled(), false);
   await assert.rejects(managed.instructorRequest({}, {}, () => assert.fail('unexpected bridge')), /authorize/);
+});
+
+const waiting = { ...original, name: 'Sample @everyone', status: 'awaiting',
+  id: 'f067dd31-10e4-437b-ade0-1df6e03750e0', revision: 7 };
+
+test('private request menu reviews the exact applicant, then uses the existing stage choice and confirmation', async t => {
+  const h = harness(t, { requester: '990000000000000118', steps: ['choose', 'No', 'Confirm enrollment'],
+    lookup: { canEnroll: true }, route: data => data.action === 'requests' && reply({ pending: [waiting] }) });
+  h.root.options.getSubcommand = () => 'requests';
+  h.root.options.getInteger = () => null;
+  const command = definition();
+  const spec = command.definition.toJSON().options.find(o => o.name === 'requests');
+  assert.equal(spec.options?.length ?? 0, 0);
+  await command.execute({ interaction: h.root });
+  assert.equal(h.log.acks[0], MessageFlags.Ephemeral);
+  assert.deepEqual(h.actions(), ['requests', 'lookup', 'enrollment']);
+  const [list, lookup, confirmed] = h.log.calls;
+  assert.equal(list.pilot, undefined);
+  assert.equal(lookup.pilot, waiting.pilot);
+  assert.equal(lookup.requestId, waiting.id);
+  assert.equal(lookup.requestRevision, '7');
+  assert.equal(confirmed.requestId, undefined);
+  assert.equal(confirmed.stamp, stamp);
+  assert.equal(confirmed.stageZero, 'no');
+  assert.equal(h.log.roleChecks.length, 3);
+  assert.equal(new Set(h.log.calls.map(c => c.interactionId)).size, 3);
+  assert.ok(!JSON.stringify(h.log.edits).includes(waiting.id));
+  const menu = h.log.edits[0].components[0].components[0];
+  assert.equal(menu.options[0].value, '0');
+  assert.match(menu.options[0].label, /C123 · Rotary Wing · Sample/);
+  assert.equal(h.last().components.length, 0);
+});
+
+test('changing pages rechecks access and binds only the request on the current page', async t => {
+  const pending = Array.from({ length: 26 }, (_, i) => ({ ...waiting, pilot: 'C' + (98 + i),
+    id: waiting.id.slice(0, -2) + String(i).padStart(2, '0'), program: 'dlq' }));
+  const h = harness(t, { steps: ['Next', 'choose', 'Confirm enrollment'], program: 'dlq',
+    lookup: { canEnroll: true }, route: data => data.action === 'requests' && reply({ pending }) });
+  await requests(h.root);
+  assert.deepEqual(h.actions(), ['requests', 'requests', 'lookup', 'enrollment']);
+  assert.equal(h.log.edits[0].components[0].components[0].options.length, 25);
+  assert.equal(h.log.edits[1].components[0].components[0].options.length, 1);
+  assert.equal(h.log.calls[2].requestId, pending[25].id);
+  assert.equal(h.log.calls[3].stageZero, undefined);
+});
+
+for (const [name, pending] of Object.entries({ empty: [], duplicate: [waiting, waiting],
+  malformed: [{ ...waiting, revision: 0 }], unexpected: [{ ...waiting, status: 'enrolled' }],
+  wrongProgram: [{ ...waiting, program: 'other' }], excessive: Array(51).fill(waiting) })) {
+  test('request menu clears private choices without write · ' + name, async t => {
+    const h = harness(t, { route: () => reply({ pending }) });
+    await requests(h.root);
+    assert.deepEqual(h.actions(), ['requests']);
+    assert.equal(h.last().components.length, 0);
+    assert.doesNotMatch(JSON.stringify(h.log.edits), /C123|Sample/);
+    assert.match(h.last().content, pending.length ? /Reopen/ : /No enrollment requests/);
+  });
+}
+
+for (const status of [403, 409]) {
+  test('access loss or withdrawn request cannot be confirmed · ' + status, async t => {
+    const h = harness(t, { steps: ['choose'], route: data => data.action === 'requests'
+      ? reply({ pending: [waiting] }) : deny(status) });
+    await requests(h.root);
+    assert.deepEqual(h.actions(), ['requests', 'lookup']);
+    assert.equal(h.last().components.length, 0);
+    assert.doesNotMatch(JSON.stringify(h.last()), /C123|Sample/);
+    if (status === 409) assert.match(h.last().content, /Reopen \/training requests/);
+  });
+}
+
+test('closing a private request list never starts enrollment', async t => {
+  const h = harness(t, { steps: ['Close'], route: () => reply({ pending: [waiting] }) });
+  await requests(h.root);
+  assert.deepEqual(h.actions(), ['requests']);
+  assert.equal(h.last().components.length, 0);
+  assert.match(h.last().content, /Closed/);
 });
 
 test('enabled command stays ephemeral, confirms the displayed entry decision and sends fresh proof each time', async t => {

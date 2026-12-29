@@ -90,6 +90,7 @@ if (managed.instructorEnabled()) {
   definition.addSubcommand(sub => sub.setName('request').setDescription('Privately request instructor review for your own training')
     .addStringOption(o => o.setName('program').setDescription('Program to request. An instructor decides enrollment.')
       .setRequired(true).addChoices(...instructor.programs.filter(p => instructorProgram(p.value)))));
+  definition.addSubcommand(sub => sub.setName('requests').setDescription('Staff: review pending enrollment requests privately'));
   definition.addSubcommand(sub => sub.setName('manage').setDescription('Staff: enroll a trainee, review a flight or confirm a qualification privately')
     .addIntegerOption(o => pilotOption(o).setMaxValue(9999999999))
     .addStringOption(o => o.setName('program').setDescription('Training program').setRequired(true)
@@ -300,9 +301,9 @@ async function execute(ctx) {
   if (action === 'request' && (!managed.instructorEnabled() || pilotId != null)) {
     return reply('Use Training Center to request a program for yourself. No request was sent.');
   }
-  if (action === 'manage' && !managed.instructorEnabled()) return reply('Private instructor actions are unavailable. No change was submitted.');
+  if (['manage', 'requests'].includes(action) && !managed.instructorEnabled()) return reply('Private instructor actions are unavailable. No change was submitted.');
   if (action === 'confirm' && !managed.enabled()) return reply('Crew Center training confirmation is unavailable.');
-  if (!managedAction && !['confirm', 'manage', 'request'].includes(action) && !canUse(action, pilotId != null, hasRole, roles)) {
+  if (!managedAction && !['confirm', 'manage', 'request', 'requests'].includes(action) && !canUse(action, pilotId != null, hasRole, roles)) {
     return reply('You do not have permission to use that training command.');
   }
 
@@ -313,6 +314,7 @@ async function execute(ctx) {
       const message = await managed.pilotRequest(interaction, interaction.options.getString('program'));
       return await interaction.editReply({ content: safe(message), allowedMentions: noMentions });
     }
+    if (action === 'requests') return await instructor.requests(interaction);
     if (action === 'manage') return await instructor.manage(interaction);
     if (action === 'confirm') {
       const result = await managed.confirmChallenge(interaction, interaction.options.getString('code'));

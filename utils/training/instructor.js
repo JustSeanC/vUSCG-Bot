@@ -18,6 +18,7 @@ const programs = [
 const opaque = () => 'instructor:' + randomUUID();
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const usable = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit;
+const displayName = name => usable(name, 510) && Array.from(name).length <= 255;
 const invalid = 'The training details could not be verified. Run /training manage again for the current record.';
 const uncertain = 'Confirmation is uncertain. Check the current training record before starting another change.';
 const row = (...controls) => new ActionRowBuilder().addComponents(controls);
@@ -45,7 +46,7 @@ function verify(response, record, choice) {
   }
   const choices = response.choices;
   if ((response.canEnroll !== undefined && typeof response.canEnroll !== 'boolean') ||
-      (response.canEnroll && record.report) || !digest(response.stamp) || !usable(response.name, 255) ||
+      (response.canEnroll && record.report) || !digest(response.stamp) || !displayName(response.name) ||
       !Array.isArray(choices) || choices.length > 20 ||
       choices.some(item => !usable(item?.id, 96) || !/^[a-z][a-z0-9-]*$/.test(item.id) ||
         !usable(item.label, 100) || typeof item.reason !== 'boolean' || typeof item.comments !== 'boolean') ||
@@ -175,11 +176,80 @@ async function enroll(root, edit, record, lookup, deadline, note) {
   }
 }
 
-async function manage(root, entry = null) {
-  const deadline = Date.now() + 10 * 60_000;
-  const edit = (content, embed, components = []) => root.editReply({
+function editor(root) {
+  return (content, embed, components = []) => root.editReply({
     content, embeds: embed ? [embed] : [], components, allowedMentions: noMentions,
   });
+}
+
+const requestStatus = { awaiting: 'Awaiting review', discussion: 'In discussion', deferred: 'Deferred' };
+const refreshRequests = 'Reopen /training requests to check current requests and your access. No enrollment was submitted.';
+
+function pendingList(result) {
+  const rows = result?.pending;
+  if (!Array.isArray(rows) || rows.length > 50 || rows.some(r =>
+    !displayName(r?.name) || typeof r.pilot !== 'string' || !/^C[1-9][0-9]{0,9}$/.test(r.pilot) ||
+    !programs.some(p => p.value === r.program) || typeof r.status !== 'string' ||
+    !Object.hasOwn(requestStatus, r.status) || typeof r.id !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(r.id) ||
+    !Number.isSafeInteger(r.revision) || r.revision < 1) ||
+    new Set(rows.map(r => r.id)).size !== rows.length ||
+    new Set(rows.map(r => r.pilot + '/' + r.program)).size !== rows.length) throw new TrainingError(refreshRequests);
+  return rows;
+}
+
+// A choice carries only its page index. Resolve it against the page actually shown, then
+// check the exact request again under the instructor's current role and native authority.
+async function requests(root) {
+  const edit = editor(root);
+  const deadline = Date.now() + 10 * 60_000;
+  let page = 0;
+  let interaction = root;
+  try {
+    while (true) {
+      const pending = pendingList(await managed.instructorRequest(interaction, { action: 'requests' }));
+      if (!pending.length) return await edit('No enrollment requests are waiting for you.');
+      if (pending.length <= 25) page = 0;
+      const visible = pending.slice(page * 25, page * 25 + 25);
+      const select = opaque(), close = opaque(), flip = opaque();
+      const menu = new StringSelectMenuBuilder().setCustomId(select).setPlaceholder('Choose a request to review')
+        .addOptions(visible.map((item, index) => ({
+          label: (item.pilot + ' · ' + programs.find(p => p.value === item.program).name + ' · ' +
+            safe(item.name).replace(/\s+/g, ' ')).slice(0, 99).toWellFormed(),
+          description: requestStatus[item.status], value: String(index),
+        })));
+      const actions = pending.length > 25 ? [button(flip, page ? 'Previous' : 'Next')] : [];
+      const message = await edit('Enrollment requests' + (pending.length > 25 ? ' · Page ' + (page + 1) + ' of 2' : '') +
+        (pending.length === 50 ? ' · Showing the first 50' : ''), null, [row(menu), row(...actions, button(close, 'Close'))]);
+      const click = await collect(root, message, deadline, actions.length ? [close, flip] : [close], select);
+      await acknowledge(click, 'deferUpdate');
+      if (click.customId === close) return await edit('Closed without changes.');
+      remaining(deadline);
+      if (click.customId === flip) {
+        page = 1 - page;
+        interaction = click;
+        continue;
+      }
+      const value = click.values?.[0];
+      if (click.values?.length !== 1 || typeof value !== 'string' || !/^(?:0|[1-9][0-9]?)$/.test(value) ||
+          !visible[value]) throw new TrainingError(refreshRequests);
+      const { pilot, program, id, revision } = visible[value];
+      const record = { pilot, program };
+      const lookup = await managed.instructorRequest(click, { action: 'lookup', ...record,
+        requestId: id, requestRevision: String(revision) });
+      verify(lookup, record);
+      if (!lookup.canEnroll) return await edit('Enrollment unavailable. Check the training record in /training manage.',
+        card(record, lookup.name, lookup.summary));
+      return await enroll(root, edit, record, lookup, deadline);
+    }
+  } catch (error) {
+    return edit(error instanceof TrainingError ? error.message : refreshRequests);
+  }
+}
+
+async function manage(root, entry = null) {
+  const deadline = Date.now() + 10 * 60_000;
+  const edit = editor(root);
   let pending = false;
   try {
     const record = target(root.options, entry);
@@ -255,4 +325,4 @@ async function manage(root, entry = null) {
   }
 }
 
-module.exports = { manage, programs };
+module.exports = { manage, programs, requests };
