@@ -64,6 +64,11 @@ namespace Modules\OperationsCenter\Flight {
     final class TrainingReview
     {
         public static string $reason;
+        public static ?array $training = null;
+        public static function discordTraining(\App\Models\Pirep $connection, int $pilot, string $id, string $revision): ?array {
+            if ($pilot !== 77 || $id !== 'Synthetic-01' || $revision !== 'legacy') throw new \RuntimeException('Different report.');
+            return self::$training;
+        }
         public static int $reads = 0;
         public static function discordReview(\App\Models\Pirep $connection, int $pilot, string $id): string {
             ++self::$reads;
@@ -126,5 +131,22 @@ namespace {
         check($controller->status(signed())->data === $shape);
     }
     check(TrainingReview::$reads === 13);
-    echo "PASS 13 signed pending reads, replay, request mismatch and 4 non-pending controls. No live service.\n";
+    $card = ['program' => 'Test course', 'lesson' => '2.3 Test exercise', 'recording' => 'not_required', 'evaluation' => 'pending'];
+    TrainingReview::$training = $card + ['comments' => 'Private', 'url' => 'private recording'];
+    Pirep::$current = $shape['state'] = 1;
+    TrainingReview::$reason = 'ordinary';
+    check($controller->status(signed())->data === $shape + ['review' => 'ordinary']);
+    TrainingReview::$reason = 'managed_review';
+    $expected = ['user_id' => '77'] + $card;
+    check($controller->status(signed())->data === $shape + ['review' => 'managed_review', 'training' => $expected]);
+    foreach (['lesson' => "\n", 'recording' => 'bad', 'evaluation' => 'details'] as $key => $value) {
+        TrainingReview::$training = [$key => $value] + $card;
+        check($controller->status(signed())->data === $shape + ['review' => 'managed_review']);
+    }
+    TrainingReview::$training = ['evaluation' => 'recorded'] + $card;
+    foreach ([2, 6] as $state) {
+        Pirep::$current = $shape['state'] = $state;
+        check($controller->status(signed())->data === $shape + ['training' => array_replace($expected, ['evaluation' => 'recorded'])]);
+    }
+    echo "PASS signed pending and resolved reads, private field allowlist, replay and request mismatch. No live service.\n";
 }

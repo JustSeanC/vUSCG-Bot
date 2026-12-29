@@ -104,7 +104,23 @@ class PirepReviewController
                     }
                 }
             }
-            return $this->result('status', $id, $pirep->state, 200, $revision, $review);
+            $training = null;
+            if ($revision !== null && ($review === 'managed_review' || in_array($pirep->state, [2, 6], true))
+                && is_callable([TrainingReview::class, 'discordTraining'])) {
+                try {
+                    $card = TrainingReview::discordTraining($connection, (int) $pirep->user_id, $id, $revision);
+                    // Even an expanded app projection cannot export comments, URLs, grades or instructor identity.
+                    if (is_array($card) && self::label($card['program'] ?? null) && self::label($card['lesson'] ?? null)
+                        && in_array($card['recording'] ?? null, ['not_required', 'required', 'available', 'unavailable'], true)
+                        && in_array($card['evaluation'] ?? null, ['pending', 'recorded'], true)) {
+                        $training = ['user_id' => (string) $pirep->user_id, 'program' => $card['program'],
+                            'lesson' => $card['lesson'], 'recording' => $card['recording'], 'evaluation' => $card['evaluation']];
+                    }
+                } catch (\Throwable) {
+                    // Status recovery must remain available without a valid training card.
+                }
+            }
+            return $this->result('status', $id, $pirep->state, 200, $revision, $review, $training);
         }
 
         $action = $payload['action'] ?? null;
@@ -209,7 +225,13 @@ class PirepReviewController
         return $this->validRevision($revision) ? $revision : null;
     }
 
-    private function result(string $code, string $id, ?int $state, int $status = 200, ?string $revision = null, ?string $review = null): JsonResponse
+    private static function label(mixed $value): bool
+    {
+        return is_string($value) && trim($value) !== '' && strlen($value) <= 320 && preg_match('/\p{C}/u', $value) === 0;
+    }
+
+    private function result(string $code, string $id, ?int $state, int $status = 200, ?string $revision = null,
+        ?string $review = null, ?array $training = null): JsonResponse
     {
         $result = ['code' => $code, 'pirep_id' => $id, 'state' => $state];
         if ($revision !== null) {
@@ -221,6 +243,9 @@ class PirepReviewController
                 'ordinary', 'manual', 'manual_rank', 'acars_rank', 'source', 'evaluation_required',
                 'evaluation_recorded', 'managed_review', 'qualification_discrepancy', 'revoked',
             ], true) ? $review : 'unknown';
+        }
+        if ($training !== null) {
+            $result['training'] = $training;
         }
 
         return response()->json($result, $status);

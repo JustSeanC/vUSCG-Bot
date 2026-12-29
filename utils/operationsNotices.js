@@ -1,7 +1,7 @@
 const { createHmac, randomBytes, createHash } = require('node:crypto');
 const fetch = require('node-fetch');
 const { ChannelType, ChannelFlags, OverwriteType, PermissionFlagsBits: Permissions, REST, Routes } = require('discord.js');
-const { findTrainingThread } = require('./training/threads');
+const { findTrainingThread, instructorCanRead } = require('./training/threads');
 
 const snowflake = value => typeof value === 'string' && /^[1-9][0-9]{15,19}$/.test(value);
 const markerPattern = /^OC-[a-f0-9]{24}$/;
@@ -635,16 +635,8 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
     if (!permissions.has([Permissions.SendMessagesInThreads, Permissions.EmbedLinks])) throw failure('permission_changed');
     if (!requireInstructorRole) return;
     const role = await guild.roles.fetch(trainingRequestRole, { force: true });
-    const rolePermissions = role && room.permissionsFor(role);
-    if (!role || role.id !== trainingRequestRole || role.managed || !rolePermissions?.has(Permissions.ViewChannel) ||
+    if (!await instructorCanRead(guild, room, role, trainingRequestRole) ||
         (!role.mentionable && !permissions.has(Permissions.MentionEveryone))) throw failure('permission_changed');
-    if (!rolePermissions.has(Permissions.ManageThreads)) {
-      const participants = await room.members.fetch({ withMember: true, limit: 100 });
-      const instructor = participants.find(participant => participant.guildMember?.roles.cache.has(role.id));
-      if (!instructor || !(await guild.members.fetch({ user: instructor.id, force: true })).roles.cache.has(role.id)) {
-        throw failure('permission_changed');
-      }
-    }
   }
   async function privateTarget(job) {
     if (directTrainingDM(job.kind) ? !privateDMJob(job) : job.audience === 'individual' &&
