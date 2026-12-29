@@ -2,11 +2,14 @@ const { catalog, legacyCgas: legacyConfig, cgasGrandTour, grandBaseTour } = requ
 const { loadTour, completionFromVisits } = require('./cgas');
 const { scanPilotVisits, withTourLock, deliverAnnouncements, awardRoles,
   awardPhpVmsAwards, findPhpVmsAwardPivot } = require('./cgasTourChecker');
+const { dispatchHistory, reserveRetrospective } = require('./aviationTourHistory');
 
 const legacy = loadTour(legacyConfig);
 const tours = [loadTour(cgasGrandTour), loadTour(grandBaseTour)];
 const [cgas, base] = tours;
 const CGAS_AWARD_ID = 16;
+const BASE_AWARD_ID = 22;
+const missionNotices = /^(?:\p{Extended_Pictographic}\uFE0F?[│┃|・-]?)?mission-notices$/u;
 const sqlDate = value => new Date(value).toISOString().slice(0, 19).replace('T', ' ');
 const slots = values => values.map(() => '?').join(',');
 
@@ -97,8 +100,8 @@ async function carryLegacyCgasReceipts(db) {
     ON DUPLICATE KEY UPDATE id=bot_aviation_tour_completions.id`, [cgas.id]);
 }
 
-// Explicit staging operation. Normal bot startup never decides to migrate or
-// backfill. Put the two immutable baselines and their silent receipts in one transaction.
+// The migration principal freezes both rosters and silent receipts together.
+// Recognition starts automatically on the first enabled dual-worker tick.
 async function initializeAviationTours(pool) {
   return withTourLock(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
@@ -120,7 +123,7 @@ async function initializeAviationTours(pool) {
             const outcome = completionFromVisits(tour, visits);
             if (outcome.complete) await saveCompletion(db, tour, pilot, outcome, { historical: true });
           }
-        });
+        }, { includeInactive: true });
       }
       await db.commit();
       return { initialized: missing.length };
@@ -143,9 +146,11 @@ function awardNumber(value) {
 function normalizeSettings(settings = {}) {
   const config = [settings.cgas || {}, settings.base || {}].map(tour => ({
     ...tour, guildId: settings.guildId, awardId: awardNumber(tour.awardId),
+    channelName: missionNotices, reserveRetrospective,
   }));
-  if ((config[0].awardId && config[0].awardId !== CGAS_AWARD_ID) || config[1].awardId === CGAS_AWARD_ID) {
-    throw new Error('Award 16 belongs to the CGAS Grand Tour. Configure a separate approved Grand Base Tour award ID.');
+  if ((config[0].awardId && config[0].awardId !== CGAS_AWARD_ID)
+      || (config[1].awardId && config[1].awardId !== BASE_AWARD_ID)) {
+    throw new Error('Use award 16 for the CGAS Grand Tour and 22 for the Grand Base Tour.');
   }
   if (config[0].roleId && config[0].roleId === config[1].roleId) {
     throw new Error('The two tours cannot share a completion role.');
@@ -191,7 +196,7 @@ async function previewAviationTourTransition(pool, { baseAwardId } = {}) {
         }
         if ((await readNewReceipts(db, cgas, [pilot.id])).length) qualifying.cgasWithNewReceipt++;
         if (baseComplete && (await readNewReceipts(db, base, [pilot.id])).length) qualifying.baseWithNewReceipt++;
-      });
+      }, { includeInactive: true });
       await db.commit();
       return { qualifying, legacyPilots: Number(legacyPilots), legacyByVersion, nativeAwards, nativeAwardInventoryAvailable: Boolean(pivot) };
     } catch (error) {
@@ -221,8 +226,13 @@ function historyContext(settings) {
 }
 
 async function runAviationTours({ db: pool, client, settings }) {
-  const delivery = normalizeSettings(settings);
+  const context = historyContext(settings);
+  const { delivery } = context;
+  if (delivery.some(item => !item.awardId || !item.channelId) || delivery[0].channelId !== delivery[1].channelId) {
+    throw new Error('Configure both native awards and the same mission-notices channel for both tours.');
+  }
   return withTourLock(pool, async db => {
+    await verifyLegacyLedger(db);
     const versions = [];
     for (const tour of tours) {
       const version = await readVersion(db, tour);
@@ -232,9 +242,8 @@ async function runAviationTours({ db: pool, client, settings }) {
     const pivot = await findPhpVmsAwardPivot(db);
     if (!pivot) throw new Error('Verify the phpVMS award table before starting dual-tour delivery.');
     for (const [index, { awardId }] of delivery.entries()) {
-      if (!awardId) continue;
       const [[award]] = await db.query('SELECT id, name FROM awards WHERE id=? LIMIT 1', [awardId]);
-      if (award?.name !== tours[index].name) {
+      if (award?.name?.toUpperCase() !== tours[index].name.toUpperCase()) {
         throw new Error(`Configured phpVMS award ${awardId} must match ${tours[index].name}.`);
       }
     }
@@ -250,9 +259,10 @@ async function runAviationTours({ db: pool, client, settings }) {
         // if it was only accepted after the cutoff.
         const historical = outcome.completedAt <= new Date(versions[index].baseline_completed_at)
           || await existingNativeAward(db, pivot, pilot.id, tour === cgas ? CGAS_AWARD_ID : delivery[index].awardId);
+        if (!historical && Number(pilot.state) !== 1) continue;
         if (await saveCompletion(db, tour, pilot, outcome, { ...delivery[index], historical })) added[tour.id]++;
       }
-    });
+    }, { includeInactive: true });
 
     // Finish only explicitly queued old jobs. A dual-tour scan never creates an
     // additional achievement under the legacy rules.
@@ -264,11 +274,8 @@ async function runAviationTours({ db: pool, client, settings }) {
       await awardRoles(db, client, delivery[index], tour);
       await awardPhpVmsAwards(db, delivery[index], tour);
     }
-    if (settings?.historyBatch) {
-      const { dispatchHistoricalBatch } = require('./aviationTourHistory');
-      await dispatchHistoricalBatch(db, client, historyContext(settings), settings.historyBatch);
-    }
-    return { added };
+    const history = await dispatchHistory(db, client, context);
+    return { added, history };
   });
 }
 

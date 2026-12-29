@@ -219,7 +219,6 @@ client.once('ready', () => {
       settings: {
         guildId: cgasSettings.guildId,
         intervalSeconds: cgasSettings.intervalSeconds,
-        historyBatch: process.env.AVIATION_TOUR_HISTORY_BATCH,
         cgas: cgasSettings,
         base: {
           channelId: process.env.BASE_TOUR_CHANNEL_ID,

@@ -96,7 +96,7 @@ Command Staff and Instructor Pilots may use `/myairports user:@Pilot` or `/myair
 
 ### `/mycgas` — Anyone
 
-The v0.7.0 dual-tour candidate is disabled by default. Review the [FB-057 catalog, commands and transition proposal](docs/fb057-dual-tours.md) before changing a tour worker or registering new commands. The instructions below describe the legacy CGAS workflow.
+For both tours use [FB-057 automatic recognition and deployment](docs/fb057-dual-tours.md). The CGAS-only notes below are historical reference. Never run an old manual queue against the dual baseline.
 Shows private CGAS completion progress. An arrival on an accepted PIREP earns credit; departures do not, and aliases for one station never award duplicate station credit. Returning to an airport on another accepted flight remains a valid arrival and updates the latest visit.
 
 The command displays progress against the current version. Command Staff and Instructor Pilots may use `/mycgas user:@Pilot` or `/mycgas pilot_id:3015`; these lookups only read the shared progress calculation and cannot award or announce completion.
@@ -246,7 +246,7 @@ File a manual report directly from Discord. Give the aircraft registration, depa
 
 ## Background Processes
 
-### CGAS tour completion checker
+### Legacy CGAS-only completion checker
 
 The checker runs at startup and every `CGAS_TOUR_CHECK_INTERVAL_SECONDS` (default 300 seconds). An in-process guard and a MySQL named lock prevent overlapping runs. It scans every active phpVMS user (`users.state = 1`) in bounded batches and aggregates qualifying arrivals in SQL rather than loading individual PIREPs.
 

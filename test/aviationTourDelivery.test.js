@@ -72,7 +72,7 @@ function announcementFixture(tour, status, { history = new Collection(), failure
     if (sql.includes('SELECT pilot_id')) return [[pilot]];
     if (sql.includes('SELECT dl.discord_id')) return [[{ discord_id: recipient.discordId }]];
     if (sql.trim().startsWith('UPDATE ' + table)) {
-      const [, state] = sql.match(/SET\s+announcement_status\s*=\s*'(\w+)'/) || [];
+      const [, state] = sql.match(/SET\s+(?:c\.)?announcement_status\s*=\s*'(\w+)'/) || [];
       assert.ok(state, 'announcement transition must change its durable status');
       if (state === 'sent' && loseReceipt) {
         loseReceipt = false;

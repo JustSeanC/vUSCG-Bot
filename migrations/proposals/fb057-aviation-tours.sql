@@ -1,4 +1,4 @@
--- FB-057 proposal. Apply only in a disposable fixture until separately approved.
+-- FB-057. Additive DDL for a verified, authorized activation.
 -- Keep the legacy tables intact so pre-FB-057 workers cannot see new delivery jobs.
 CREATE TABLE IF NOT EXISTS bot_aviation_tour_versions (
   tour_id VARCHAR(64) NOT NULL,
@@ -45,8 +45,8 @@ CREATE TABLE IF NOT EXISTS bot_aviation_tour_completions (
   KEY ix_bot_aviation_tour_award (tour_id, award_status, award_next_attempt_at)
 ) ENGINE=InnoDB;
 
--- Immutable operator approvals for individual groups of at most ten historical
--- awards OR announcements. The worker has SELECT only on this table.
+-- Existing ledger name retained for compatibility. Append-only automatic
+-- evidence receipts and send reservations. The worker needs SELECT and INSERT.
 CREATE TABLE IF NOT EXISTS bot_aviation_tour_approvals (
   digest CHAR(64) NOT NULL PRIMARY KEY,
   batch_json JSON NOT NULL,

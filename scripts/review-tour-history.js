@@ -2,13 +2,12 @@
 require('dotenv').config();
 const { createStrictPool } = require('../utils/databasePool');
 const { previewAviationTourTransition, historyContext } = require('../utils/aviationTourAchievements');
-const { previewHistory, approveHistory } = require('../utils/aviationTourHistory');
+const { previewHistory } = require('../utils/aviationTourHistory');
 
 async function main() {
-  const [mode, tourId, action, cursor, confirm, digest, operator, reason] = process.argv.slice(2);
-  if (!['inventory', 'preview', 'approve'].includes(mode)
-      || (mode === 'approve' && confirm !== '--confirm')) {
-    throw new Error('Choose inventory, preview TOUR ACTION AFTER or approve TOUR ACTION AFTER --confirm DIGEST OPERATOR REASON.');
+  const [mode, tourId, action, cursor] = process.argv.slice(2);
+  if (!['inventory', 'preview'].includes(mode)) {
+    throw new Error('Choose inventory or preview TOUR ACTION AFTER. Historical recognition runs automatically.');
   }
   const env = process.env;
   const db = createStrictPool({
@@ -23,8 +22,7 @@ async function main() {
       base: { channelId: env.BASE_TOUR_CHANNEL_ID, awardId: env.BASE_TOUR_AWARD_ID },
     });
     const request = { tourId, action, after: Number(cursor) };
-    if (mode === 'preview') return await previewHistory(db, context, request);
-    return await approveHistory(db, context, request, { digest, operator, reason });
+    return await previewHistory(db, context, request);
   } finally { await db.end(); }
 }
 

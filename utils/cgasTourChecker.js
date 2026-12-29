@@ -34,12 +34,12 @@ async function fetchPilotVisits(db, userIds, codes) {
   return rows;
 }
 
-async function scanPilotVisits(db, stations, onPilot) {
+async function scanPilotVisits(db, stations, onPilot, { includeInactive = false } = {}) {
   const codes = [...new Set(stations.flatMap(s => s.airportCodes))];
   let after = 0;
   while (true) {
     const [pilots] = await db.query(
-      'SELECT id, pilot_id, name FROM users WHERE state = 1 AND id > ? ORDER BY id LIMIT ?',
+      `SELECT id, pilot_id, name, state FROM users WHERE ${includeInactive ? '' : 'state = 1 AND '}id > ? ORDER BY id LIMIT ?`,
       [after, BATCH_SIZE]
     );
     if (!pilots.length) break;
@@ -195,8 +195,7 @@ function announcementMatches(message, job, tour) {
 
 function deliveryScope(tour, field, value, reviewedIds, alias = '') {
   if (!tour) return { table: 'bot_cgas_completions', where: '', params: [] };
-  // Normal intake never leases a historical job. Only a revalidated batch
-  // under the tour lock supplies IDs.
+  // Only the historical scan under the tour lock supplies revalidated IDs.
   const history = reviewedIds?.length
     ? `baselined=1 AND ${alias}id IN (${reviewedIds.map(() => '?').join(',')})`
     : 'baselined=0';
@@ -239,22 +238,35 @@ async function deliverAnnouncements(db, client, settings, stationCount, tour, re
   let channel;
   try { channel = await client.channels.fetch(settings.channelId); }
   catch (error) { logFailure('Cannot access tour channel; announcements remain pending', error); return; }
-  if (!channel?.isTextBased() || (tour && (channel.id !== settings.channelId || channel.guildId !== settings.guildId))) {
+  if (!channel?.isTextBased() || ((tour || settings.channelName)
+    && (channel.id !== settings.channelId || channel.guildId !== settings.guildId))
+    || (settings.channelName && !settings.channelName.test(channel.name))) {
     console.error('Tour announcement channel unavailable or outside the configured guild; announcements remain pending.');
     return;
   }
   await reconcileSending(db, channel, tour, client.user?.id, reviewedIds);
-  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', settings.channelId, reviewedIds);
-  const [jobs] = await db.query(`SELECT * FROM ${table} WHERE announcement_status='pending'${where}
-    AND announcement_attempts < ? AND (announcement_next_attempt_at IS NULL OR announcement_next_attempt_at <= UTC_TIMESTAMP())
-    ORDER BY id LIMIT 10`, [...params, MAX_ATTEMPTS]);
+  const { table, where, params } = deliveryScope(tour, 'announcement_target_id', settings.channelId, reviewedIds, 'c.');
+  // Legacy versions share a single CGAS notice. Exclude conflicts before paging and again at claim time.
+  // The dual ledger already has one row per pilot and tour, so Base remains independent.
+  const peer = tour ? '' : `LEFT JOIN bot_cgas_completions other ON other.user_id=c.user_id AND other.id<>c.id
+    AND (other.announcement_status<>'none' OR other.announcement_message_id IS NOT NULL
+      OR other.announcement_channel_id IS NOT NULL)`;
+  const pending = `c.announcement_status='pending' AND c.announcement_message_id IS NULL
+    AND c.announcement_channel_id IS NULL${tour ? '' : ' AND other.id IS NULL'}`;
+  const [jobs] = await db.query(`SELECT c.* FROM ${table} c ${peer} WHERE ${pending}${where}
+    AND c.announcement_attempts < ? AND (c.announcement_next_attempt_at IS NULL OR c.announcement_next_attempt_at <= UTC_TIMESTAMP())
+    ORDER BY c.id LIMIT 10`, [...params, MAX_ATTEMPTS]);
   for (const job of jobs) {
     // Fetch content before claiming so a read error does not make delivery ambiguous.
     const recipient = await resolveRecipient(db, client, settings.guildId, job.user_id);
+    if (!recipient.user?.pilot_id) continue;
     const originalCount = job.legacy_completion_id ? settings.originalStationCount : null;
     const embed = completionEmbed(job, recipient, originalCount || stationCount, tour);
-    const [claim] = await db.query(`UPDATE ${table} SET announcement_status='sending', announcement_attempts=announcement_attempts+1
-      WHERE id=? AND announcement_status='pending'`, [job.id]);
+    if (Number(job.baselined) && settings.reserveRetrospective
+        && !await settings.reserveRetrospective(db, job, tour)) break;
+    const [claim] = await db.query(`UPDATE ${table} c ${peer}
+      SET c.announcement_status='sending', c.announcement_attempts=c.announcement_attempts+1
+      WHERE c.id=? AND ${pending}${where}`, [job.id, ...params]);
     if (claim.affectedRows !== 1) continue;
     let sent;
     try {
@@ -396,6 +408,7 @@ function startCgasTourChecker(options, check = runChecker) {
 
 module.exports = {
   BATCH_SIZE,
+  MAX_ATTEMPTS,
   tokenFor,
   abbreviatedPilotName,
   announcementMatches,
