@@ -238,6 +238,11 @@ async function requests(root) {
       const lookup = await managed.instructorRequest(click, { action: 'lookup', ...record,
         requestId: id, requestRevision: String(revision) });
       verify(lookup, record);
+      const [choice] = lookup.choices;
+      if (!lookup.canEnroll && lookup.choices.length === 1 && choice.id === 'resume' &&
+          !choice.reason && !choice.comments) {
+        return await reviewDecision(root, edit, record, lookup, choice, { event: click, values: {} }, deadline);
+      }
       if (!lookup.canEnroll) return await edit('Enrollment unavailable. Check the training record in /training manage.',
         card(record, lookup.name, lookup.summary));
       return await enroll(root, edit, record, lookup, deadline);
@@ -250,7 +255,6 @@ async function requests(root) {
 async function manage(root, entry = null) {
   const deadline = Date.now() + 10 * 60_000;
   const edit = editor(root);
-  let pending = false;
   try {
     const record = target(root.options, entry);
     const lookup = await managed.instructorRequest(root, { action: 'lookup', ...record });
@@ -286,6 +290,16 @@ async function manage(root, entry = null) {
     if (choice.reason || choice.comments) input = await details(root, click, choice, deadline);
     else await acknowledge(click, 'deferUpdate');
 
+    return await reviewDecision(root, edit, record, lookup, choice, input, deadline);
+  } catch (error) {
+    return edit(error instanceof TrainingError ? error.message :
+      'Review closed before confirmation. Run /training manage again to review the current record.');
+  }
+}
+
+async function reviewDecision(root, edit, record, lookup, choice, input, deadline) {
+  let pending = false;
+  try {
     let review, until;
     while (true) {
       if (!pending) {
@@ -299,7 +313,8 @@ async function manage(root, entry = null) {
       const confirm = opaque();
       const amend = opaque();
       const cancel = opaque();
-      const controls = [button(confirm, pending ? 'Retry same decision' : 'Confirm', ButtonStyle.Primary)];
+      const confirmText = choice.id === 'resume' ? 'Confirm resume' : 'Confirm';
+      const controls = [button(confirm, pending ? 'Retry same decision' : confirmText, ButtonStyle.Primary)];
       const adjustable = !pending && (choice.reason || choice.comments || choice.id.startsWith('evaluate-'));
       if (adjustable) controls.push(button(amend, choice.reason || input.values.comments ? 'Edit details' : 'Add comments'));
       controls.push(button(cancel, pending ? 'Close' : 'Cancel'));

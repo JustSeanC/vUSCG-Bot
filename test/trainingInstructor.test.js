@@ -253,6 +253,32 @@ for (const status of [403, 409]) {
   });
 }
 
+const resume = { id: 'resume', label: 'Resume training', reason: false, comments: false };
+test('a paused applicant opens the current resume decision without a new pilot lookup', async t => {
+  const h = harness(t, { steps: ['choose', 'Confirm resume'], selected: resume, lookup: { canEnroll: false },
+    route: data => data.action === 'requests' && reply({ pending: [waiting] }) });
+  await requests(h.root);
+  assert.deepEqual(h.actions(), ['requests', 'lookup', 'review', 'confirm']);
+  assert.equal(h.log.calls[1].requestId, waiting.id);
+  assert.equal(h.log.calls[2].stamp, stamp);
+  assert.equal(h.log.calls[2].choice, 'resume');
+  assert.equal(h.log.edits[1].embeds[0].title, 'Resume training');
+  assert.ok(h.log.calls[3].review);
+  assert.equal(h.log.calls[3].stageZero, undefined);
+  assert.equal(h.last().components.length, 0);
+});
+
+for (const [action, status] of [['review', 409], ['confirm', 409], ['confirm', 403]]) {
+  test('paused request cannot switch to a different enrollment after ' + action + ' refusal ' + status, async t => {
+    const h = harness(t, { steps: ['choose', 'Confirm resume'], selected: resume, lookup: { canEnroll: false },
+      route: data => data.action === 'requests' ? reply({ pending: [waiting] }) : data.action === action && deny(status) });
+    await requests(h.root);
+    assert.deepEqual(h.actions(), ['requests', 'lookup', 'review', ...(action === 'confirm' ? ['confirm'] : [])]);
+    assert.equal(h.last().components.length, 0);
+    assert.doesNotMatch(JSON.stringify(h.last()), /Recorded once|Sample|C123/);
+  });
+}
+
 test('closing a private request list never starts enrollment', async t => {
   const h = harness(t, { steps: ['Close'], route: () => reply({ pending: [waiting] }) });
   await requests(h.root);
