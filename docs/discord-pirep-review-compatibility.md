@@ -1,5 +1,34 @@
 # Discord PIREP review
 
+## v0.7.1a · Managed training submissions (#55)
+
+The private case card shows the submitted flight, program, lesson, recording availability, instructor evaluation and PIREP status. **Review Flight** opens the exact report in Crew Center. Sign in with an authorized instructor account to evaluate it. A pilot can check Training Center for the next eligible lesson while a review is pending. This link grants no access by itself. Staff still decide the PIREP separately.
+
+The watcher verifies the linked trainee, one active private case under the configured training parent, its members and instructor access. It can mention only the configured Instructor Pilot role on the first post when Discord permits it. An unavailable case can use the verified private reviewer channel described below. If neither destination is safe, use Crew Center. Existing deliveries stay in their original channel. Recording, evaluation, approval and rejection changes update the same message without another mention. A lost acknowledgement is reconciled only against an identifiable message in the reserved destination.
+
+### Operator procedure
+
+1. Verify the approved compatible source, existing production settings, one service process and its original working directory. Preserve the protected originals of each changed file, the current delivery cache and any existing start record. Install the matching application projection and signed status controller before the bot. Lint the PHP files with the installed runtime and verify signed status before proceeding.
+2. Stop only the verified bot process and confirm its PID has exited. Keep its settings, private files and working directory. Apply the matched bot changes and run the installed Node syntax check on each changed script. Confirm the existing bot identity, guild, training parent, Instructor Pilot role, bridge origin and staff channel. No new command registration, worker, decision permission or role grant is needed.
+3. If the owner authorized recovery for one specific outstanding submission, use the procedure below while the watcher is stopped. Otherwise skip recovery. Restart that same single process and confirm it stays healthy. Preserve both private files named below across restarts. The first upgraded start records the cutoff for new submissions. No routine bulk recovery of older managed reports runs.
+
+**One authorized missing notification.** From the original service directory pass only the original report ID on private standard input. Keep it out of arguments, logs and shell history. The following example uses a protected input file outside the checkout.
+
+~~~sh
+node scripts/reconcile-training-review.js --check < "$PRIVATE_REPORT_INPUT"
+~~~
+
+On `verified` the original card is already present. On `not-pending` or `not-outstanding` stop without sending. Only `ready` or `found` permits the next two commands. They recheck current evidence, send once or adopt the existing card, then verify its exact contents. An earlier legacy staff card stays in place and retains its separate resolution receipt.
+
+~~~sh
+node scripts/reconcile-training-review.js --deliver < "$PRIVATE_REPORT_INPUT"
+node scripts/reconcile-training-review.js --check < "$PRIVATE_REPORT_INPUT"
+~~~
+
+Expect `confirmed` followed by `verified`. On an interruption, changed evidence, unexpected result or remaining repair lock, keep the watcher stopped. Check the original report, exact card and private receipt before doing anything else. Never clear a reservation to make another send. Retain a stale lock until the prior process has exited and its outcome is known.
+
+**Rollback.** Stop the verified process. Preserve the latest `pending_pireps_cache.json` and `pending_training_since`, including all post-deployment receipts and reservations. Restore only the backed-up matching source, verify files, signed status and access, then restart one process. The previous watcher preserves the new markers but cannot refresh those cards. Use Crew Center while the correction is offline. If the latest receipts or their destinations cannot be verified, keep the watcher stopped until reconciliation. Do not restore an earlier cache, refile a report or reverse a decision.
+
 ## v0.7.0 · Legacy qualification compatibility and PIREP approval
 
 Choose **Review guidance** on the original pending report. Only a verified Instructor Pilot or Command Staff member gets the private explanation. If the pilot’s qualification needs review, ask an administrator to follow the Crew Center qualification link. The private link uses `/operations-center/training-center/legacy` with the internal pilot identifier. The older `/operations-center/training/{program}` path opens a training program instead. Restore only previously earned qualifications supported by evidence. Recheck this same report afterward. Never manufacture a lesson or file another report to clear a hold.
@@ -19,9 +48,9 @@ A historical Mission Ready import cannot override a prior revocation or a missin
 
 **Unconfirmed delivery.** Before sending, the bot saves a reservation for exactly one destination in `pending_pireps_cache.json`. A lost reply, crash or missing receipt leaves that review on hold across restarts, even if the channel or pilot changes. Open the original PIREP in Crew Center, check the original channel for a previous message, then decide the report in Crew Center. Never clear the reservation to force another post. Keep the receipt for staff reconciliation. If the cache cannot be read or saved, leave the watcher stopped until its private store and exact receipts are verified. Do not replace the cache with an empty file.
 
-The signed status response adds only the pending `review` category. Neither private history nor comments leave Crew Center over this bridge. Missing or unsupported reasons provide neutral guidance. Decisions still use the original signed revision and native accounting locks. Pending training writes require fresh positive confirmation at preview and save. Under the shared report lock the state and revision must still match. The watcher checks up to six entries per tick against the existing 30 requests/minute limit, rotating within its newest 50 pending reports. Use Crew Center for older reports. This is a notification aid, never an authority for credit.
+Signed status carries the pending review category. For confirmed managed reports the optional training projection binds the native pilot, program, lesson, recording category and evaluation status to the report and revision. Comments, grades, recording links and instructor identity stay private. Missing managed evidence holds the card. Decisions still use the original signed revision and native accounting locks. Pending training writes require fresh positive confirmation at preview and save. Under the shared report lock the state and revision must still match. Each tick uses at most six signed reads within the existing limit of 30 per minute, including fresh checks before dispatch. The watcher rotates through managed submissions and receipts while keeping the newest 50 window for legacy dispatch. This is a notification aid, never an authority for credit.
 
-Offline checks use `node --test test/pirepBridge.test.js test/pirepReviewRouting.test.js test/trainingOperations.test.js test/training.test.js test/trainingPirep.test.js` and `php -n integrations/phpvms7/tests/PendingReviewPortable.php`. The PHP fixture exercises the real signed controller with a synthetic policy and connection. Keep application policy, native accounting and installed Discord qualification separate.
+Offline checks use `node --test test/managedReviewCard.test.js test/operationsNotices.test.js test/pirepBridge.test.js test/pirepReviewRouting.test.js test/trainingOperations.test.js test/training.test.js test/trainingPirep.test.js` and `php -n integrations/phpvms7/tests/PendingReviewPortable.php`. The PHP fixture exercises the real signed controller with a synthetic policy and connection. Keep application policy, native accounting and installed Discord qualification separate.
 
 ## Historical 0.4.0 installation reference
 

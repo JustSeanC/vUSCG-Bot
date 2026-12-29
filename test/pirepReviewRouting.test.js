@@ -85,7 +85,14 @@ test('only a current evaluation request reaches a pilot, no archived case is reo
   assert.ok(labels(h.sent[0].payload).includes('Record Training'));
 });
 
-for (const reason of ['ordinary', 'manual', 'manual_rank', 'acars_rank', 'source', 'qualification_discrepancy', 'revoked', 'evaluation_recorded', 'managed_review', 'unknown', 'unrecognized']) {
+test('a managed review without a verified lesson projection holds rather than creating another staff card', async t => {
+  const h = fixture(t, 'managed_review');
+  await tickWatcher(h.opts);
+  assert.equal(h.sent.length, 0);
+  assert.deepEqual(h.cache(), {});
+});
+
+for (const reason of ['ordinary', 'manual', 'manual_rank', 'acars_rank', 'source', 'qualification_discrepancy', 'revoked', 'evaluation_recorded', 'unknown', 'unrecognized']) {
   test(reason + ' routes privately without a trainee assertion or signoff action', async t => {
     const h = fixture(t, reason);
     await tickWatcher(h.opts);

@@ -79,6 +79,12 @@ web_modules/
 .env.production.local
 .env.local
 
+# Private Discord delivery state
+pending_pireps_cache.json
+pending_pireps_cache.json.tmp
+pending_training_since
+pending_training_repair.lock
+
 # Private training import and audit output
 tracker-review.json
 tracker-mappings.json

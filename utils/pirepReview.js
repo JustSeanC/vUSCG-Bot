@@ -25,6 +25,7 @@ async function reviewStatus(bridge, id) {
     state: result.state,
     revision: result.revision,
     reason: reasons.has(result.review) ? result.review : 'unknown',
+    training: result.training,
   };
 }
 

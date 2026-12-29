@@ -1,4 +1,18 @@
-const { ChannelType } = require('discord.js');
+const { ChannelType, PermissionFlagsBits: P } = require('discord.js');
+
+// A role mention cannot give an instructor access to a private thread.
+// Verify moderator visibility or a current instructor member independently.
+async function instructorCanRead(guild, room, role, roleId, participants, trainee) {
+  if (!role || role.id !== roleId || role.managed) return false;
+  const access = room.permissionsFor(role);
+  if (!access?.has(P.ViewChannel)) return false;
+  if (access.has(P.ManageThreads)) return true;
+  participants ??= await room.members.fetch({ withMember: true, limit: 100 });
+  const instructor = participants.find(person => person.id !== trainee && person.guildMember?.roles.cache.has(roleId));
+  if (!instructor) return false;
+  const member = await guild.members.fetch({ user: instructor.id, force: true });
+  return member?.id === instructor.id && member.roles.cache.has(roleId);
+}
 
 async function findPrivateTrainingThreads(parent, pilotId, maxArchivePages = Infinity) {
   if (!parent?.threads || !/^\d{1,15}$/.test(String(pilotId))) return [];
@@ -52,4 +66,4 @@ async function postToTrainingThread(parent, trainee, payload, { reopen = true } 
   return thread.send({ ...payload, allowedMentions: { parse: [], repliedUser: false } });
 }
 
-module.exports = { findPrivateTrainingThreads, findTrainingThread, postToTrainingThread };
+module.exports = { findPrivateTrainingThreads, findTrainingThread, postToTrainingThread, instructorCanRead };

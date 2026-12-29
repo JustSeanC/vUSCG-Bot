@@ -5,10 +5,28 @@ const { createPirepBridge, validPirepId, validReviewRevision } = require('./pire
 const { PIREP_STATE, reportUrl, readReport, reportState } = require('./pirepEvidence');
 const { staffAccessProof } = require('./operationsNotices');
 const { findTrainingThread } = require('./training/threads');
+const { syncTrainingCard, validTrainingReceipt } = require('./training/reviewCard');
 const { revisionOf, parseRevision, guidance, reviewStatus } = require('./pirepReview');
 const { ChannelType, PermissionFlagsBits, MessageFlags, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 
 const CACHE_PATH = './pending_pireps_cache.json';
+const TRAINING_START = './pending_training_since';
+
+// Retain the first upgraded watcher start through restarts. No historical
+// sweep of older submissions, even if the review cache has no earlier receipt.
+function trainingStart() {
+  try {
+    try {
+      fs.writeFileSync(TRAINING_START, String(Math.floor(Date.now() / 1000)), { flag: 'wx', mode: 0o600, flush: true });
+    } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const value = fs.readFileSync(TRAINING_START, 'utf8');
+    if (!/^[1-9]\d{9}$/.test(value) || Number(value) > Date.now() / 1000) throw new Error();
+    return Number(value);
+  } catch (error) {
+    logFailure('New managed review cards paused. Check the original private start record.', error);
+    return null;
+  }
+}
 
 function loadCache() {
   try {
@@ -17,13 +35,16 @@ function loadCache() {
     for (const [id, entry] of Object.entries(cache)) {
       const reserved = entry?.reserved === true && entry.messageId === undefined;
       const confirmed = entry?.reserved === undefined && typeof entry?.messageId === 'string' && entry.messageId;
-      if (!validPirepId(id) || typeof entry?.channelId !== 'string' || !entry.channelId || !(reserved || confirmed)) {
+      if (!validPirepId(id) || typeof entry?.channelId !== 'string' || !entry.channelId || !(reserved || confirmed) ||
+          (entry.training !== undefined && !validTrainingReceipt(entry))) {
         throw new Error('Invalid review receipt');
       }
     }
     return Object.assign(Object.create(null), cache);
   } catch (error) {
-    if (error.code === 'ENOENT') return Object.create(null);
+    // A fresh installation may initialize once. Losing a deployed cache must
+    // not replay the queue after a crash or a partial restore.
+    if (error.code === 'ENOENT' && !fs.existsSync(TRAINING_START)) return Object.create(null);
     logFailure('PIREP dispatch paused. Preserve the unreadable cache and review reports in Crew Center.', error);
     return null;
   }
@@ -129,10 +150,11 @@ function pendingMessage(rec, url, vatsimStatsBaseUrl = process.env.VATSIM_STATS_
   return { content: null, embeds: [buildPendingEmbed(rec, url, stats, reason)], components: [row], allowedMentions: { parse: [] } };
 }
 
-async function fetchPendingPireps(db, id) {
+async function fetchPendingPireps(db, id, state = PIREP_STATE.PENDING, offset = 0) {
   const sql = `
     SELECT
       p.id AS pirep_id,
+      p.state,
       p.vuscg_review_revision,
       p.user_id,
       p.aircraft_id,
@@ -146,10 +168,10 @@ async function fetchPendingPireps(db, id) {
       u.pilot_id,
       u.name AS pilot_name,
 
-      (SELECT IF(COUNT(*) = 1 AND COUNT(other.discord_id) = 0, MIN(dl.discord_id), NULL)
+      (SELECT IF(COUNT(*) = 1 AND COUNT(other.discord_id) = 0, CAST(MIN(dl.discord_id) AS CHAR), NULL)
          FROM discord_links dl LEFT JOIN discord_links other
            ON other.discord_id = dl.discord_id AND other.pilot_id <> dl.pilot_id
-         WHERE dl.pilot_id = u.pilot_id) AS discord_id,
+         WHERE dl.pilot_id = u.pilot_id AND u.deleted_at IS NULL) AS discord_id,
 
       ufv.value AS vatsim_cid,
 
@@ -169,11 +191,11 @@ async function fetchPendingPireps(db, id) {
      AND ufv.user_field_id = 1
 
     WHERE p.state = ? AND p.vuscg_filing_pending = 0 AND p.deleted_at IS NULL${id ? ' AND p.id = ?' : ''}
-    ORDER BY p.submitted_at DESC
-    LIMIT 50
+    ORDER BY p.submitted_at DESC, p.id DESC
+    LIMIT 50 OFFSET ${Number.isSafeInteger(offset) && offset > 0 ? offset : 0}
   `;
 
-  const [rows] = await db.query(sql, id ? [PIREP_STATE.PENDING, id] : [PIREP_STATE.PENDING]);
+  const [rows] = await db.query(sql, id ? [state, id] : [state]);
   return rows || [];
 }
 
@@ -195,7 +217,7 @@ function resolvedMessage(message, id, state, baseUrl, reviewer) {
 
 async function reconcileCache({ client, db, cache, pirepBaseUrl }) {
   for (const [id, entry] of Object.entries(cache)) {
-    if (entry.reserved) continue;
+    if (entry.reserved || entry.training) continue;
     try {
       const state = reportState(await readReport(db, id));
       if (state === PIREP_STATE.PENDING) continue;
@@ -242,9 +264,65 @@ function matchesCard(message, id, client) {
     (footer === 'PIREP: ' + id || footer?.startsWith('PIREP: ' + id + ' • Reviewed by '));
 }
 
+async function syncManaged(opts, guild, bridge, cache, rec, status, mode = 'watch', spend = () => {}) {
+  const id = rec.pirep_id;
+  const staffChannel = () => privateStaffChannel(guild, opts.fallbackChannelId, opts.client.user.id,
+    opts.reviewerRoles ?? [process.env.INSTRUCTOR_PILOT_ROLE_ID, process.env.COMMAND_STAFF_ROLE_ID]);
+  const result = await syncTrainingCard({ opts, guild, rec, status, existing: cache[id], staffChannel, mode,
+    refresh: async () => {
+      const rows = await fetchPendingPireps(opts.db, id, rec.state);
+      if (rows.length !== 1 || rows[0].pirep_id !== id || rows[0].state !== rec.state ||
+          revisionOf(rows[0]) !== status.revision || rows[0].pilot_id !== rec.pilot_id ||
+          rows[0].user_id !== rec.user_id || rows[0].discord_id !== rec.discord_id) return false;
+      spend();
+      return JSON.stringify(await reviewStatus(bridge, id)) === JSON.stringify(status);
+    },
+    persist: receipt => {
+      cache[id] = receipt;
+      if (!saveCache(cache)) throw new Error('Review receipt unavailable');
+    },
+  });
+  const previous = cache[id]?.training?.previousStaff;
+  if (mode === 'watch' && previous && ['confirmed', 'unchanged'].includes(result) &&
+      status.state !== PIREP_STATE.PENDING && previous.resolved !== status.state) {
+    const room = await staffChannel();
+    if (room?.id !== previous.channelId) return result;
+    const message = await room.messages.fetch({ message: previous.messageId, force: true, cache: false });
+    if (message?.id !== previous.messageId || message.channelId !== room.id || message.webhookId ||
+        !matchesCard(message, id, opts.client)) return result;
+    if (message.embeds[0].title !== 'PIREP Resolved — ' + pirepStateLabel(status.state)) {
+      await message.edit(resolvedMessage(message, id, status.state, opts.pirepBaseUrl));
+    }
+    previous.resolved = status.state;
+    if (!saveCache(cache)) throw new Error('Review receipt unavailable');
+  }
+  return result;
+}
+
+// The maintenance command has no batch or decision path. It must run while
+// the single watcher is stopped, against its original private receipt store.
+async function reconcileTrainingReview(opts, id, mode) {
+  if (!validPirepId(id) || !['check', 'deliver'].includes(mode)) return 'invalid';
+  const cache = loadCache();
+  if (!cache) return 'cache-unverified';
+  const rows = await fetchPendingPireps(opts.db, id);
+  if (!rows.length) return 'not-pending';
+  if (rows.length !== 1 || rows[0].pirep_id !== id) return 'unverified';
+  const bridge = opts.bridge ?? createPirepBridge();
+  const status = await reviewStatus(bridge, id);
+  if (status?.state !== PIREP_STATE.PENDING || status.reason !== 'managed_review') return 'unverified';
+  const guild = await opts.client.guilds.fetch(opts.guildId);
+  return syncManaged(opts, guild, bridge, cache, rows[0], status, mode);
+}
+
 // Rotate even when an item has no safe destination and therefore no cache receipt.
 const lastScan = new WeakMap();
+const lastReceipt = new WeakMap();
 async function tickWatcher(opts) {
+  if (fs.existsSync('./pending_training_repair.lock')) {
+    console.warn('PIREP watcher paused. Verify the private repair and its receipt before restarting.');
+    return;
+  }
   const { client, db, guildId, trainingChannelId, pirepBaseUrl, vatsimStatsBaseUrl, fallbackChannelId,
     bridge = createPirepBridge() } = opts;
   const cache = loadCache();
@@ -252,8 +330,11 @@ async function tickWatcher(opts) {
   await reconcileCache({ client, db, cache, pirepBaseUrl });
   if (!saveCache(cache)) return;
 
-  const pending = await fetchPendingPireps(db);
-  if (!guildId || !pending.length) return;
+  const cursor = lastScan.get(client) ?? { page: 0, start: 0 };
+  const pending = await fetchPendingPireps(db, null, PIREP_STATE.PENDING, cursor.page);
+  if (!pending.length) lastScan.delete(client);
+  const prior = Object.keys(cache).filter(id => cache[id].training && !pending.some(row => row.pirep_id === id));
+  if (!guildId || (!pending.length && !prior.length)) return;
   const guild = await client.guilds.fetch(guildId).catch(() => null);
   if (!guild) return;
   let parent;
@@ -267,19 +348,46 @@ async function tickWatcher(opts) {
   };
   // The existing bridge shares 30 requests/minute with actual decisions. At most six
   // background reads per tick (minimum 30 s), rotating across the pending queue.
-  const offset = (lastScan.get(client) ?? 0) % (pending.length || 1);
-  const batch = pending.slice(offset).concat(pending.slice(0, offset)).slice(0, 6);
-  lastScan.set(client, offset + batch.length);
-  for (const rec of batch) {
+  const batch = [];
+  // Keep original receipts across native disposition changes. Refresh at most
+  // two off-page reports per poll without taking slots from ordinary decisions.
+  const at = (lastReceipt.get(client) ?? 0) % (prior.length || 1);
+  const revisit = prior.slice(at).concat(prior.slice(0, at)).slice(0, 2);
+  lastReceipt.set(client, at + revisit.length);
+  for (const id of revisit) {
+    const state = reportState(await readReport(db, id));
+    if (![PIREP_STATE.PENDING, PIREP_STATE.ACCEPTED, PIREP_STATE.REJECTED].includes(state)) continue;
+    const rows = await fetchPendingPireps(db, id, state);
+    if (rows.length === 1 && rows[0].pirep_id === id) batch.push(rows[0]);
+  }
+  const start = cursor.start % (pending.length || 1);
+  const page = pending.slice(start, start + 6 - batch.length);
+  if (pending.length) lastScan.set(client, start + page.length < pending.length
+    ? { page: cursor.page, start: start + page.length }
+    : { page: pending.length === 50 ? cursor.page + 50 : 0, start: 0 });
+  const priorCount = batch.length;
+  batch.push(...page);
+  let remaining = 6;
+  for (const [index, rec] of batch.entries()) {
+    const resume = () => lastScan.set(client, { page: cursor.page, start: start + index - priorCount });
+    if (!remaining) { resume(); break; }
     const id = String(rec.pirep_id);
     const url = reportUrl(id, pirepBaseUrl);
     if (!url) continue;
     const existing = cache[id];
-    if (existing?.reserved) continue;
+    if (existing?.reserved && !existing.training) continue;
     try {
+      remaining--;
       const status = await reviewStatus(bridge, id);
-      if (status && (status.state !== PIREP_STATE.PENDING || status.revision !== revisionOf(rec))) continue;
-      const reason = status?.reason ?? 'unknown';
+      if (existing?.training || status?.reason === 'managed_review') {
+        if (!remaining) { resume(); break; }
+        if (status?.training) await syncManaged(opts, guild, bridge, cache, rec, status, 'watch', () => { remaining--; });
+        continue;
+      }
+      // Leave the legacy review audience and its newest-50 dispatch window alone.
+      if (cursor.page > 0) continue;
+      if (!status || status.state !== PIREP_STATE.PENDING || status.revision !== revisionOf(rec)) continue;
+      const reason = status.reason;
       const fingerprint = createHash('sha256').update(JSON.stringify([revisionOf(rec), reason, rec.user_id])).digest('hex');
       if (existing?.fingerprint === fingerprint) continue;
 
@@ -321,6 +429,15 @@ async function tickWatcher(opts) {
 }
 
 function startPendingPirepWatcher(opts) {
+  if (!fs.existsSync(TRAINING_START) && !fs.existsSync(CACHE_PATH)) {
+    try {
+      fs.writeFileSync(CACHE_PATH, '{}', { flag: 'wx', mode: 0o600, flush: true });
+    } catch (error) {
+      logFailure('PIREP watcher paused. Verify the private receipt store before restarting.', error);
+      return;
+    }
+  }
+  opts = { ...opts, trainingSince: trainingStart() };
   const interval = Number(opts.pollSeconds);
   const pollSeconds = Number.isFinite(interval) ? Math.min(3600, Math.max(30, interval)) : 60;
   let running = false;
@@ -451,4 +568,5 @@ module.exports = {
   startPendingPirepWatcher,
   handlePirepButton,
   tickWatcher,
+  reconcileTrainingReview,
 };
