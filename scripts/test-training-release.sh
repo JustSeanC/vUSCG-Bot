@@ -34,7 +34,10 @@ for version in "${versions[@]}"; do
   mysql_options=()
   case "$version" in
     5.7.44) mysql_options=(--sql-mode=) ;;
-    8.4) ;;
+    # This throwaway standalone fixture creates P27 witness triggers as the
+    # schema-local test user. Align 8.4 with 5.7's unreplicated test server
+    # without granting SUPER or changing any host or runtime privileges.
+    8.4) mysql_options=(--skip-log-bin) ;;
     *) echo "Unsupported test version $version" >&2; exit 1 ;;
   esac
   fixture_id=$(docker run --rm -d \
