@@ -42,11 +42,16 @@ function close(state, content = 'Training Operations closed.') {
   return state.interaction.editReply({ content, embeds: [], components: [], allowedMentions: noMentions });
 }
 
+function controlId(state) {
+  // Keep the recovery hint after session cleanup. Enrollment uses its own training screen.
+  return prefix + state.key + (state.registration ? ':registration:' : ':') + (++state.number);
+}
+
 function screen(state, embed, { back, refresh, notice } = {}) {
   const routes = new Map();
   const components = [];
   const register = route => {
-    const id = prefix + state.key + ':' + (++state.number);
+    const id = controlId(state);
     routes.set(id, route);
     return id;
   };
@@ -87,7 +92,7 @@ function screen(state, embed, { back, refresh, notice } = {}) {
 
 function showForm(state, interaction, form) {
   if (state.formId) state.routes.delete(state.formId);
-  const id = prefix + state.key + ':' + (++state.number);
+  const id = controlId(state);
   state.formId = id;
   state.routes.set(id, { kind: 'modal', run: form.submit, fields: form.fields });
   const modal = new ModalBuilder().setCustomId(id).setTitle(form.title)
@@ -135,10 +140,14 @@ async function open(ctx, entry, recover, { mode, content } = {}) {
 
 async function handle(ctx) {
   const { interaction } = ctx;
-  const key = interaction.customId.slice(prefix.length).split(':', 1)[0];
+  const [key, screenType] = interaction.customId.slice(prefix.length).split(':', 2);
   const state = sessions.get(key);
   if (!currentGuild(interaction) || !state || state.expires <= Date.now() ||
       state.owner !== interaction.user.id || state.guildId !== interaction.guildId || state.messageId !== interaction.message?.id) {
+    if (screenType === 'registration') {
+      return privateReply(interaction, 'This activation review has expired or belongs to another session. ' +
+        'Check Pending Pilots in Crew Center. Reopen the original card or use /activate only if the pilot is still pending.');
+    }
     return privateReply(interaction, 'This training screen has expired or belongs to another session. Open /pilot again.');
   }
   const route = state.routes.get(interaction.customId);

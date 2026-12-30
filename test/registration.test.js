@@ -182,6 +182,25 @@ test('slash activation of an unlinked applicant needs explicit selection and con
   assert.equal(calls[1].fields.messageId, undefined);
 });
 
+test('expired activation controls give private recovery guidance without submitting again', async t => {
+  const { tap, control, calls, replies } = staff(t);
+  await tap('reg:1250');
+  const submit = control(0);
+  const expired = Date.now() + 11 * 60_000;
+  t.mock.method(Date, 'now', () => expired);
+  const checkExpired = async () => {
+    await tap(submit);
+    const reply = replies.at(-1);
+    assert.equal(reply.flags, MessageFlags.Ephemeral);
+    assert.match(reply.content, /expired.*Pending Pilots.*still pending/);
+    assert.doesNotMatch(reply.content, /\/pilot|1250|Example Pilot/);
+  };
+  await checkExpired();
+  await tap(); // Opening another review also removes expired sessions.
+  await checkExpired();
+  assert.deepEqual(calls.map(call => call.op), ['preview', 'preview']);
+});
+
 test('an interrupted confirmation reconciles read-only without re-sending', async t => {
   const { tap, control, bridge, replies } = staff(t);
   await tap('reg:1250');
