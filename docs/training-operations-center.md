@@ -165,7 +165,9 @@ Staff use `/training manage` in the configured guild. Enter the public pilot num
 
 **Current trainee.** Add `pirep_id` to select a specific original flight.
 
-**Required recording.** When a verified recording is available, choose **Review recording in Crew Center**, then **Download recording**. Sign in as the same instructor. Check the version before deciding. If the selection expires, the recording changes or access is unavailable, run `/training manage` again. Opening or downloading a recording never accepts a report or passes a lesson.
+**Flight review.** Choose **Open Crew Center review** to see the original report, syllabus and route. This link can also appear on a lesson without a recording or while the pilot still owes one. For a verified recording, choose **Download recording** on that page. Sign in as the same instructor. Check the version before deciding. If the selection expires, the recording changes or access is unavailable, run `/training manage` again. Opening or downloading a recording never accepts a report or passes a lesson.
+
+On an eligible flight, **Approve PIREP** posts flight credit separately from **Pass lesson** or **Request a refly**. Name the maneuver to repeat in the refly instructions. To clarify a detail first, use **Ask a question**. A pilot can answer privately in Training Center on the web or desktop or with **Reply to instructor** on the verified private thread card. The original instructor reads the answer on the same review. An answer never changes credit or evaluates the lesson.
 
 The signed instructor lookup optionally requests `X-OC-Review-Selection: 1`. Only a 32-character lowercase hexadecimal response header from that lookup can add the private button. The URL uses the configured Crew Center origin and a ten-minute fragment. The selection grants no access and leaves the desktop selection intact. Earlier services can omit it without changing the JSON contract or the decision workflow.
 

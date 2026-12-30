@@ -42,7 +42,25 @@ test('the private question button opens a reply form tied to this precise messag
   await dispatcher({ commands: {}, guildId: guild, pilotOpsPrefix: 'ops:', handleQuestion })(interaction);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].custom_id, 'tcq:submit:' + question + ':' + message);
-  assert.equal(calls[0].components[0].components[0].max_length, 400);
+  const field = calls[0].components[0].components[0];
+  assert.match(field.label, /400/);
+  assert.equal(field.max_length, 800);
+});
+
+test('the reply limit counts Unicode characters like the website and desktop, including supplementary characters', async () => {
+  for (const [value, ok] of [['💭'.repeat(400), true], ['💭'.repeat(401), false], ['a'.repeat(401), false],
+    ['a'.repeat(398) + '\r\nb', true], ['\u200b', false]]) {
+    const { interaction, calls } = fixture();
+    interaction.fields.getTextInputValue = () => value;
+    const sent = [];
+    await handleQuestion({ interaction }, async (operation, data) => {
+      sent.push(data.answer);
+      return { id: question, replayed: false };
+    });
+    assert.deepEqual(sent, ok ? [value.replace('\r\n', '\n')] : []);
+    assert.equal(calls[0].flags, MessageFlags.Ephemeral);
+    assert.match(calls.at(-1).content, ok ? /Reply saved/ : /400/);
+  }
 });
 
 test('only the signed reply travels to Crew Center and an exact retry stays private', async () => {

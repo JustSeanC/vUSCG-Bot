@@ -25,8 +25,9 @@ async function handleQuestion({ interaction }, bridge) {
     return privateReply(interaction, unavailable);
   }
   if (interaction.isButton() && match[1] === 'reply' && !match[3]) {
-    const input = new TextInputBuilder().setCustomId('answer').setLabel('Your reply to Training Staff')
-      .setStyle(TextInputStyle.Paragraph).setMaxLength(400).setRequired(true);
+    // Allow space for 400 supplementary characters in clients using UTF-16 units.
+    const input = new TextInputBuilder().setCustomId('answer').setLabel('Your reply (up to 400 characters)')
+      .setStyle(TextInputStyle.Paragraph).setMaxLength(800).setRequired(true);
     const modal = new ModalBuilder().setTitle('Reply to your instructor')
       .setCustomId(prefix + 'submit:' + match[2] + ':' + message.id)
       .addComponents(new ActionRowBuilder().addComponents(input));
@@ -34,8 +35,11 @@ async function handleQuestion({ interaction }, bridge) {
   }
   if (!interaction.isModalSubmit?.() || match[1] !== 'submit' || match[3] !== message.id ||
       interaction.isFromMessage?.() !== true) return privateReply(interaction, unavailable);
-  const answer = interaction.fields.getTextInputValue('answer').trim();
-  if (!answer || answer.length > 400) return privateReply(interaction, 'Enter a reply of 1–400 characters.');
+  const answer = interaction.fields.getTextInputValue('answer').replace(/\r\n?/g, '\n').trim();
+  if (!answer || [...answer].length > 400 || !/[^\s\p{Z}\p{Cf}\p{M}]/u.test(answer) ||
+      /[\x00-\x09\x0B-\x1F\x7F-\x9F\p{Cs}]/u.test(answer)) {
+    return privateReply(interaction, 'Enter a plain text reply of 1–400 characters.');
+  }
   await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
   const respond = content => interaction.editReply({ content, allowedMentions: { parse: [] } });
   try {

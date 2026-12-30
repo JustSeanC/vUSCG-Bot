@@ -161,7 +161,7 @@ test('a lost confirmation followed by a new denial does not rewrite the unknown 
   assert.doesNotMatch(h.last().content, /authorized|Recorded once/);
 });
 
-test('only private lookup offers the recording selector, from the configured bridge origin', async t => {
+test('only private lookup offers the report review link, from the configured bridge origin', async t => {
   const selection = '3c'.repeat(16);
   const pass = { id: 'evaluate-pass', label: 'Pass lesson', reason: false, comments: false };
   const h = harness(t, { requester: '990000000000000021', selected: pass, route: data => {
@@ -172,14 +172,14 @@ test('only private lookup offers the recording selector, from the configured bri
   await definition().execute({ interaction: h.root });
   assert.equal(h.log.acks[0], MessageFlags.Ephemeral);
   const link = h.log.edits[0].components.at(-1).components[0];
-  assert.equal(link.label, 'Review recording in Crew Center');
+  assert.equal(link.label, 'Open Crew Center review');
   assert.equal(link.url, 'https://office.fixture.invalid/operations-center/training-center/review#selection=' + selection);
   assert.equal(link.custom_id, undefined);
   assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
   assert.ok(!JSON.stringify([h.log.calls, ...h.log.edits.slice(1)]).includes(selection));
 });
 
-for (const [i, summary] of ['Review the complete criteria.', 'This lesson is graded. The PIREP is pending.',
+for (const [i, summary] of ['Review the complete criteria.', 'This lesson is graded. The PIREP is pending.', 'Awaiting a required recording.',
   'Open this assignment in Crew Center to review the full criteria before deciding.'].entries()) {
   test('private lookup opens the exact review without implying a recording: ' + summary, async t => {
     const selection = '5a'.repeat(16);
