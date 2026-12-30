@@ -14,6 +14,8 @@ Crew Center owns the staff decision, account eligibility, native change, Discord
 
 ## Staff experience
 
+On a pending registration, select the **VATSIM CID** to check the applicant’s profile. With separate Discord display permission the staff card and the private **Activate Pilot** and `/activate` reviews show **VATSIM pilot hours** from the VATSIM Core API via Crew Center. **Checked** shows the lookup time in your local time. The linked Stats page may report a different total. **0h 00m** is a measured zero. **Unavailable** means no usable reading. A valid profile link stays available either way. Staff decide Stage Zero independently. Activation removes the hours and lookup time from the card. Leave display off until sharing and retention are confirmed.
+
 On a linked registration, select **Activate Pilot**, then **Activate · Send Stage Zero** or **Activate · Skip Stage Zero**. That is two actions. An unlinked applicant requires one additional member selection. Verify the applicant’s identity independently before choosing **Link & activate**. A welcome note is optional and visible in the pilot’s private thread. The same review opens from `/activate`. Enrollment is a separate choice.
 
 A lost confirmation offers **Check status**, a read-only lookup. The review retains the note and member when the same registration is still pending. A changed account requires a fresh review. Once the account is active, use **View in Crew Center** to check onboarding. Do not repeat activation to repair a Discord step.
@@ -27,6 +29,10 @@ A lost confirmation offers **Check status**, a read-only lookup. The review reta
 5. If uncertain, suspend new intake and stop the registration worker before restoring the prior compatible code, settings, listener and command definition together. Keep completed accounts, roles, enrollment, thread IDs and durable receipts. Resolve outstanding registrations before resuming the earlier path. Never clear the ledger, reverse verified activations or force another registration.
 
 ## Recoverable delivery
+
+Crew Center may lease an `hours` edit after the initial post. Pickles verifies the staff audience and fetches the exact bot-owned registration message for that pilot. The job and card must both be pending. No Discord link is required. The edit returns the original `messageId` in the existing receipt. Never repost or ping anyone on refresh. A missing or changed message requires reconciliation in Crew Center.
+
+The optional preview and card fields are `cid`, `profile`, `pilotHours` and `pilotHoursAt` (UTC). Only the exact `https://stats.vatsim.net/stats/{cid}` link for the supplied CID is shown. A null reading clears the earlier hours and timestamp. Pickles makes no VATSIM requests. The existing staff, pilot identity and confirmation checks still apply.
 
 For an unlinked applicant on the website, the signed `member` check looks up just the selected member in the configured guild, checks Command Staff access to the approved private room, verifies the pending native account and rejects a conflicting link. It returns the account username for identity review. No role, account, link or message changes during this check. The staff member must confirm the person independently of any similarity between names.
 

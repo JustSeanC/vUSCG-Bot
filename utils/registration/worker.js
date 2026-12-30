@@ -15,12 +15,17 @@ async function post(send) {
 function validJob(job) {
   const decimal = id => typeof id === 'string' && /^[1-9]\d*$/.test(id);
   const discord = id => typeof id === 'string' && /^\d{17,20}$/.test(id);
-  return decimal(job.id) && typeof job.lease === 'string' && /^[a-f0-9]{32}$/.test(job.lease) &&
-    Object.hasOwn(steps, job.step) && decimal(job.pilotId) && job.pilotId.length <= 15 &&
-    typeof job.requestId === 'string' && /^\d{18}$/.test(job.requestId) &&
-    typeof job.name === 'string' && !!job.name.trim() && ['pending', 'active', 'incomplete'].includes(job.status) &&
-    (job.step === 'registration' || (decimal(job.userId) && discord(job.discordId) &&
-      (job.step === 'member' ? job.status === 'pending' : job.status !== 'pending'))) &&
+  if (!decimal(job.id) || typeof job.lease !== 'string' || !/^[a-f0-9]{32}$/.test(job.lease) ||
+      typeof job.step !== 'string' || !Object.hasOwn(steps, job.step) || !decimal(job.pilotId) || job.pilotId.length > 15 ||
+      typeof job.requestId !== 'string' || !/^\d{18}$/.test(job.requestId) ||
+      typeof job.name !== 'string' || !job.name.trim() || !['pending', 'active', 'incomplete'].includes(job.status)) return false;
+  if (job.step === 'registration') return true;
+  if (job.step === 'hours') {
+    return job.status === 'pending' && job.activatedAt == null && discord(job.messageId) &&
+      (job.discordId == null || discord(job.discordId));
+  }
+  return decimal(job.userId) && discord(job.discordId) &&
+    (job.step === 'member' ? job.status === 'pending' : job.status !== 'pending') &&
     (job.step !== 'welcome' || typeof job.existingThread === 'boolean');
 }
 
@@ -28,7 +33,7 @@ async function processJob(context, job) {
   const { guild, bridge } = context;
   try {
     if (guild?.id !== bridge.guildId || !validJob(job)) throw new Error();
-    const result = ['registration', 'status'].includes(job.step) ?
+    const result = ['registration', 'hours', 'status'].includes(job.step) ?
       await deliverCard(guild, job, bridge, post) : await onboard(context, job, post);
     return { outcome: 'sent', ...result };
   } catch { return { outcome: 'retry' }; }

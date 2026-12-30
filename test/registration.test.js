@@ -24,6 +24,9 @@ const job = { ...pilot, id: '1', lease: 'f'.repeat(32), requestId: snow(100), re
   notes: 'Private note', stageZero: false, messageId: message, threadId: thread, status: 'incomplete', existingThread: false };
 const cardJob = { ...job, step: 'registration', messageId: null, status: 'pending', activatedAt: null,
   cid: '9999901', profile: 'https://stats.vatsim.net/stats/9999901', pilotHours: '0h 00m' };
+const hoursJob = { ...cardJob, step: 'hours', messageId: message, discordId: null, pilotHoursAt: '2026-01-02T01:15:00Z' };
+const profileLink = '[9999901](https://stats.vatsim.net/stats/9999901)';
+const measured = '0h 00m · Checked <t:' + Date.parse(hoursJob.pilotHoursAt) / 1000 + ':f>';
 const options = { getInteger: () => 1250, getUser: () => null, getString: () => null };
 
 function scoped(t, updates = {}) {
@@ -206,6 +209,43 @@ test('wrong owner, forged card, conflicting link or stale role cannot activate',
   assert.deepEqual(calls.map(x => x.op), ['preview', 'preview']);
 });
 
+test('button and slash review show only the staff preview, with an optional observation time and no pings', async t => {
+  const applicant = { ...pilot, cid: cardJob.cid, profile: cardJob.profile, pilotHours: '0h 00m',
+    pilotHoursAt: hoursJob.pilotHoursAt };
+  const { tap, calls, replies } = staff(t, applicant);
+  await tap('reg:1250');
+  assert.equal(replies[0].flags, MessageFlags.Ephemeral);
+  const details = () => replies.at(-1).embeds[0].data.fields.map(field => field.value);
+  assert.deepEqual(details(), [profileLink, measured]);
+  assert.deepEqual(replies.at(-1).allowedMentions.parse, []);
+  Object.assign(applicant, { pilotHours: null, discordId: null });
+  await tap();
+  assert.equal(replies.at(-2).flags, MessageFlags.Ephemeral);
+  assert.deepEqual(details(), [profileLink, 'Unavailable']);
+  assert.deepEqual(calls.map(c => c.op), ['preview', 'preview']);
+  applicant.profile = 'https://unexpected.invalid';
+  await tap();
+  assert.doesNotMatch(JSON.stringify(replies.at(-1).embeds), /unexpected|9999901|<t:/);
+});
+
+test('a lost confirmation rechecks the current hours without submitting twice or losing the selected member', async t => {
+  const { tap, control, bridge, replies } = staff(t, hoursJob);
+  await tap();
+  await tap(control(0), { isButton: () => false, isUserSelectMenu: () => true, values: [trainee] });
+  const calls = [];
+  bridge.call = async op => {
+    calls.push(op);
+    if (op === 'confirm') throw new (require('../utils/training/validation').TrainingError)('Receipt unknown');
+    return { ...hoursJob, pilotHours: null, pilotHoursAt: null };
+  };
+  await tap(control(1, 1));
+  await tap(control(0));
+  const restored = replies.at(-1).embeds[0].data;
+  assert.match(restored.description, new RegExp(trainee));
+  assert.deepEqual(restored.fields.map(field => field.value), [profileLink, 'Unavailable']);
+  assert.deepEqual(calls, ['confirm', 'preview']);
+});
+
 const permissions = flags => new PermissionsBitField(flags);
 function roomContext(t) {
   const ctx = setup(t);
@@ -317,6 +357,70 @@ test('status changes edit only the precise original owned card and disable activ
   assert.equal(ctx.posts.length, 2);
 });
 
+test('hours edits the existing pending registration, including an unlinked pilot, and clears a lost reading', async t => {
+  const ctx = roomContext(t);
+  const calls = [];
+  ctx.room.send = async () => { throw new Error('Never post an hours update'); };
+  ctx.bridge.call = async (op, data) => {
+    calls.push({ op, data });
+    return op === 'claim' ? { job: hoursJob } : { ok: true };
+  };
+  assert.equal(await poll({ guilds: { fetch: async () => ctx.guild } }, ctx.db, ctx.bridge), true);
+  assert.deepEqual(calls, [{ op: 'claim', data: undefined }, { op: 'receipt',
+    data: { id: hoursJob.id, lease: hoursJob.lease, outcome: 'sent', messageId: message } }]);
+  const [first] = ctx.posts;
+  assert.deepEqual(first.allowedMentions.parse, []);
+  assert.deepEqual(first.embeds[0].fields.slice(2).map(f => f.value), [profileLink, measured]);
+  assert.equal(first.embeds[0].fields[3].name, 'VATSIM pilot hours');
+  assert.equal(first.components[0].components[0].disabled, false);
+  assert.deepEqual(await processJob(ctx, hoursJob), { outcome: 'sent', messageId: message });
+  assert.deepEqual(ctx.posts[1], first);
+  assert.deepEqual(await processJob(ctx, { ...hoursJob, discordId: trainee, pilotHours: null }),
+    { outcome: 'sent', messageId: message });
+  assert.deepEqual(ctx.posts[2].embeds[0].fields.slice(2).map(f => f.value), [profileLink, 'Unavailable']);
+  assert.equal(ctx.threads.size, 0);
+});
+
+test('a late hours job cannot reopen an activated card, edit another post or bypass staff audience checks', async t => {
+  const ctx = roomContext(t);
+  const original = ctx.original;
+  for (const patch of [{ messageId: null }, { messageId: '1' }, { status: 'active' }, { status: 'incomplete' },
+    { discordId: 'invalid' }, { activatedAt: job.activatedAt }]) {
+    assert.deepEqual(await processJob(ctx, { ...hoursJob, ...patch }), { outcome: 'retry' });
+  }
+  for (const patch of [{ id: snow(904) }, { author: { id: trainee } }, { webhookId: snow(903) },
+    { channelId: parent }, { embeds: registrationCard({ ...job, step: 'status' }, ctx.bridge).embeds },
+    { embeds: registrationCard({ ...job, status: 'active' }, ctx.bridge).embeds },
+    { embeds: [{ footer: { text: 'Pilot registration · C9900' }, description: 'Pending staff review' }] }]) {
+    ctx.room.messages.fetch = async () => ({ ...original, ...patch });
+    assert.deepEqual(await processJob(ctx, hoursJob), { outcome: 'retry' });
+  }
+  ctx.room.messages.fetch = async () => original;
+  ctx.overwrites.delete(guildId);
+  assert.deepEqual(await processJob(ctx, hoursJob), { outcome: 'retry' });
+  assert.equal(ctx.posts.length, 0);
+});
+
+test('only pending cards show valid pilot measurements for the matching profile', t => {
+  const { bridge } = setup(t);
+  const fields = patch => registrationCard({ ...hoursJob, ...patch }, bridge).embeds[0].fields.slice(2).map(f => f.value);
+  assert.deepEqual(fields({ pilotHours: '<1m', pilotHoursAt: null }), [profileLink, '<1m']);
+  assert.deepEqual(fields({ pilotHours: '123h 45m', pilotHoursAt: undefined }), [profileLink, '123h 45m']);
+  assert.deepEqual(fields({ pilotHours: '1000000h 00m', pilotHoursAt: null }), [profileLink, '1000000h 00m']);
+  for (const status of ['active', 'incomplete']) {
+    assert.deepEqual(fields({ step: 'status', activatedAt: job.activatedAt, status }), [profileLink, 'Unavailable']);
+  }
+  for (const pilotHours of [['0h 00m'], '1h 60m', '1000000h 01m', '@everyone', '99h 02m\n']) {
+    assert.deepEqual(fields({ pilotHours }), [profileLink, 'Unavailable']);
+  }
+  for (const pilotHoursAt of ['2026-02-30T01:15:00Z', '2026-01-02T10:00:00+09:00', '<@123>']) {
+    assert.deepEqual(fields({ pilotHoursAt }), [profileLink, 'Unavailable']);
+  }
+  for (const patch of [{ cid: ['9999901'] }, { cid: '9999902' }, { profile: cardJob.profile + '?wrong' }]) {
+    assert.deepEqual(fields(patch), ['Unavailable', 'Unavailable']);
+  }
+});
+
 test('a failed send is only retryable on known rejection, lost receipts never cause immediate re-post', async t => {
   const ctx = roomContext(t);
   for (const [status, outcome] of [[403, 'retry'], [429, 'retry'], [500, 'uncertain'], [undefined, 'uncertain']]) {
@@ -423,7 +527,7 @@ test('registration projection, jobs and receipt contract' + (process.env.OC_REGI
   const { validJob } = require('../utils/registration/worker');
   const fixture = process.env.OC_REGISTRATION_CONTRACT_FIXTURE ?
     JSON.parse(require('node:fs').readFileSync(process.env.OC_REGISTRATION_CONTRACT_FIXTURE, 'utf8').replace(/^\uFEFF/, '')) :
-    { preview: pilot, confirm: job, jobs: [cardJob, { ...cardJob, step: 'member' },
+    { preview: pilot, confirm: job, jobs: [cardJob, hoursJob, { ...cardJob, step: 'member' },
       ...['nickname', 'cadet', 'guest', 'thread', 'members', 'welcome', 'stageZero', 'status']
       .map(step => ({ ...job, step, stageZero: true }))] };
   const { preview, confirm, jobs } = fixture;
@@ -441,9 +545,13 @@ test('registration projection, jobs and receipt contract' + (process.env.OC_REGI
     assert.ok(validJob(step), 'invalid registration projection for ' + step.step);
     assert.equal(step.pilotId, preview.pilotId);
     assert.equal(step.url, bridge.pilotUrl(preview.pilotId));
-    if (['registration', 'status'].includes(step.step)) {
+    if (['registration', 'hours', 'status'].includes(step.step)) {
       const card = registrationCard(step, bridge);
       assert.equal(card.components[0].components[0].disabled, step.status !== 'pending');
+      if (step.step === 'hours') {
+        assert.equal(step.status, 'pending');
+        assert.match(step.messageId, /^\d{17,20}$/);
+      }
     }
     if (step.step === 'member') {
       assert.match(step.actorDiscordId, /^\d{17,20}$/);

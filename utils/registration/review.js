@@ -5,11 +5,7 @@ const { TrainingError, pilotNumber, snowflake } = require('../training/validatio
 const { open, screen, close, card, ButtonStyle } = require('../training/operationsDiscord/session');
 const { activationEnrollment } = require('../training/operationsDiscord');
 const registration = require('./bridge');
-
-function currentCard(message, channelId, botId, pilotId) {
-  return message?.channelId === channelId && message.author?.id === botId && !message.webhookId &&
-    message.embeds?.length === 1 && message.embeds[0].footer?.text === 'Pilot registration · C' + pilotId;
-}
+const { currentCard, vatsimFields } = require('./card');
 
 async function memberFor(guild, discordId) {
   const member = await guild.members.fetch({ user: snowflake(discordId), force: true }).catch(() => null);
@@ -70,6 +66,7 @@ async function review(state, notice) {
       if (result.revision !== r.data.revision || result.discordId !== r.data.discordId) {
         return close(state, 'The application changed. Open Pending Pilots in Crew Center to check the current account.');
       }
+      r.data = result;
       state.submitted = false;
       await review(state, 'Still pending. Check the details before confirming.');
     }, ButtonStyle.Primary], ['Close', () => close(state, 'Check Pending Pilots in Crew Center before trying again.')]);
@@ -83,6 +80,7 @@ async function review(state, notice) {
     member && 'Activate as Cadet and open private training. Send Stage Zero instructions?',
     r.notes && '**Welcome note visible to the trainee**\n' + safe(r.notes),
   ].filter(Boolean).join('\n\n'));
+  if (r.data.cid != null || r.data.profile != null) embed.addFields(vatsimFields(r.data));
   const view = screen(state, embed, { notice });
   if (!r.data.discordId) {
     view.selectMember('Choose a verified member', async (interaction, id) => {
