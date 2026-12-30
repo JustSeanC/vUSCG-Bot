@@ -113,6 +113,25 @@ function setup(t) {
     repair: mode => reconcileTrainingReview(opts, id, mode) });
 }
 
+test('credit before grading updates the same review without implying a pass or sending a second mention', async t => {
+  const h = programReview(t);
+  await h.tick();
+  h.rec.state = h.status.state = 2;
+  await h.restart();
+  assert.equal(h.calls, 1);
+  assert.equal(h.edited.length, 1);
+  assert.match(h.edited[0].payload.embeds[0].description, /Flight credit approved.*still needs to evaluate/);
+  assert.deepEqual(h.edited[0].payload.allowedMentions.roles, []);
+  h.status.training.evaluation = 'recorded';
+  await h.restart();
+  assert.equal(h.edited.length, 2);
+  assert.equal(h.edited[1].key, h.edited[0].key);
+  assert.doesNotMatch(h.edited[1].payload.embeds[0].description, /still needs to evaluate/);
+  await h.restart();
+  assert.equal(h.edited.length, 2);
+  assert.equal(h.calls, 1);
+});
+
 function roleProof(role = programRole) {
   return { role, canReadIn: async () => true };
 }

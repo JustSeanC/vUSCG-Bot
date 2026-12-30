@@ -1,0 +1,102 @@
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { ChannelType, MessageFlags } = require('discord.js');
+const { dispatcher } = require('../utils/dispatchInteraction');
+const { handleQuestion, questionsEnabled } = require('../utils/training/reviewQuestions');
+const { createManagedBridge } = require('../utils/training/managed');
+
+const [guild, parent, thread, message, pilot, bot] = Array.from({ length: 6 }, (_, i) => '91300000000000000' + i);
+const question = 'c'.repeat(32);
+const origin = 'https://crew.fixture.invalid';
+const secret = '1'.repeat(64);
+
+beforeEach(() => Object.assign(process.env, {
+  GUILD_ID: guild, TRAINING_CHANNEL_ID: parent, OC_TRAINING_MANAGED_BRIDGE_ENABLED: 'true',
+  OC_NOTICE_TRAINING_QUESTIONS_ENABLED: 'true', OC_TRAINING_MANAGED_BRIDGE_ORIGIN: origin,
+  OC_NOTICE_ORIGIN: origin, OC_TRAINING_MANAGED_BRIDGE_SECRET: secret,
+}));
+
+function fixture(button = false) {
+  const calls = [];
+  const interaction = {
+    guildId: guild, channelId: thread, user: { id: pilot }, client: { user: { id: bot } },
+    customId: button ? 'tcq:reply:' + question : 'tcq:submit:' + question + ':' + message,
+    isButton: () => button, isModalSubmit: () => !button, inGuild: () => true, isFromMessage: () => true,
+    guild: { members: { fetch: async ({ user, force }) => {
+      assert.equal(force, true);
+      return { id: user, guild: { id: guild }, user: { bot: false } };
+    } } },
+    channel: { id: thread, guildId: guild, parentId: parent, type: ChannelType.PrivateThread, archived: false,
+      locked: false, members: { fetch: async ({ member }) => ({ id: member }) } },
+    message: { id: message, channelId: thread, author: { id: bot },
+      components: [{ components: [{ customId: 'tcq:reply:' + question }] }] },
+    fields: { getTextInputValue: () => '  Extended downwind.  ' },
+    showModal: modal => calls.push(modal.toJSON()), reply: response => calls.push(response),
+    deferReply: info => calls.push(info), editReply: response => calls.push(response),
+  };
+  return { interaction, calls };
+}
+
+test('the private question button opens a reply form tied to this precise message without a command or ping', async () => {
+  const { interaction, calls } = fixture(true);
+  await dispatcher({ commands: {}, guildId: guild, pilotOpsPrefix: 'ops:', handleQuestion })(interaction);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].custom_id, 'tcq:submit:' + question + ':' + message);
+  assert.equal(calls[0].components[0].components[0].max_length, 400);
+});
+
+test('only the signed reply travels to Crew Center and an exact retry stays private', async () => {
+  for (const replayed of [false, true]) {
+    const { interaction, calls } = fixture();
+    const sent = [];
+    const bridge = createManagedBridge({ guild, origin, secret, fetchImpl: async (url, options) => {
+      sent.push([new URL(url).pathname, JSON.parse(options.body)]);
+      assert.equal(options.redirect, 'error');
+      return { ok: true, json: async () => ({ id: question, replayed }) };
+    } });
+    await handleQuestion({ interaction }, bridge);
+    assert.deepEqual(sent, [['/api/oc/v1/service/training/question', {
+      guildId: guild, discordUserId: pilot, questionId: question, answer: 'Extended downwind.', thread, message,
+    }]]);
+    assert.equal(calls[0].flags, MessageFlags.Ephemeral);
+    assert.match(calls[1].content, replayed ? /already saved/ : /Reply saved/);
+    assert.deepEqual(calls[1].allowedMentions.parse, []);
+    assert.doesNotMatch(calls[1].content, /downwind/);
+  }
+});
+
+test('wrong parent, channel, message, author, membership, disabled pairing and empty replies cannot write', async () => {
+  for (const change of [
+    i => { i.channel.parentId = thread; }, i => { i.channel.type = ChannelType.PublicThread; },
+    i => { i.message.id = thread; }, i => { i.message.author.id = pilot; }, i => { i.message.components = []; },
+    i => { i.channel.members.fetch = async () => null; }, i => { i.fields.getTextInputValue = () => ' '; },
+    i => { i.isFromMessage = () => false; }, i => { i.channel.archived = true; },
+    () => { process.env.OC_NOTICE_TRAINING_QUESTIONS_ENABLED = 'false'; },
+  ]) {
+    const { interaction, calls } = fixture();
+    change(interaction);
+    let sent = false;
+    await handleQuestion({ interaction }, async () => { sent = true; });
+    assert.equal(sent, false);
+    assert.equal(calls[0].flags, MessageFlags.Ephemeral);
+  }
+  assert.equal(questionsEnabled(), false);
+  process.env.OC_NOTICE_TRAINING_QUESTIONS_ENABLED = 'true';
+  process.env.OC_NOTICE_ORIGIN = 'https://other.invalid';
+  assert.equal(questionsEnabled(), false);
+});
+
+test('ambiguous response cannot cause a false success, automatic resend or disclosure', async () => {
+  for (const response of [{ id: 'b'.repeat(32), replayed: false }, { id: question }, null]) {
+    const { interaction, calls } = fixture();
+    let attempts = 0;
+    await handleQuestion({ interaction }, async () => {
+      attempts++;
+      if (!response) throw new Error('private answer');
+      return response;
+    });
+    assert.equal(attempts, 1);
+    assert.match(calls.at(-1).content, /couldn’t confirm/);
+    assert.doesNotMatch(calls.at(-1).content, /private answer/);
+  }
+});

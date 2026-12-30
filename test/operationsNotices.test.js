@@ -217,7 +217,7 @@ const trainingJob = { ...identity, marker, audience: 'training', kind: 'training
 const trainingPermit = { state: 'sending', tag: null, message: { embed: { title: 'Training request', footer: { text: marker } },
   content: '<@&' + trainingRoleId + '>', mentions: { roles: [trainingRoleId], users: [] } } };
 
-function trainingNoticeFixture({ linked = true, archived = false, locked = false, roleAccess = true, sent = {} } = {}) {
+function trainingNoticeFixture({ questions, linked = true, archived = false, locked = false, roleAccess = true, sent = {} } = {}) {
   const permissions = { has: () => true };
   const parent = { id: forumId, guildId, type: ChannelType.GuildText,
     threads: { fetchActive: async () => ({ threads: new Collection([[threadId, thread]]) }),
@@ -235,13 +235,18 @@ function trainingNoticeFixture({ linked = true, archived = false, locked = false
         assert.equal(options.force, true);
         return { id: studentId };
       }
+      if (questions) {
+        const audience = new Collection([[studentId, { id: studentId }]]);
+        if (state.unrelated) audience.set(instructorId, { id: instructorId });
+        return audience;
+      }
       return new Collection([[instructorId, { id: instructorId, guildMember: eligible }]]);
     } },
     messages: { fetch: async () => new Collection(state.messages.map(message => [message.id, message])) } };
   const calls = [];
   const guild = { id: guildId, members: { me: {}, fetch: async ({ user, force }) => {
     assert.equal(force, true);
-    return user === instructorId ? eligible : { id: state.recipientId };
+    return user === instructorId ? eligible : { id: state.recipientId, user: { bot: false } };
   }, fetchMe: async ({ force }) => {
     assert.equal(force, true);
     return { id: state.botId };
@@ -254,10 +259,11 @@ function trainingNoticeFixture({ linked = true, archived = false, locked = false
   } };
   const rest = { post: async (url, data) => {
     calls.push({ url, body: data.body });
-    return { id: messageId, channel_id: threadId, author: { id: botId }, embeds: data.body.embeds, ...sent };
+    return { id: messageId, channel_id: threadId, author: { id: botId }, content: data.body.content,
+      components: data.body.components, embeds: data.body.embeds, ...sent };
   } };
   const transport = createDiscordNotices({ user: { id: botId }, users: { createDM: () => assert.fail('Private training must not fall back to DM') } },
-    db, guild, { rest, trainingParent: forumId });
+    db, guild, { rest, trainingParent: forumId, trainingQuestions: questions, origin: 'https://crew.fixture.invalid' });
   return { transport, calls, thread, state };
 }
 
@@ -336,6 +342,8 @@ test('progression notices pin the original private destination and never mention
     assert.deepEqual(receipts[0], { status: 'delivered', thread: threadId, message: messageId });
     assert.deepEqual(calls[0].body.allowed_mentions, { parse: [], users: [], roles: [], replied_user: false });
     assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.components[0].components[0].url,
+      'https://crew.fixture.invalid/operations-center/training-center/manage?personal=1&briefing=1');
     const destination = await transport.resolve(job);
     await assert.rejects(() => transport.send(job, destination, trainingPermit), /invalid_message/);
     await dispatchNotice(async (operation, payload) => {
@@ -365,6 +373,69 @@ test('progression notice fails safely if private thread closes between lease and
 const progressionJob = { ...trainingJob, kind: 'training-next' };
 const progressionPermit = { ...trainingPermit, message: { embed: { title: 'Training Center', footer: { text: marker } },
   content: '', mentions: { roles: [], users: [] } } };
+
+const questionJob = { ...trainingJob, kind: 'training-question' };
+const questionId = 'ab'.repeat(16);
+const questionPermit = { state: 'sending', tag: null, message: { questionId, content: '', mentions: { users: [], roles: [] },
+  embed: { title: 'Question from your instructor', description: '**Lesson 2**\n\nWhat happened on final?', color: 0x005e9b, footer: { text: marker } } } };
+
+test('a private review question requires a negotiated worker and signed training pairing', async () => {
+  for (const [setting, advertised, allowed] of [['true', true, true], ['false', true, false], ['true', false, false]]) {
+    const capability = 'training-question-v1';
+    const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
+      environment: 'internal', guild: guildId, trainingQuestions: setting, fetchImpl: async (url, options) => {
+        const lease = url.pathname.endsWith('/lease');
+        if (lease) assert.equal(JSON.parse(options.body).data.capabilities.includes(capability), allowed);
+        return { ok: true, headers: { get: name => advertised && name === 'X-OC-Training-Questions' ? capability : null },
+          json: async () => lease ? { deliveries: [questionJob] } : {} };
+      } });
+    await bridge('catalog', { entries: [] });
+    if (!allowed) await assert.rejects(() => leaseNotices(bridge), /Invalid notice lease/);
+    else assert.deepEqual((await leaseNotices(bridge)).deliveries, [questionJob]);
+  }
+});
+
+test('one reply button bound to the question and existing private training thread, no pings, exact recovery', async () => {
+  const f = trainingNoticeFixture({ questions: 'true' });
+  const receipts = [];
+  await dispatchNotice(async (op, data) => {
+    if (op === 'begin') {
+      assert.deepEqual(data, { ...identity, recipient: studentId, thread: threadId });
+      return questionPermit;
+    }
+    receipts.push(data.receipt);
+  }, f.transport, questionJob);
+  assert.deepEqual(receipts[0], { status: 'delivered', thread: threadId, message: messageId });
+  assert.equal(f.calls.length, 1);
+  const { body } = f.calls[0];
+  assert.deepEqual(body.allowed_mentions, { parse: [], users: [], roles: [], replied_user: false });
+  assert.equal(body.content, '');
+  assert.equal(body.components[0].components[0].custom_id, 'tcq:reply:' + questionId);
+  Object.assign(f.state.messages[0], body);
+  const repair = { ...questionJob, reconcile: true, questionId, discordTarget: studentId, discordThread: threadId };
+  assert.deepEqual(await f.transport.find(repair), { thread: threadId, message: messageId });
+  await assert.rejects(() => f.transport.find({ ...repair, questionId: '00'.repeat(16) }), /message_changed/);
+  assert.equal(f.calls.length, 1);
+});
+
+test('never send questions to another thread audience, through a disabled worker or with altered content', async () => {
+  for (const change of ['disabled', 'unrelated', 'tampered', 'public', 'missing', 'wrong-kind']) {
+    const f = trainingNoticeFixture({ questions: change === 'disabled' ? 'false' : 'true' });
+    const job = change === 'wrong-kind' ? progressionJob : questionJob;
+    const permit = structuredClone(questionPermit);
+    await dispatchNotice(async (op, data) => {
+      if (op === 'begin') {
+        if (change === 'unrelated') f.state.unrelated = true;
+        if (change === 'tampered') permit.message.embed.url = 'https://example.invalid/';
+        if (change === 'public') f.thread.type = ChannelType.PublicThread;
+        if (change === 'missing') delete permit.message.questionId;
+        return permit;
+      }
+      assert.notEqual(data.receipt.status, 'delivered');
+    }, f.transport, job);
+    assert.equal(f.calls.length, 0, change);
+  }
+});
 
 test('training progression rejects ferry, staff and direct-message delivery before resolving a destination', async () => {
   const variants = [

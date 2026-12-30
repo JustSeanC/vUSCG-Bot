@@ -35,7 +35,9 @@ function trainingCard(rec, status, url, ping) {
     embeds: [{
       title: pending ? 'Training flight · Review pending' : 'Training flight · ' + states[state] + ' PIREP',
       description: pending ? 'Instructors can review this flight in Crew Center. The pilot can check Training Center for the next available lesson.'
-        : 'Evaluation and PIREP approval are separate. Open Training Center for the current record.',
+        : state === PIREP_STATE.ACCEPTED && training.evaluation === 'pending'
+          ? 'Flight credit approved. Your instructor still needs to evaluate the lesson.'
+          : 'Evaluation and PIREP approval are separate. Open Training Center for the current record.',
       fields: [
         { name: 'Pilot', value: 'C' + rec.pilot_id, inline: true },
         { name: 'Program', value: clean(training.program), inline: true },
@@ -251,4 +253,4 @@ async function syncTrainingCard({ opts, guild, rec, status, existing, staffChann
   return 'confirmed';
 }
 
-module.exports = { syncTrainingCard, validTrainingReceipt };
+module.exports = { syncTrainingCard, validTrainingReceipt, privateAudience };

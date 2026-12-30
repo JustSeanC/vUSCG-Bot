@@ -1,13 +1,18 @@
 const { createHmac, randomBytes, createHash } = require('node:crypto');
 const fetch = require('node-fetch');
 const { ChannelType, ChannelFlags, OverwriteType, PermissionFlagsBits: Permissions, REST, Routes } = require('discord.js');
+const { privateAudience } = require('./training/reviewCard');
+const { replyPrefix } = require('./training/reviewQuestions');
 const { findTrainingThread, instructorCanRead } = require('./training/threads');
 
 const snowflake = value => typeof value === 'string' && /^[1-9][0-9]{15,19}$/.test(value);
 const markerPattern = /^OC-[a-f0-9]{24}$/;
 const trainingRequest = 'training-requested';
 const trainingRequestRole = '1186042519029555330';
-const pinnedTrainingNotice = kind => [trainingRequest, 'training-assigned', 'training-next', 'training-repeat'].includes(kind);
+const questionKind = 'training-question';
+const questionCapability = 'training-question-v1';
+const questionTitle = 'Question from your instructor';
+const pinnedTrainingNotice = kind => [trainingRequest, questionKind, 'training-assigned', 'training-next', 'training-repeat'].includes(kind);
 const { validIntent, sameIntent, syncFerryPin } = require('./ferryPins');
 const ferryEditCapability = 'ferry-message-edit-v1';
 const pinCapability = 'ferry-message-pin-v1';
@@ -40,7 +45,7 @@ const kinds = new Map([
 ]);
 
 function createNoticeBridge({ origin, secret, environment, guild, ferryPins, trainingAppointments, trainingExamLimits,
-  trainingCertificates, fetchImpl = fetch }) {
+  trainingCertificates, trainingQuestions, fetchImpl = fetch }) {
   let root;
   try {
     root = new URL(origin);
@@ -52,6 +57,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
   let appointments = false;
   let examLimits = false;
   let certificates = false;
+  let questions = false;
   // The worker finishes each batch (including settlement retries) before polling again.
   const pinLeases = new Set();
   const leaseKey = job => job.id + ':' + job.lease;
@@ -65,6 +71,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
     const has = capability => Array.isArray(data.capabilities) && data.capabilities.includes(capability);
     const recoveryLease = operation === 'recovery-lease' || (pinLease && has(recoveryCapability));
     if (leasing) {
+      if (has(questionCapability) && !questions) throw new Error('Question delivery is not advertised');
       if (has(certificateCapability) && !certificates) throw new Error('Certificate delivery is not advertised');
       if (has(examLimitCapability) && !examLimits) throw new Error('Exam limit delivery is not advertised');
       if (has(appointmentCapability) && !appointments) throw new Error('Appointment delivery is not advertised');
@@ -78,6 +85,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
       appointments = false;
       examLimits = false;
       certificates = false;
+      questions = false;
       recovery = false;
       pinLeases.clear();
     } else if (operation !== 'catalog') {
@@ -102,10 +110,14 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
       });
     }
     const response = await res.json();
+    const questionPeer = trainingQuestions === 'true' &&
+      res.headers?.get?.('X-OC-Training-Questions') === questionCapability;
     const certificatePeer = trainingCertificates === 'true' &&
       res.headers?.get?.('X-OC-Training-Certificates') === certificateCapability;
     if (leasing) {
       if (!Array.isArray(response?.deliveries) || response.deliveries.length > 5 ||
+          response.deliveries.some(job => job?.kind === questionKind &&
+            (!has(questionCapability) || !questionPeer || !privateTrainingJob(job))) ||
           response.deliveries.some(job => job?.kind === certificateKind &&
             (!has(certificateCapability) || !certificatePeer || !privateDMJob(job))) ||
           response.deliveries.some(job => job?.kind === appointmentKind && (!has(appointmentCapability) || !privateDMJob(job))) ||
@@ -124,6 +136,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
       for (const job of pinJobs) pinLeases.add(leaseKey(job));
     }
     if (leasing || operation === 'catalog') {
+      questions = questionPeer;
       certificates = certificatePeer;
       examLimits = trainingExamLimits === 'true' && res.headers?.get?.('X-OC-Training-Exam-Limits') === examLimitCapability;
       appointments = trainingAppointments === 'true' && res.headers?.get?.('X-OC-Training-Appointments') === appointmentCapability;
@@ -136,6 +149,7 @@ function createNoticeBridge({ origin, secret, environment, guild, ferryPins, tra
   bridge.pinsAvailable = () => pins;
   bridge.appointmentsAvailable = () => appointments;
   bridge.examLimitsAvailable = () => examLimits;
+  bridge.questionsAvailable = () => questions;
   bridge.certificatesAvailable = () => certificates;
   bridge.recoveryAvailable = () => recovery;
   return bridge;
@@ -146,6 +160,7 @@ async function leaseNotices(bridge) {
   const capabilities = [ferryEditCapability, staffCapability, progressionCapability];
   if (bridge.appointmentsAvailable?.()) capabilities.push(appointmentCapability);
   if (bridge.examLimitsAvailable?.()) capabilities.push(examLimitCapability);
+  if (bridge.questionsAvailable?.()) capabilities.push(questionCapability);
   if (bridge.certificatesAvailable?.()) capabilities.push(certificateCapability);
   const versions = recovery ? [[...capabilities, recoveryCapability]] :
     [capabilities, [ferryEditCapability, staffCapability], [ferryEditCapability], []];
@@ -504,7 +519,29 @@ function verifyDirectChannel(room, recipient) {
       room.recipientId !== recipient) throw failure('recipient_unlinked');
 }
 
-function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, ferryPinCleanup,
+function trainingControls(job, origin, questionId) {
+  if (job.kind === questionKind) {
+    if (!/^[a-f0-9]{32}$/.test(questionId ?? '')) throw failure('invalid_message');
+    return [{ type: 1, components: [{ type: 2, style: 1, label: 'Reply to instructor', custom_id: replyPrefix + questionId }] }];
+  }
+  if (!pinnedTrainingNotice(job.kind) || job.kind === trainingRequest) return undefined;
+  let base;
+  try { base = new URL(origin); } catch { throw failure('invalid_message'); }
+  if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' ||
+      base.search || base.hash) throw failure('invalid_message');
+  return [{ type: 1, components: [{ type: 2, style: 5, label: 'Open Training Center',
+    url: base.origin + '/operations-center/training-center/manage?personal=1&briefing=1' }] }];
+}
+
+function confirmsButton(message, expected) {
+  const button = message.components?.[0]?.components?.[0];
+  const control = expected[0].components[0];
+  return message.components?.length === 1 && message.components[0].components?.length === 1 &&
+    button?.type === 2 && button.style === control.style && button.label === control.label && !button.disabled &&
+    (button.customId ?? button.custom_id ?? undefined) === control.custom_id && (button.url ?? undefined) === control.url;
+}
+
+function createDiscordNotices(client, db, guild, { origin, trainingQuestions, trainingParent, ferryPins, ferryPinCleanup,
   dynoAccess = process.env.OC_NOTICE_DYNO_ACCESS, rest = new REST({ version: '10', retries: 0,
   timeout: 8000, rejectOnRateLimit: ['/channels'] }).setToken(client.token) } = {}) {
   const member = () => guild.members.me ?? guild.members.fetchMe();
@@ -684,6 +721,15 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
     if (!await instructorCanRead(guild, room, role, trainingRequestRole) ||
         (!role.mentionable && !permissions.has(Permissions.MentionEveryone))) throw failure('permission_changed');
   }
+  async function checkQuestionRoom(room, recipient) {
+    if (trainingQuestions !== 'true' || room.archived !== false || room.locked !== false) throw failure('thread_missing');
+    const roles = [process.env.INSTRUCTOR_PILOT_ROLE_ID, process.env.COMMAND_STAFF_ROLE_ID]
+      .filter(role => snowflake(role) && role !== guild.id);
+    const trainee = await guild.members.fetch({ user: recipient, force: true, cache: false });
+    if (trainee?.id !== recipient || trainee.user?.bot !== false || trainee.partial || trainee.pending ||
+        !room.permissionsFor(trainee)?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory]) ||
+        !await privateAudience(guild, room, recipient, client.user.id, roles)) throw failure('permission_changed');
+  }
   async function privateTarget(job) {
     if (directTrainingDM(job.kind) ? !privateDMJob(job) : job.audience === 'individual' &&
         (job.target?.method !== 'dm' || job.target.id != null || job.target.tag != null ||
@@ -701,6 +747,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
         pinnedTrainingNotice(job.kind) ? 3 : undefined);
       if (!scope(thread) || thread.archived || thread.type !== ChannelType.PrivateThread) throw failure('thread_missing');
       if (pinnedTrainingNotice(job.kind)) await trainingThreadAccess(thread, recipient, job.kind === trainingRequest);
+      if (job.kind === questionKind) await checkQuestionRoom(thread, recipient);
       return { channel: thread, recipient };
     }
     throw failure('thread_missing');
@@ -881,6 +928,18 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
         }
       }
       const payload = allowedPayload(permit.message, job);
+      if (job.kind === questionKind) {
+        if (permit.tag !== null || permit.state !== 'sending' || job.reconcile ||
+            payload.embeds[0].title !== questionTitle || !payload.embeds[0].description || payload.content ||
+            payload.embeds[0].color !== 0x005e9b || payload.embeds[0].footer.text !== job.marker || payload.embeds[0].fields?.length ||
+            !onlyKeys(permit.message, ['questionId', 'embed', 'content', 'mentions'])) throw failure('invalid_message');
+        canonicalEmbed(payload.embeds[0]);
+        await checkQuestionRoom(room, destination.recipient);
+      } else if (permit.message.questionId !== undefined || payload.embeds[0].title === questionTitle) {
+        throw failure('invalid_message');
+      }
+      const controls = trainingControls(job, origin, permit.message.questionId);
+      if (controls) payload.components = controls;
       if ((pinned || job.audience === 'individual') && !hasNoticeMarker(payload.embeds[0].footer.text, job.marker)) {
         throw failure('invalid_message');
       }
@@ -904,6 +963,8 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
       if (!snowflake(sent?.id) || sent.channel_id !== room.id) throw new Error('Unconfirmed channel receipt');
       if (['staff', 'individual'].includes(job.audience) && (sent.author?.id !== client.user.id || sent.webhook_id ||
           sent.attachments?.length || sent.components?.length || !matchesEdit(sent, payload))) throw new Error('Unconfirmed private receipt');
+      if (controls && (!confirmsButton(sent, controls) || sent.attachments?.length ||
+          (job.kind === questionKind && !matchesEdit(sent, payload)))) throw new Error('Unconfirmed training action');
       if (pinned && (sent.author?.id !== client.user.id || sent.webhookId || sent.webhook_id || sent.embeds?.length !== 1 ||
           !hasNoticeMarker(sent.embeds[0].footer?.text, job.marker))) throw new Error('Unconfirmed private training receipt');
       return { thread: room.id, message: sent.id };
@@ -928,11 +989,17 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
         if (recipient !== job.discordTarget) throw failure('recipient_unlinked');
         const room = await channel(job.discordThread);
         await privateThreadPermissions(room, recipient);
+        if (job.kind === questionKind) await checkQuestionRoom(room, recipient);
         const messages = await room.messages.fetch({ limit: 35 });
-        const message = messages.find(candidate => snowflake(candidate.id) &&
+        const matches = messages.filter(candidate => snowflake(candidate.id) &&
           (candidate.channelId ?? candidate.channel_id) === room.id && candidate.author?.id === client.user.id &&
           !candidate.webhookId && !candidate.webhook_id && candidate.embeds?.length === 1 &&
           hasNoticeMarker(candidate.embeds[0].footer?.text, job.marker));
+        const message = matches.size === 1 ? matches.first() : null;
+        if (message && job.kind === questionKind && (message.content || message.attachments?.size ||
+            message.embeds[0].title !== questionTitle || !confirmsButton(message, trainingControls(job, origin, job.questionId)))) {
+          throw failure('message_changed');
+        }
         return message && { thread: room.id, message: message.id };
       }
       const target = ['public', 'beta'].includes(job.audience) ? { channel: await publicTarget(job, false) } : await privateTarget(job);

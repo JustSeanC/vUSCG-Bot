@@ -108,6 +108,7 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     const projection = progress || operation === 'teaching' || operation === 'reviewRoles';
     if ((!projection && !['program', 'enrollment', 'challenge'].includes(operation) &&
         !(['instructor', 'request'].includes(operation) && instructorEnabled()) &&
+        !(operation === 'question' && enabled() && process.env.OC_NOTICE_TRAINING_QUESTIONS_ENABLED === 'true') &&
         !(operation === 'award' && managedAwardsEnabled())) || data?.guildId !== guild) {
       throw new TrainingError(rejected);
     }

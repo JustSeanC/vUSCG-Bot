@@ -10,6 +10,7 @@ const turf = require('@turf/turf');
 const { startInstructionWorker } = require('./utils/training/instructionDelivery');
 const { startGraduationWorker } = require('./utils/training/graduation');
 const { startManagedAwards } = require('./utils/training/managedAwards');
+const { handleQuestion, questionsEnabled } = require('./utils/training/reviewQuestions');
 const { handlePirepTraining } = require('./utils/training/pirepSignoff');
 const { prefix: pilotOpsPrefix, handle: handlePilotOps } = require('./utils/training/operationsDiscord');
 const { startPendingPirepWatcher, handlePirepButton } = require('./utils/pendingPireps');
@@ -184,6 +185,7 @@ client.once('ready', () => {
     ferryPins: process.env.OC_NOTICE_FERRY_PINS_ENABLED,
     trainingAppointments: process.env.OC_NOTICE_TRAINING_APPOINTMENTS_ENABLED,
     trainingExamLimits: process.env.OC_NOTICE_TRAINING_EXAM_LIMITS_ENABLED,
+    trainingQuestions: questionsEnabled() ? 'true' : 'false',
     trainingCertificates: process.env.OC_NOTICE_TRAINING_CERTIFICATES_ENABLED,
     ferryPinCleanup: process.env.OC_NOTICE_FERRY_PIN_CLEANUP_ENABLED,
     origin: process.env.OC_NOTICE_ORIGIN,
@@ -251,7 +253,7 @@ client.once('ready', () => {
 
 // ---------- Command Dispatcher ----------
 client.on('interactionCreate', dispatcher({
-  commands, guildId: process.env.GUILD_ID, pilotOpsPrefix, handlePilotOps, handlePirepTraining, handlePirepButton,
+  commands, guildId: process.env.GUILD_ID, pilotOpsPrefix, handlePilotOps, handleQuestion, handlePirepTraining, handlePirepButton,
   roles: {
     COMMAND_STAFF_ROLE_ID: process.env.COMMAND_STAFF_ROLE_ID,
     INSTRUCTOR_PILOT_ROLE_ID: process.env.INSTRUCTOR_PILOT_ROLE_ID,

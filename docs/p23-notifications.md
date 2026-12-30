@@ -1,5 +1,13 @@
 # P23 · Operations Center notification worker
 
+### #55 / #78 / #93 · Instructor review and questions
+
+Crew Center is the instructor workspace. Keep the existing direct review links and decisions. Native credit can precede lesson evaluation. An approval alone must never announce a pass. The existing assignment, repeat and next-flight cards open the authenticated pilot briefing at the configured Crew Center origin. Crew Center supplies the verified lesson names and determines whether congratulations are appropriate.
+
+Private questions are off by default. For paired qualification only, use `OC_TRAINING_REVIEW_QUESTIONS_ENABLED` on the application and `OC_NOTICE_TRAINING_QUESTIONS_ENABLED` on Pickles after the additive schema, instructor permissions, matching guild, parent, notice origin and signed managed training bridge have been verified. The service must advertise `X-OC-Training-Questions: training-question-v1`. Require a fresh pilot link, current private thread and authorized audience. One original question gets a Reply to instructor button without mentions. Never redirect it to another channel or DM. The modal returns the answer privately to the original instructor in Crew Center. Crew Center verifies the exact delivered message, question, enrollment and current pilot again. Web and app replies work independently of Discord. Do not log question text or answers.
+
+On a delivery mismatch stop question leasing, preserve the receipt and check the original thread. Never repost an uncertain send. To roll back, disable the question options and retain the private table. Existing notices and credit remain independent. No command registration, live sending or deployment is part of this change.
+
 ### #93 · Private certificate notices
 
 Keep `OC_NOTICE_TRAINING_CERTIFICATES_ENABLED` off on both Crew Center and Pickles. For an isolated rehearsal the signed service must advertise `X-OC-Training-Certificates` with the exact value `training-certificate-dm-v1`. Enable the matching worker option only with the paired service, certificate library and existing notice controls. Calendar and exam settings grant no certificate access.

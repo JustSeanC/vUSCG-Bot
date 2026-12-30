@@ -1,20 +1,22 @@
 const { privateReply, runInteraction, hasMemberRole } = require('./interactionResponses');
 
 function dispatcher({ commands, roles, guildId, context, pilotOpsPrefix, handlePilotOps,
-  handlePirepTraining, handlePirepButton, logger = console }) {
+  handleQuestion, handlePirepTraining, handlePirepButton, logger = console }) {
   return async interaction => {
     const component = typeof interaction.customId === 'string' ? interaction.customId : '';
+    const question = component.startsWith('tcq:');
     const training = component.startsWith(pilotOpsPrefix);
     const registration = interaction.isButton() && component.startsWith('reg:');
     const evaluation = interaction.isButton() && (component.startsWith('pirep-training:') || component.startsWith('pirep:t:'));
     const review = interaction.isButton() && component.startsWith('pirep:');
-    if (!training && !registration && !evaluation && !review && !interaction.isChatInputCommand()) return;
+    if (!question && !training && !registration && !evaluation && !review && !interaction.isChatInputCommand()) return;
 
     const name = registration ? 'activate' : interaction.commandName;
-    const operation = training ? 'Training Operations' : evaluation ? 'PIREP training' : review ? 'PIREP review'
+    const operation = question ? 'Training question' : training ? 'Training Operations' : evaluation ? 'PIREP training' : review ? 'PIREP review'
       : Object.hasOwn(commands, name) ? '/' + name : 'Unknown slash command';
     await runInteraction(interaction, operation + ' interaction failed', async () => {
       const ctx = { ...context, interaction, roles, hasRole: role => hasMemberRole(interaction.member, role) };
+      if (question) return handleQuestion(ctx);
       if (training) return handlePilotOps(ctx);
       if (evaluation) return handlePirepTraining(ctx);
       if (review) {
