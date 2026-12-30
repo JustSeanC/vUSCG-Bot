@@ -104,14 +104,24 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     return null;
   }
   return async (operation, data) => {
-    if ((!['program', 'enrollment', 'challenge', 'progress', 'teaching'].includes(operation) &&
+    const progress = operation === 'progress';
+    const projection = progress || operation === 'teaching' || operation === 'reviewRoles';
+    if ((!projection && !['program', 'enrollment', 'challenge'].includes(operation) &&
         !(['instructor', 'request'].includes(operation) && instructorEnabled()) &&
-        !(operation === 'award' && managedAwardsEnabled())) || data.guildId !== guild) {
+        !(operation === 'award' && managedAwardsEnabled())) || data?.guildId !== guild) {
       throw new TrainingError(rejected);
     }
+    if (operation === 'reviewRoles') {
+      // Match ReviewRoleRoster's exact, bounded list. Never round Discord IDs through Number.
+      const validId = id => typeof id === 'string' && /^[1-9]\d{16,19}$/.test(id);
+      const ids = data.instructorIds;
+      if (Object.keys(data).length !== 2 || !validId(guild) || !Array.isArray(ids) || !ids.length || ids.length > 64 ||
+          new Set(ids).size !== ids.length || [...ids].some(id => !validId(id) || id === guild)) {
+        throw new TrainingError(rejected);
+      }
+      data = { guildId: guild, instructorIds: [...ids] };
+    }
     // Request a read-only projection on the existing signed program route.
-    const progress = operation === 'progress';
-    const projection = progress || operation === 'teaching';
     const body = JSON.stringify(projection ? { ...data, projection: operation } : data);
     const path = '/api/oc/v1/service/training/' + (projection ? 'program' : operation);
     const lookup = operation === 'instructor' && data.action === 'lookup';

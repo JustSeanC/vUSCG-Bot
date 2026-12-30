@@ -139,6 +139,16 @@ namespace {
     TrainingReview::$reason = 'managed_review';
     $expected = ['user_id' => '77'] + $card;
     check($controller->status(signed())->data === $shape + ['review' => 'managed_review', 'training' => $expected]);
+    foreach (['rw', 'fw', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip'] as $program) {
+        TrainingReview::$training = $card + ['program_id' => $program, 'comments' => 'Private', 'url' => 'private recording'];
+        check($controller->status(signed())->data === $shape + ['review' => 'managed_review',
+            'training' => $expected + ['program_id' => $program]]);
+    }
+    foreach ([null, false, 1, ['rw'], 'RW', 'rw ', 'stage-zero', 'unknown'] as $invalid) {
+        TrainingReview::$training = ['program' => 'Rotary Wing', 'program_id' => $invalid] + $card;
+        check($controller->status(signed())->data === $shape + ['review' => 'managed_review',
+            'training' => array_replace($expected, ['program' => 'Rotary Wing'])]);
+    }
     foreach (['lesson' => "\n", 'recording' => 'bad', 'evaluation' => 'details'] as $key => $value) {
         TrainingReview::$training = [$key => $value] + $card;
         check($controller->status(signed())->data === $shape + ['review' => 'managed_review']);
@@ -148,5 +158,5 @@ namespace {
         Pirep::$current = $shape['state'] = $state;
         check($controller->status(signed())->data === $shape + ['training' => array_replace($expected, ['evaluation' => 'recorded'])]);
     }
-    echo "PASS signed pending and resolved reads, private field allowlist, replay and request mismatch. No live service.\n";
+    echo "PASS signed pending and resolved reads, optional program ID, private field allowlist, replay and request mismatch. No live service.\n";
 }

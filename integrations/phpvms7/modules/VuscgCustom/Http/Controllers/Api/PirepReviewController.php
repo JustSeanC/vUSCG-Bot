@@ -115,6 +115,10 @@ class PirepReviewController
                         && in_array($card['evaluation'] ?? null, ['pending', 'recorded'], true)) {
                         $training = ['user_id' => (string) $pirep->user_id, 'program' => $card['program'],
                             'lesson' => $card['lesson'], 'recording' => $card['recording'], 'evaluation' => $card['evaluation']];
+                        // Older cards have only a display label. Never use it to select a program.
+                        if (in_array($card['program_id'] ?? null, ['rw', 'fw', 'dlq', 'hitron', 'blackjack', 'mq9', 'vip'], true)) {
+                            $training['program_id'] = $card['program_id'];
+                        }
                     }
                 } catch (\Throwable) {
                     // Status recovery must remain available without a valid training card.

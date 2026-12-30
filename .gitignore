@@ -84,6 +84,7 @@ pending_pireps_cache.json
 pending_pireps_cache.json.tmp
 pending_training_since
 pending_training_repair.lock
+pending_training_review_roles.json*
 
 # Private training import and audit output
 tracker-review.json

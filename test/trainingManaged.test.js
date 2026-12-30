@@ -105,6 +105,58 @@ test('teaching scope uses a fresh signed actor-only program request, separate fr
   assert.equal(calls, 1);
 });
 
+test('reviewRoles signs only an ordered instructor list on the read-only program route', async () => {
+  const secret = 'd'.repeat(64);
+  const nonces = new Set();
+  const bridge = createManagedBridge({ origin: 'https://crew.fixture.invalid', guild: guildId, secret,
+    fetchImpl: async (url, opts) => {
+      const path = '/api/oc/v1/service/training/program';
+      assert.equal(url.pathname, path);
+      assert.equal(opts.method, 'POST');
+      assert.equal(opts.redirect, 'error');
+      const nonce = opts.headers['X-OC-Training-Nonce'];
+      nonces.add(nonce);
+      assert.equal(opts.headers['X-OC-Training-Signature'], createHmac('sha256', secret)
+        .update(['POST', path, opts.headers['X-OC-Training-Timestamp'], nonce, opts.body].join('\n')).digest('hex'));
+      const data = JSON.parse(opts.body);
+      assert.deepEqual(data, { guildId, instructorIds, projection: 'reviewRoles' });
+      return { ok: true, json: async () => ({ members: data.instructorIds.map((id, i) => ({
+        id, programs: i === 0 ? ['dlq', 'rw'] : i === 1 ? null : [],
+      })) }) };
+    } });
+  // Adjacent snowflakes would collapse into the same Number. Keep the exact string order.
+  const instructorIds = Object.freeze(Array.from({ length: 64 }, (_, i) => String(10000000000000000064n - BigInt(i))));
+  for (let i = 0; i < 2; i++) {
+    const { members } = await bridge('reviewRoles', { guildId, instructorIds });
+    assert.deepEqual(members.map(member => member.id), instructorIds);
+    assert.deepEqual(members.slice(0, 3).map(member => member.programs), [['dlq', 'rw'], null, []]);
+  }
+  assert.equal(nonces.size, 2);
+});
+
+test('reviewRoles rejects ambiguous identities, extra fields and oversized batches before signing', async () => {
+  let calls = 0;
+  const bridge = createManagedBridge({ origin: 'https://crew.fixture.invalid', guild: guildId, secret: 'd'.repeat(64),
+    fetchImpl: async () => { calls++; throw new Error('Unexpected request'); } });
+  for (const instructorIds of [[], {}, null, [actorId, actorId], [guildId], [Number(actorId)], ['0' + actorId],
+    [actorId + ' '], [actorId.slice(2)], Array(1), Array.from({ length: 65 }, (_, i) => String(100000000000000001n + BigInt(i)))]) {
+    await assert.rejects(() => bridge('reviewRoles', { guildId, instructorIds }), /authorize/);
+  }
+  for (const extra of [{ guildId: chiefRole }, { action: 'confirm' }, { projection: 'teaching' }, { interactionId }]) {
+    await assert.rejects(() => bridge('reviewRoles', { guildId, instructorIds: [actorId], ...extra }), /authorize/);
+  }
+  assert.equal(calls, 0);
+});
+
+test('an unavailable review roster neither retries nor falls through to a training action', async () => {
+  const paths = [];
+  const bridge = createManagedBridge({ origin: 'https://crew.fixture.invalid', guild: guildId, secret: 'd'.repeat(64),
+    fetchImpl: async url => { paths.push(url.pathname); throw new Error('private transport detail'); } });
+  await assert.rejects(() => bridge('reviewRoles', { guildId, instructorIds: [actorId] }),
+    error => /could not confirm/.test(error.message) && !/private transport/.test(error.message));
+  assert.deepEqual(paths, ['/api/oc/v1/service/training/program']);
+});
+
 test('the signed bridge explains a verified VIP prerequisite denial and keeps other denials generic', async () => {
   const prerequisite = 'urn:vuscg:problem:training-prerequisite';
   const bridge = problem => createManagedBridge({

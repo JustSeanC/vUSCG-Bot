@@ -428,7 +428,10 @@ async function tickWatcher(opts) {
   }
 }
 
+// One watcher per client, even if the ready handler runs again.
+const watchers = new WeakSet();
 function startPendingPirepWatcher(opts) {
+  if (watchers.has(opts.client)) return;
   if (!fs.existsSync(TRAINING_START) && !fs.existsSync(CACHE_PATH)) {
     try {
       fs.writeFileSync(CACHE_PATH, '{}', { flag: 'wx', mode: 0o600, flush: true });
@@ -437,7 +440,18 @@ function startPendingPirepWatcher(opts) {
       return;
     }
   }
-  opts = { ...opts, trainingSince: trainingStart() };
+  watchers.add(opts.client);
+  const enabled = process.env.OC_TRAINING_REVIEW_ROLES_ENABLED;
+  let programReviews = enabled === undefined ? undefined : null;
+  if (enabled === 'true') {
+    try {
+      const { createProgramReviews } = require('./training/reviewRoles');
+      programReviews = createProgramReviews({ client: opts.client, guildId: opts.guildId });
+    } catch (error) {
+      logFailure('Training review mentions are paused. Check the program role settings.', error);
+    }
+  }
+  opts = { ...opts, trainingSince: trainingStart(), programReviews };
   const interval = Number(opts.pollSeconds);
   const pollSeconds = Number.isFinite(interval) ? Math.min(3600, Math.max(30, interval)) : 60;
   let running = false;
@@ -454,6 +468,26 @@ function startPendingPirepWatcher(opts) {
   }
   void tick();
   setInterval(tick, pollSeconds * 1000);
+
+  // Never wait for a roster sync before scanning pending reports. Skip missed
+  // intervals rather than starting a second pass while Discord is still busy.
+  if (!programReviews) return;
+  let syncing = false;
+  async function sync() {
+    if (syncing) return;
+    syncing = true;
+    try {
+      if (!await programReviews.sync()) {
+        console.warn('Training review role sync is incomplete. The watcher will retry in ten minutes.');
+      }
+    } catch (error) {
+      logFailure('Training review roles could not sync. The watcher will retry in ten minutes.', error);
+    } finally {
+      syncing = false;
+    }
+  }
+  void sync();
+  setInterval(sync, 10 * 60_000).unref();
 }
 
 async function handlePirepButton(ctx) {

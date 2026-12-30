@@ -2,6 +2,7 @@ const { createHash } = require('node:crypto');
 const { ChannelType, PermissionFlagsBits: P, ButtonStyle, escapeMarkdown } = require('discord.js');
 const { trainingReviewUrl } = require('./coveredReview');
 const { findTrainingThread, instructorCanRead } = require('./threads');
+const { instructorProgram } = require('./programPolicy');
 const { revisionOf } = require('../pirepReview');
 const { validPirepId } = require('../pirepBridge');
 const { PIREP_STATE } = require('../pirepEvidence');
@@ -61,20 +62,25 @@ async function caseRoom(guild, rec, opts) {
   const parent = await guild.channels.fetch(opts.trainingChannelId, { force: true });
   if (parent?.id !== opts.trainingChannelId || parent.guildId !== guild.id || parent.type !== ChannelType.GuildText) return null;
   const room = await findTrainingThread(parent, { pilotId: rec.pilot_id, discordId: recipient }, 5);
-  if (!snowflake(room?.id) || room.guildId !== guild.id || room.archived || room.locked) return null;
+  if (!snowflake(room?.id) || room.guildId !== guild.id || room.archived !== false || room.locked !== false) return null;
   const member = await guild.members.fetch({ user: recipient, force: true });
-  if (member?.id !== recipient || member.user?.bot || !room.permissionsFor(member)?.has(P.ViewChannel)) return null;
+  if (member?.id !== recipient || member.user?.bot || member.partial || member.pending ||
+      !room.permissionsFor(member)?.has([P.ViewChannel, P.ReadMessageHistory])) return null;
   return room;
 }
 
-async function privateAudience(room, recipient, bot, roles) {
-  if (room.archived || room.locked) return null;
+async function privateAudience(guild, room, recipient, bot, roles) {
   const audience = await room.members.fetch({ withMember: true, limit: 100 });
   if (!audience.has(recipient) || audience.size >= 100) return null;
   for (const participant of audience.values()) {
     if ([recipient, bot].includes(participant.id)) continue;
-    const observer = participant.guildMember;
-    if (!observer || observer.id !== participant.id || !roles.some(role => role && observer.roles.cache.has(role))) return null;
+    // ThreadMember.guildMember can retain an earlier instructor after a list
+    // response omits member data. Verify each observer independently.
+    if (!snowflake(participant.id) || participant.partial) return null;
+    const observer = await guild.members.fetch({ user: participant.id, force: true, cache: false });
+    if (observer?.id !== participant.id || observer.guild.id !== guild.id || observer.user.id !== participant.id ||
+        observer.user.bot !== false || observer.partial || observer.pending ||
+        !roles.some(role => observer.roles.cache.has(role))) return null;
   }
   return audience;
 }
@@ -84,20 +90,22 @@ async function route(guild, rec, opts, staffChannel, kind) {
   const instructor = opts.instructorRoleId ?? process.env.INSTRUCTOR_PILOT_ROLE_ID;
   if (guild.id !== opts.guildId || !snowflake(opts.client.user?.id)) return null;
   const own = await guild.members.fetchMe({ force: true });
-  if (own?.id !== opts.client.user.id || own.isCommunicationDisabled?.()) return null;
-  const role = snowflake(instructor) && roles.includes(instructor) && instructor !== guild.id
-    ? await guild.roles.fetch(instructor, { force: true }).catch(() => null) : null;
+  if (own?.id !== opts.client.user.id || own.partial || own.pending || own.isCommunicationDisabled?.()) return null;
+  // Refresh all role permissions used by permissionsFor, including the bot's.
+  const available = await guild.roles.fetch();
+  const reviewers = roles.filter(id => snowflake(id) && id !== guild.id && available.has(id));
+  const role = reviewers.includes(instructor) ? available.get(instructor) : null;
   if (kind !== 'staff') {
     const room = await caseRoom(guild, rec, opts).catch(() => null);
     if (room) {
-      const recheck = async () => {
-        const audience = await privateAudience(room, rec.discord_id, own.id, roles);
-        return audience && instructorCanRead(guild, room, role, instructor, audience, rec.discord_id);
-      };
       const rights = room.permissionsFor(own);
-      if (rights?.has([P.ViewChannel, P.ReadMessageHistory, P.SendMessagesInThreads, P.EmbedLinks]) &&
-          await recheck().catch(() => false)) {
-        return { room, kind: 'thread', recheck, ping: role.mentionable || rights.has(P.MentionEveryone) ? instructor : null };
+      if (rights?.has([P.ViewChannel, P.ReadMessageHistory, P.SendMessagesInThreads, P.EmbedLinks])) {
+        const audience = await privateAudience(guild, room, rec.discord_id, own.id, reviewers).catch(() => null);
+        if (audience && (audience.has(own.id) || rights.has(P.ManageThreads)) &&
+            await instructorCanRead(guild, room, role, instructor, audience, rec.discord_id).catch(() => false)) {
+          const canMention = rights.has(P.MentionEveryone);
+          return { room, kind: 'thread', canMention, ping: role.mentionable || canMention ? instructor : null };
+        }
       }
     }
   }
@@ -108,7 +116,22 @@ async function route(guild, rec, opts, staffChannel, kind) {
   if (!rights?.has([P.ViewChannel, P.ReadMessageHistory, P.SendMessages, P.EmbedLinks])) return null;
   const mention = role && role.id === instructor && !role.managed && room.permissionsFor(role)?.has(P.ViewChannel) &&
     (role.mentionable || rights.has(P.MentionEveryone));
-  return { room, kind: 'staff', ping: mention ? instructor : null, recheck: async () => (await staffChannel())?.id === room.id };
+  return { room, kind: 'staff', canMention: rights.has(P.MentionEveryone), ping: mention ? instructor : null };
+}
+
+// A notification role never authorizes access. The private destination must
+// already be verified independently, even when the role lookup is unavailable.
+async function programMention(guild, room, opts, program, trainee) {
+  if (!instructorProgram(program)) return null;
+  try {
+    const role = await opts.programReviews?.roleFor(guild, room, program, trainee);
+    if (!snowflake(role) || BigInt(role) > 0xffffffffffffffffn ||
+        [guild.id, opts.instructorRoleId, opts.commandRoleId, process.env.INSTRUCTOR_PILOT_ROLE_ID,
+          process.env.COMMAND_STAFF_ROLE_ID, ...(opts.reviewerRoles ?? [])].includes(role)) return null;
+    return role;
+  } catch {
+    return null;
+  }
 }
 
 function ownMessage(message, room, bot, id) {
@@ -163,7 +186,7 @@ async function syncTrainingCard({ opts, guild, rec, status, existing, staffChann
   const priorStaff = repair && existing && !existing.training && existing.channelId === opts.fallbackChannelId;
   const target = await route(guild, rec, opts, staffChannel, repair ? 'thread' : existing?.training?.kind);
   if (!target) return 'no-private-destination';
-  const { room, kind, ping } = target;
+  const { room, kind } = target;
   let previousStaff = existing?.training?.previousStaff;
   if (priorStaff) {
     if (existing.reserved) return 'uncertain';
@@ -191,13 +214,20 @@ async function syncTrainingCard({ opts, guild, rec, status, existing, staffChann
     if (!message && (existing?.reserved || (history.size >= 100 && !coversFiling))) return 'uncertain';
     if (message && !existing?.reserved && !showsCard(message, expected)) return 'unverified';
   }
+  // Keep the pre-cutover instructor mention only for an unconfigured watcher.
+  // A configured watcher never falls back to a broader role, including on repair.
+  const legacy = opts.programReviews === undefined && process.env.OC_TRAINING_REVIEW_ROLES_ENABLED === undefined;
+  const program = status.training.program_id;
+  const mention = !legacy && mode === 'watch' && !existing && status.state === PIREP_STATE.PENDING &&
+    status.training.evaluation === 'pending' ? await programMention(guild, room, opts, program, rec.discord_id) : null;
   // This final native read binds the current pilot, Discord link, state and
   // revision after the network lookups, then rechecks signed evidence.
-  if (!await refresh()) return 'changed';
+  if (!await refresh() || status.training.program_id !== program) return 'changed';
   // Thread membership and staff access can change during the network reads.
   // Check only the chosen audience, without redirecting a pending write.
   const needsWrite = !message || !showsCard(message, expected);
-  if (needsWrite && !await target.recheck().catch(() => false)) return 'no-private-destination';
+  const current = needsWrite ? await route(guild, rec, opts, staffChannel, kind).catch(() => null) : target;
+  if (current?.kind !== kind || current.room.id !== room.id) return 'no-private-destination';
   if (mode === 'check') return message ? 'found' : 'ready';
   if (message) {
     if (needsWrite) {
@@ -205,9 +235,10 @@ async function syncTrainingCard({ opts, guild, rec, status, existing, staffChann
       if (!exactCard(edited, room, bot, id, url, message.id) || !showsCard(edited, expected)) return 'uncertain';
     }
   } else {
+    const ping = legacy ? current.ping : current.canMention ? mention : null;
     persist({ channelId: room.id, reserved: true, training: receipt, fingerprint });
     const nonce = digest(['training-review', id, room.id]).slice(0, 25);
-    message = await room.send({ ...trainingCard(rec, status, url, ping), nonce, enforceNonce: true });
+    message = await current.room.send({ ...trainingCard(rec, status, url, ping), nonce, enforceNonce: true });
     if (!exactCard(message, room, bot, id, url) || !showsCard(message, expected)) return 'uncertain';
   }
   persist({ channelId: room.id, messageId: message.id, training: receipt, fingerprint });
