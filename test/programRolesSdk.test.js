@@ -97,8 +97,11 @@ test('Discord SDK and signed program bridge provision and reconcile isolated not
     verifiedReviewRoles: server => verifiedReviewRoles(server, directory),
   };
   const controller = createProgramReviews({ client, guildId }, services);
-  const lookup = async key =>
-    (await controller.roleFor(guild, guild.channels.cache.get(roomId), key, trainee))?.role ?? null;
+  const lookup = async key => {
+    const target = guild.channels.cache.get(roomId);
+    const proof = await controller.roleFor(guild, target, key, trainee);
+    return proof && await proof.canReadIn(target) ? proof.role : null;
+  };
   assert.equal(await lookup('rw'), null);
   const done = await controller.sync();
   assert.deepEqual(unexpected, []);
@@ -120,60 +123,70 @@ test('Discord SDK and signed program bridge provision and reconcile isolated not
   assert.equal(await lookup('fw'), null);
   assert.deepEqual(unexpected, []);
 
-  await t.test('staff card stays silent when the holder loses access on the final native read', async t => {
-    const { tickWatcher } = require('../utils/pendingPireps');
-    // Reuse the bound FW role. The staff room remains private and writable
-    // throughout. Only the holder loses read access, after both roster checks.
-    denyAfter = Infinity;
-    guild.ownerId = snow(10);
-    members.push({ ...members[1], user: { ...members[1].user, id: guild.ownerId }, roles: [command] });
-    guild.memberCount = members.length;
-    const read = P.ViewChannel | P.ReadMessageHistory;
-    room.permission_overwrites = [
-      { id: guildId, type: 0, allow: '0', deny: String(P.ViewChannel) },
-      ...[ip, command].map(id => ({ id, type: 0, allow: String(read), deny: '0' })),
-      { id: bot, type: 1, allow: String(read | P.SendMessages | P.EmbedLinks), deny: '0' },
-    ];
-    const get = client.rest.get.bind(client.rest);
-    t.mock.method(client.rest, 'get', async (route, options) =>
-      route === Routes.channel(roomId) ? structuredClone(room) : get(route, options));
-    const sends = [];
-    t.mock.method(client.rest, 'post', async (route, { body }) => {
-      assert.equal(route, Routes.channelMessages(roomId));
-      sends.push(body);
-      return { ...JSON.parse(JSON.stringify(body)), id: snow(11), channel_id: roomId, author: members[0].user,
-        type: 0, attachments: [], mentions: [], mention_roles: body.allowed_mentions.roles };
+  const teacherRoles = [...members[1].roles];
+  for (const change of ['overwrite', 'lost IP', 'unchanged']) {
+    await t.test('final native read rechecks staff mention with ' + change, async t => {
+      const { tickWatcher } = require('../utils/pendingPireps');
+      // Reuse the bound FW role. The staff room remains private and writable
+      // throughout, even if an instructor loses access between checks.
+      members[1].roles = [...teacherRoles];
+      members.length = 3;
+      denyAfter = Infinity;
+      guild.ownerId = snow(10);
+      members.push({ ...members[1], user: { ...members[1].user, id: guild.ownerId }, roles: [command] });
+      guild.memberCount = members.length;
+      const read = P.ViewChannel | P.ReadMessageHistory;
+      room.permission_overwrites = [
+        { id: guildId, type: 0, allow: '0', deny: String(P.ViewChannel) },
+        ...[ip, command].map(id => ({ id, type: 0, allow: String(read), deny: '0' })),
+        { id: bot, type: 1, allow: String(read | P.SendMessages | P.EmbedLinks), deny: '0' },
+      ];
+      const get = client.rest.get.bind(client.rest);
+      t.mock.method(client.rest, 'get', async (route, options) =>
+        route === Routes.channel(roomId) ? structuredClone(room) : get(route, options));
+      const sends = [];
+      t.mock.method(client.rest, 'post', async (route, { body }) => {
+        assert.equal(route, Routes.channelMessages(roomId));
+        sends.push(body);
+        return { ...JSON.parse(JSON.stringify(body)), id: snow(11), channel_id: roomId, author: members[0].user,
+          type: 0, attachments: [], mentions: [], mention_roles: body.allowed_mentions.roles };
+      });
+      const readFile = fs.readFileSync;
+      let cache = {}, staged;
+      t.mock.method(fs, 'existsSync', () => false);
+      t.mock.method(fs, 'readFileSync', (file, ...args) => file === './pending_pireps_cache.json'
+        ? JSON.stringify(cache) : readFile(file, ...args));
+      t.mock.method(fs, 'writeFileSync', (_, data) => { staged = JSON.parse(data); });
+      t.mock.method(fs, 'renameSync', () => { cache = staged; });
+      const rec = { pirep_id: 'Test-Case_A', state: 1, user_id: '17', pilot_id: '8800', discord_id: trainee,
+        vuscg_review_revision: 'ab'.repeat(16), submitted_ts: 1800000000, flight_time: 34 };
+      let reads = 0;
+      await guild.members.fetch({ user: teacher, force: true });
+      const holderCanRead = () => guild.channels.cache.get(roomId).permissionsFor(teacher).has(read);
+      await tickWatcher({
+        client, guildId, fallbackChannelId: roomId, trainingSince: 1, programReviews: restart,
+        pirepBaseUrl: 'https://test.invalid/pireps', reviewOrigin: 'https://test.invalid',
+        db: { query: async () => [[rec]] },
+        bridge: { status: async id => {
+          if (++reads === 2) {
+            assert.ok(holderCanRead());
+            if (change === 'overwrite') room.permission_overwrites.push({ id: teacher, type: 1, allow: '0', deny: String(read) });
+            if (change === 'lost IP') {
+              members[1].roles = teacherRoles.filter(id => id !== ip);
+              await guild.members.fetch({ user: teacher, force: true });
+            }
+          }
+          return { code: 'status', pirep_id: id, state: 1, revision: rec.vuscg_review_revision, review: 'managed_review',
+            training: { user_id: rec.user_id, program: 'Fixed Wing', program_id: 'fw', lesson: 'Practice approach',
+              recording: 'not_required', evaluation: 'pending' } };
+        } },
+      });
+      assert.deepEqual(unexpected, []);
+      assert.equal(reads, 2);
+      assert.equal(holderCanRead(), change === 'unchanged');
+      assert.equal(sends.length, 1);
+      assert.equal(cache[rec.pirep_id].messageId, snow(11));
+      assert.deepEqual(sends[0].allowed_mentions.roles, change === 'unchanged' ? teacherRoles.filter(id => id !== ip) : []);
     });
-    const readFile = fs.readFileSync;
-    let cache = {}, staged;
-    t.mock.method(fs, 'existsSync', () => false);
-    t.mock.method(fs, 'readFileSync', (file, ...args) => file === './pending_pireps_cache.json'
-      ? JSON.stringify(cache) : readFile(file, ...args));
-    t.mock.method(fs, 'writeFileSync', (_, data) => { staged = JSON.parse(data); });
-    t.mock.method(fs, 'renameSync', () => { cache = staged; });
-    const rec = { pirep_id: 'Test-Case_A', state: 1, user_id: '17', pilot_id: '8800', discord_id: trainee,
-      vuscg_review_revision: 'ab'.repeat(16), submitted_ts: 1800000000, flight_time: 34 };
-    let reads = 0;
-    const holderCanRead = () => guild.channels.cache.get(roomId).permissionsFor(teacher).has(read);
-    await tickWatcher({
-      client, guildId, fallbackChannelId: roomId, trainingSince: 1, programReviews: restart,
-      pirepBaseUrl: 'https://test.invalid/pireps', reviewOrigin: 'https://test.invalid',
-      db: { query: async () => [[rec]] },
-      bridge: { status: async id => {
-        if (++reads === 2) {
-          assert.ok(holderCanRead());
-          room.permission_overwrites.push({ id: teacher, type: 1, allow: '0', deny: String(read) });
-        }
-        return { code: 'status', pirep_id: id, state: 1, revision: rec.vuscg_review_revision, review: 'managed_review',
-          training: { user_id: rec.user_id, program: 'Fixed Wing', program_id: 'fw', lesson: 'Practice approach',
-            recording: 'not_required', evaluation: 'pending' } };
-      } },
-    });
-    assert.deepEqual(unexpected, []);
-    assert.equal(reads, 2);
-    assert.equal(holderCanRead(), false);
-    assert.equal(sends.length, 1);
-    assert.equal(cache[rec.pirep_id].messageId, snow(11));
-    assert.deepEqual(sends[0].allowed_mentions.roles, []);
-  });
+  }
 });

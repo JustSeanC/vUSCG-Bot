@@ -78,7 +78,10 @@ function scenario(t) {
   data.create = () => createProgramReviews({ client, guildId }, services);
   data.controller = data.create();
   data.proof = (program = 'rw', trainee = student) => data.controller.roleFor(guild, room, program, trainee);
-  data.ping = async (...args) => (await data.proof(...args))?.role ?? null;
+  data.ping = async (...args) => {
+    const proof = await data.proof(...args);
+    return proof && await proof.canReadIn(room) ? proof.role : null;
+  };
   data.room = room;
   return data;
 }
@@ -96,6 +99,21 @@ test('a mention cannot cross rooms or survive an intervening role sync', async t
   s.denyAt = s.members.length + 1;
   assert.equal(await next.canReadIn(s.room), false);
 });
+
+for (const [label, mutate] of [
+  ['removed IP', s => s.rows.set(first, [other, rw])],
+  ['extra role holder', s => s.rows.get(former).push(rw)],
+  ['teaching scope withdrawn', s => s.roster.set(first, [])],
+]) {
+  test('final audience must still match after native refresh with ' + label, async t => {
+    const s = scenario(t);
+    const proof = await s.proof();
+    assert.equal(proof.role, rw);
+    mutate(s);
+    assert.equal(await proof.canReadIn(s.room), false);
+    assert.deepEqual(s.edits, []);
+  });
+}
 
 test('a single mention follows the exact IP audience, without provisioning or writes during delivery', async t => {
   const s = scenario(t);

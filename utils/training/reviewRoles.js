@@ -153,10 +153,6 @@ function createProgramReviews({ client, guildId }, services = {}) {
         if (holds) holders.push(await currentMember(guild, id, roles));
       }
       if (!holders.length || !await canRead(room, holders, trainee)) return null;
-      if (!same(bindings, await verify(guild)) || !same(state, await snapshot(guild, bindings, bridge))) return null;
-      // Verification also refreshes channel overwrites. Re-evaluate access,
-      // including private thread membership, against that last observation.
-      if (!await canRead(room, holders, trainee)) return null;
       ready(guild);
       if (running || revision !== generation) return null;
       // This proof is private to one send. Never persist holders or carry a
@@ -164,10 +160,17 @@ function createProgramReviews({ client, guildId }, services = {}) {
       return {
         role,
         async canReadIn(current) {
-          if (current?.id !== room.id || current.guildId !== guildId) return false;
-          if (!await canRead(current, holders, trainee)) return false;
-          ready(guild);
-          return !running && revision === generation;
+          if (running || revision !== generation || current?.id !== room.id || current.guildId !== guildId) return false;
+          try {
+            ready(guild);
+            // Spend the second roster read here, after the PIREP refresh. A
+            // Discord mention reaches new holders too, even if the original
+            // holders still have access. Compare the complete audience.
+            if (!same(bindings, await verify(guild)) || !same(state, await snapshot(guild, bindings, bridge))) return false;
+            if (!await canRead(current, holders, trainee)) return false;
+            ready(guild);
+            return !running && revision === generation;
+          } catch { return false; }
         },
       };
     } catch { return null; }
