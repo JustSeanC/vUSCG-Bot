@@ -306,6 +306,8 @@ See [P06 enrollment and training resources](docs/training-p06.md) for instructor
 
 ## Development and release
 
+Open Pickles’ Discord profile to see **Watching vUSCG • Bot v…**. The number identifies the running bot release. Crew Center and the desktop can have different versions. See [Pickles release activity](docs/integration-and-release.md#pickles-release-activity) for verification and rollback.
+
 Use the [paired integration and release checklist](docs/integration-and-release.md) for branch handoffs, qualification and operational approvals. Follow the [dedicated service account checks](docs/integration-and-release.md#bot-service-context) before touching the bot. The original package instructions below apply only to that named release.
 
 ## Production release

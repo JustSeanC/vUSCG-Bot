@@ -1,4 +1,5 @@
-const { Client, GatewayIntentBits } = require('discord.js');
+const { Client, GatewayIntentBits, ActivityType } = require('discord.js');
+const botRelease = require('./utils/botRelease');
 const { createStrictPool } = require('./utils/databasePool');
 const fetch = require('node-fetch');
 require('dotenv').config();
@@ -42,6 +43,10 @@ try {
 // ---------- Discord Client ----------
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+  // Discord retains presence on resume. Each fresh Identify carries it again.
+  presence: {
+    activities: [{ type: ActivityType.Watching, name: `vUSCG • Bot v${botRelease.version}` }],
+  },
 });
 
 // ---------- Database Pool ----------
