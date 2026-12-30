@@ -4,14 +4,13 @@ const qualifications = require('../qualifications');
 const lifecycle = require('../enrollmentLifecycle');
 const { statusLabels } = require('../programPolicy');
 const { OUTCOMES, TrainingError } = require('../validation');
-const { safe, pilotLabel, historyEmbed, HISTORY_PAGE_SIZE, pirepReference } = require('../discord');
+const { safe, pilotLabel, historyEmbed, HISTORY_PAGE_SIZE, pirepReference, progressLabel } = require('../discord');
 const { card, clip, screen, ButtonStyle } = require('./session');
 const work = require('./workflows');
 const { exportForm } = require('./audit');
 
 const commandStaff = state => state.actor.role === 'command_staff';
 const awardLabel = item => safe(item.name) + (item.program_id ? ` · ${safe(item.program_id.toUpperCase())}` : '');
-const trackCount = track => track.completed.length + track.remaining.length;
 const statusName = track => statusLabels[track.status] ?? (track.active ? 'Active' : 'Paused');
 const join = (items, fallback = 'None') => items.filter(Boolean).join('\n') || fallback;
 const pilotHome = state => () => manage(state);
@@ -36,7 +35,7 @@ async function manage(state, notice) {
   const { tracks, awards, rank, discordId, latestEvaluation: last, latestActivity: activity } = profile;
   state.discordId = discordId;
   const status = tracks.map(track => {
-    return `**${safe(track.name)}** · ${statusName(track)} · ${track.completed.length}/${trackCount(track)} configured passed` +
+    return `**${safe(track.name)}** · ${statusName(track)} · ${progressLabel(track)}` +
       (['no_record', 'follow_up'].includes(track.followup) ? ' · Follow-up suggested' : '') +
       (track.reviewPending ? ' · Pending qualification review' : '');
   });
@@ -48,8 +47,8 @@ async function manage(state, notice) {
       { name: 'Not Enrolled', value: clip(unenrolled.join(' · ') || 'None', 1024) },
       { name: 'Recorded qualifications', value: clip(awards.map(awardLabel).join(', ') || 'None', 1024) },
       { name: 'Recent training', value: clip(join([
-        `Latest activity: ${activity || 'None'}`,
-        last && `Latest evaluation entered: ${OUTCOMES[last.lastOutcome]} · ${safe(last.lastLesson)} · C${last.lastInstructor} · ${last.lastSignoffDate} UTC`,
+        `Latest activity: ${activity || (tracks.some(track => track.unavailable) ? 'Unavailable' : 'None')}`,
+        last && `Latest evaluation entered: ${OUTCOMES[last.lastOutcome]} · ${safe(last.lastLesson)} · C${last.lastInstructor} · ${last.lastSignoffDate.slice(0, 16)} UTC`,
       ]), 1024) },
     );
   const view = screen(state, embed, { notice, back: state.pilotBack, refresh: pilotHome(state) });
@@ -67,7 +66,7 @@ async function progress(state, page = 0) {
     training.progress(db, pilot.id, { includeLessonActivity: true }), qualifications.activeAwards(db, pilot.id),
   ]);
   const chunks = tracks.flatMap(track => {
-    const lessons = [...track.remaining.map(item => ({ ...item, passed: false })),
+    const lessons = track.lessons ?? [...track.remaining.map(item => ({ ...item, passed: false })),
       ...track.completed.map(item => ({ ...item, passed: true }))];
     if (!lessons.length) return [{ track, lessons }];
     return Array.from({ length: Math.ceil(lessons.length / 6) }, (_, i) => ({ track, lessons: lessons.slice(i * 6, i * 6 + 6) }));
@@ -77,8 +76,9 @@ async function progress(state, page = 0) {
   const embed = card(`Training progress · ${pilotLabel(pilot)}`).setDescription(clip(
     `**Recorded qualifications** · ${awards.map(awardLabel).join(', ') || 'None'}\n\n` +
     (current ? `**${safe(current.track.name)}** · ${statusName(current.track)}\n` +
-       `${current.track.completed.length}/${trackCount(current.track)} configured lessons passed` +
-       (current.track.curriculumComplete ? '' : '\nCurriculum completeness has not been established.') : 'No enrollments recorded.'), 1200));
+       progressLabel(current.track) +
+       (current.track.assignment ? '\nCurrent assignment: ' + safe(current.track.assignment) : '') +
+       (current.track.curriculumComplete || current.track.unavailable ? '' : '\nCurriculum completeness has not been established.') : 'No enrollments recorded.'), 1200));
   for (const lesson of current?.lessons ?? []) {
     const latest = lesson.latest;
     embed.addFields({
@@ -87,7 +87,7 @@ async function progress(state, page = 0) {
         `Most recent: ${OUTCOMES[latest.outcome]} · ${latest.date} UTC · C${latest.instructor}`,
         latest.source === 'import' && 'Historical instructor identity',
         latest.pirepId && `PIREP: ${pirepReference(latest.pirepId)}`,
-      ]), 450) : 'No effective evaluation',
+      ]), 450) : lesson.passed && current.track.revision ? 'Verified prior credit' : 'No effective evaluation',
     });
   }
   embed.setFooter({ text: `Page ${page + 1} of ${Math.max(1, chunks.length)}` });

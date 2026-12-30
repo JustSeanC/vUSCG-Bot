@@ -1,5 +1,6 @@
 const { EmbedBuilder } = require('discord.js');
 const dashboard = require('./dashboard');
+const managed = require('./managed');
 const { safe, pilotLabel, noMentions } = require('./discord');
 const { TrainingError } = require('./validation');
 const { statusLabels } = require('./programPolicy');
@@ -12,17 +13,18 @@ const count = value => Number(value ?? 0);
 const bounded = (text, length) => text.length <= length ? text : text.slice(0, length - 1) + '…';
 
 function buildRoster(embed, rows, days) {
-  embed.setDescription(`One row per enrollment · Follow-up after ${days} days without recorded training`);
+  embed.setDescription(`One row per enrollment · Follow-up after ${days} days without recorded training` +
+    (managed.enabled() ? '\nUse /training pilot for current curriculum progress. Review flags here use the legacy catalog only.' : ''));
   for (const row of rows) {
     const awards = (row.awards ?? []).map(item => `${safe(item.name)}${item.program_id ? ` (${safe(item.program_id)})` : ''}`);
     embed.addFields({
       name: `${pilotLabel(row)} · ${safe(row.program_id)}`,
       value: bounded([
-        `${statusLabels[row.status]} · ${count(row.completed)}/${count(row.configured)} configured lessons passed`,
+        managed.enabled() ? statusLabels[row.status] : `${statusLabels[row.status]} · ${count(row.completed)}/${count(row.configured)} configured lessons passed`,
         `Active programs: ${safe(row.active_programs || 'None')}`,
         row.latest_date ? `Latest: ${row.latest_date} · C${row.instructor_pilot_id}${row.source === 'import' ? ' (historical, unverified)' : ''}` : 'Latest: None',
         `Follow-up: ${followupLabels[row.followup]}`,
-        row.review_pending ? 'Configured lessons passed · qualification unrecorded' : '',
+        row.review_pending ? (managed.enabled() ? 'Legacy catalog review flag' : 'Configured lessons passed · qualification unrecorded') : '',
         `Qualifications: ${awards.join(', ') || 'None'}`,
       ].filter(Boolean).join('\n'), 1000),
     });
@@ -35,11 +37,11 @@ function buildStats(embed, { enrollment, attempts, awards, recent }, days) {
       `${count(enrollment.pilots)} distinct pilots · ${count(enrollment.enrollments)} enrollments`,
       `${count(enrollment.active_pilots)} active trainees · ${count(enrollment.completed_enrollments)} completed enrollments`,
       `Active RW: ${count(enrollment.rw)} · Active FW: ${count(enrollment.fw)} · Multi-program pilots: ${count(enrollment.multi)}`,
-      `Configured lessons passed across enrollments: ${count(enrollment.completed)}`,
+      `${managed.enabled() ? 'Legacy catalog passes only' : 'Configured lessons passed across enrollments'}: ${count(enrollment.completed)}`,
     ].join('\n') },
     { name: 'Follow-up (current enrollments)', value: [
       `No training: ${count(enrollment.no_record)} · Recent: ${count(enrollment.recent)} · Follow-up after ${days} days: ${count(enrollment.follow_up)}`,
-      `Paused: ${count(enrollment.paused)} · Pending qualification review: ${count(enrollment.pending_review_enrollments)}`,
+      `Paused: ${count(enrollment.paused)} · ${managed.enabled() ? 'Legacy catalog review flags' : 'Pending qualification review'}: ${count(enrollment.pending_review_enrollments)}`,
     ].join('\n') },
     { name: 'Attempts in date range', value: [
       `${count(attempts.attempts)} attempts by ${count(attempts.trained)} distinct trainees`,

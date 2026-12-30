@@ -4,7 +4,7 @@ const { createPirepBridge } = require('../pirepBridge');
 const { signoffReview } = require('../pirepReview');
 const { commitEvaluation } = require('./operations');
 const { OUTCOMES, TrainingError, durationLabel } = require('./validation');
-const { noMentions, safe, pilotLabel, confirm, postTrainingUpdate, pirepReference } = require('./discord');
+const { noMentions, safe, pilotLabel, confirm, postTrainingUpdate, pirepReference, progressLabel } = require('./discord');
 
 function canUse(action, targeted, hasRole, roles) {
   const command = Boolean(roles.COMMAND_STAFF_ROLE_ID && hasRole(roles.COMMAND_STAFF_ROLE_ID));
@@ -70,7 +70,7 @@ async function persistSignoff(ctx, actor, input) {
     // A committed training record remains authoritative if a follow-up query fails.
   }
   const track = tracks?.find(item => item.id === data.programId);
-  const counts = track ? ` ${track.completed.length}/${track.completed.length + track.remaining.length} configured lessons passed in ${safe(track.name)}.`
+  const counts = track ? ` ${progressLabel(track)}`
     : ' Use /training pilot to refresh progress.';
   if (saved.created) {
     const traineeDiscordId = await service.linkedDiscordForPilot(db, pilot.pilot_id).catch(() => null);

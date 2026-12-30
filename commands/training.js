@@ -14,7 +14,7 @@ const {
   TrainingError, OUTCOMES, TEXT_LIMIT, code, text, recordId, durationLabel,
 } = require('../utils/training/validation');
 const {
-  noMentions, safe, pilotLabel, checkRate, progressEmbed, historyEmbed, HISTORY_PAGE_SIZE, confirm,
+  noMentions, safe, pilotLabel, checkRate, progressEmbed, progressLabel, historyEmbed, HISTORY_PAGE_SIZE, confirm,
 } = require('../utils/training/discord');
 
 const pilotOption = (option, required = true) => option.setName('pilot_id').setDescription('Public pilot number, for example 3250')
@@ -242,7 +242,7 @@ async function correct(ctx, staffPilot) {
     try {
       const items = await service.progress(db, target.user_id);
       const track = items.find(item => item.id === target.program_id);
-      if (track) detail = ` ${track.completed.length}/${track.completed.length + track.remaining.length} configured lessons passed.`;
+      if (track) detail = ` ${progressLabel(track)}`;
     } catch {
       detail = ' Use /training pilot to refresh progress.';
     }
@@ -288,9 +288,21 @@ async function execute(ctx) {
     await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     if (action === 'confirm') {
       const result = await managed.confirmChallenge(interaction, interaction.options.getString('code'));
-      const content = result.status === 'held' ? 'Confirmed. Training Center explains what still needs review before an assignment can be created.'
+      const content = result.receipt === 'evaluation_saved'
+        ? `Evaluation saved as **${OUTCOMES[result.outcome]}**. PIREP approval is separate.`
+        : result.receipt === 'association_saved' ? 'Training report linked. Evaluation and PIREP approval are separate.'
+        : result.status === 'held' ? 'Confirmed. Training Center explains what still needs review before an assignment can be created.'
         : 'Confirmed. Return to Training Center to review the current result.';
-      return await interaction.editReply({ content, allowedMentions: noMentions });
+      // A lost Discord edit must never turn a known commit into a failure prompt.
+      // Only retry the same private edit, never the training action.
+      const receiptReply = { content, allowedMentions: noMentions };
+      try {
+        await interaction.editReply(receiptReply);
+      } catch (error) {
+        if (error?.status >= 400 && error.status < 500) logFailure('Training receipt delivery failed:', error);
+        else await interaction.editReply(receiptReply).catch(failure => logFailure('Training receipt delivery failed:', failure));
+      }
+      return;
     }
     if (managedAction) {
       const program = code(interaction.options.getString('track'), 'program');

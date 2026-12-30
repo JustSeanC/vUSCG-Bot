@@ -151,6 +151,20 @@ This branch contains the Discord interface and service boundary. Web routes, sta
 
 ## P24D managed programs
 
+### Review progress and confirm a decision (#55, 0.7.1e)
+
+Pilots use `/training progress`. Staff use `/training pilot` or **Manage → Training Progress**. For a managed enrollment, these views use Crew Center’s enrolled revision and selected pathway. The currently assigned lesson can be ahead of an earlier flight awaiting review. Only effective passes or verified prior credit count. Waivers are excluded. **Progress unavailable** means Pickles could not verify the curriculum or result. Check Training Center in Crew Center. Keep the original enrollment and review.
+
+For managed flights, use **Instructor Review** in Crew Center. Complete an existing private confirmation with `/training confirm`. **Evaluation saved** states the recorded outcome. Linking a report is a separate action. Neither operation approves the PIREP. If the response is uncertain, check the existing review before taking any further action. Pickles never repeats the sign-off on a lost reply.
+
+Standalone records and earlier attempts remain in history. New private updates distinguish a standalone result from managed progress. Roster review flags and aggregate catalog pass counts cover the legacy catalog only. Select an individual pilot for enrolled progress.
+
+**Compatibility.** Deploy Crew Center first. The existing signed challenge returns `success: true` with `receipt` of `evaluation_saved` or `association_saved`, `outcome`, `expected` revision and `nativeState`. The older bot recognizes the success field. Pickles requests `projection: progress` through the existing signed program route after its staff or self checks. Only explicit legacy programs retain native progress calculations while the bridge is on. No new command, database grant or feature setting is required. If both sides need rollback, restore Pickles first and verify the prior service before restoring Crew Center. Never replay a sign-off or notification.
+
+For paired regression set `OC_P27_RECEIPTS` and `OC_TEST_P28_PROGRESS_LOG` to the matching synthetic P19B staff-web `php.log`. Run `node --test test/trainingConfirmReceipt.test.js test/trainingProgress.test.js` in the checked bot source. Never use live logs or records.
+
+### Enrollment
+
 **Fixed Wing with two Stage 3 options.** Start from the usual enrollment or reopening command. Follow the private Crew Center link, find the pilot and choose **Little Rock** or **Mobile**. Review the current curriculum, enter the reopening reason if needed, then use `/training confirm` with your own fresh code. Only the linked, authorized instructor may complete that review. If the curriculum changed, reopen the review and check the choice again. For an uncertain result, check the enrollment first. Never repeat a write through a legacy command.
 
 The signed program check can return `requiresTrackReview` after staff authorization. The bot leaves track and published revision together on the server. A confirmation rechecks authority and revision under the enrollment lock. Resume, pause and updated instructions retain the original run. Single-path and unmanaged programs keep their existing workflow. Install the compatible Crew Center change first. Leave the bridge disabled until installed protections and staff acceptance pass. No command registration change.

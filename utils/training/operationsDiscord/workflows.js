@@ -6,7 +6,7 @@ const lifecycle = require('../enrollmentLifecycle');
 const managed = require('../managed');
 const { deliverySummary, tryInstructionDelivery } = require('../instructionDelivery');
 const { prepareSignoff, signoffSummary, persistSignoff } = require('../signoff');
-const { safe, pilotLabel, pirepReference } = require('../discord');
+const { safe, pilotLabel, pirepReference, progressLabel } = require('../discord');
 const { TrainingError, OUTCOMES, TEXT_LIMIT, text } = require('../validation');
 const { card, clip, screen, close, ButtonStyle } = require('./session');
 
@@ -30,20 +30,22 @@ function choose(state, { title, prompt, options, back }, run, page = 0) {
 
 async function evaluate(state, pirepId) {
   if (pirepId) await training.reviewablePilot(state.db, pirepId, state.pilot);
-  const tracks = (await training.progress(state.db, state.pilot.id))
+  const tracks = (await training.progress(state.db, state.pilot.id, { standaloneMenu: true }))
     .filter(track => track.active && (track.completed.length || track.remaining.length));
-  const title = `Record evaluation · ${pilotLabel(state.pilot)}`;
+  const title = `${managed.enabled() ? 'Standalone evaluation' : 'Record evaluation'} · ${pilotLabel(state.pilot)}`;
   if (!tracks.length) {
     return screen(state, card(title).setDescription('The pilot needs an active enrollment with a configured lesson.'), { back: home(state) }).show();
   }
   const programOptions = tracks.map(track => ({
-    label: track.name, description: `${track.completed.length} passed · ${track.remaining.length} incomplete`, value: track,
+    label: track.name, description: managed.enabled() ? 'Native lesson list · Review managed flights in Crew Center'
+      : `${track.completed.length} passed · ${track.remaining.length} incomplete`, value: track,
   }));
   return choose(state, { title, prompt: 'Choose a training program', options: programOptions, back: home(state) }, track =>
     choose(state, {
       title: `${title} · ${safe(track.name)}`, prompt: 'Choose a configured lesson', back: () => evaluate(state, pirepId),
       options: [...track.remaining.map(lesson => ({ lesson, done: false })), ...track.completed.map(lesson => ({ lesson, done: true }))]
-        .map(({ lesson, done }) => ({ label: lesson.name, description: `${lesson.id} · ${done ? 'Already passed' : 'Incomplete'}`, value: lesson })),
+        .map(({ lesson, done }) => ({ label: lesson.name, description: managed.enabled() ? lesson.id
+          : `${lesson.id} · ${done ? 'Already passed' : 'Incomplete'}`, value: lesson })),
     }, lesson => outcome(state, track, lesson, pirepId)));
 }
 
@@ -126,7 +128,7 @@ async function awardDetails(state, item, back) {
   const summary = [
     pilotLabel(state.pilot),
     `${safe(item.name)}${item.program ? ` · ${safe(item.program.toUpperCase())}` : ''}`,
-    track && `${track.completed.length}/${track.completed.length + track.remaining.length} configured lessons passed.`,
+    track && progressLabel(track),
     item.program && !track && 'No training enrollment is recorded for this program.',
     'Review the current record before confirming this decision.',
   ].filter(Boolean).join('\n');
