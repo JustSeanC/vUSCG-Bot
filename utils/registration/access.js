@@ -62,4 +62,4 @@ async function stageZeroAccess(db, guild, event, thread) {
   await trainingAccess(guild, bridge, job, thread, actor);
 }
 
-module.exports = { entryRank, memberFor, reviewer, applicant, trainingAccess, stageZeroAccess };
+module.exports = { entryRank, trainingLead, memberFor, reviewer, applicant, trainingAccess, stageZeroAccess };

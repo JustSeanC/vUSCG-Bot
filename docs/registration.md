@@ -24,6 +24,16 @@ On a linked registration, select **Activate Pilot**, then **Activate · Send Sta
 
 A lost confirmation offers **Check status**, a read-only lookup. The review retains the note and member when the same registration is still pending. A changed account requires a fresh review. Once the account is active, use **View in Crew Center** to check onboarding. Do not repeat activation to repair a Discord step.
 
+## Read-only registration check
+
+With authorization for a Discord access check, run `node scripts/check-registration-access.js /private/approved-registration.json` from the Pickles directory using the existing protected service settings. Registration may stay disabled. The check uses REST reads only, without opening the gateway, contacting Crew Center, searching applicants, reading messages, starting a worker or changing any settings.
+
+Keep the JSON file outside the repository. Use the separately approved routing record. A check against a copy of the running configuration could miss unintended changes. Supply string fields `botId`, `guildId`, `registrationChannelId`, `commandRoleId`, `trainingChannelId` and `instructorRoleId`. Set `crewOrigin` to the approved HTTPS origin without a trailing slash. Supply `readerRoleIds` as an array of all approved staff role IDs in strings. Include `dynoAccess` only for the approved managed exception, in the same tuple format as the service setting. No token or secret belongs in this file.
+
+Exit code zero confirms the configured staff audience, bot access, role order, training lead, private thread permissions, Stage Zero delivery prerequisites and Cadet access to the guide. `registrationEnabled` reports the existing flag. On failure, `unverified` identifies the first check to review. Keep the rollout on hold and compare that setting with the approved record. Do not widen access to pass a check.
+
+This is a point-in-time Discord check. Crew Center must verify native routing, the shared signing configuration, data permissions, withdrawal handling and permission to display hours separately. Applicant-specific links, role order, private thread membership and delivery still require checks at the time of use. Offline regression uses `node --test test/registrationAccess.test.js` with synthetic REST fixtures.
+
 ## Paired rollout and reversal
 
 1. Verify the approved Crew Center and Pickles pair, native and link constraints, protected restore point, Discord role hierarchy, registration audience, training lead and private thread permissions. Establish which listener currently sends the registration notification. Plan one cutover for all processes so there is one publisher and one account writer. Do not replay historical publications. Verify Pickles can read and append the existing training instruction attempt ledger. Stage Zero saves the original channel and a registration marker in the same transaction. On delayed sends, recheck the exact private thread, account, reviewer, instructor access and current participants. A changed destination or unauthorized participant must stop delivery.

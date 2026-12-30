@@ -131,4 +131,4 @@ async function onboard({ db, guild, bridge }, job, post) {
   return {};
 }
 
-module.exports = { onboard, welcome };
+module.exports = { onboard, welcome, cadet, guest, guide };
