@@ -2,6 +2,7 @@ const { REST, Routes, SlashCommandBuilder } = require('discord.js');
 const { logFailure } = require('./utils/interactionResponses');
 const { mycgas, mybases, cgasleaderboard, baseleaderboard, cgastour, bases } = require('./commands/aviationTours');
 require('dotenv').config();
+const sharedRegistration = process.env.OC_REGISTRATION_ENABLED === 'true';
 
 const commands = [
   require('./commands/training').definition.toJSON(),
@@ -26,17 +27,19 @@ const commands = [
   )
   .addUserOption(option =>
     option.setName('user')
-      .setDescription('Discord user to activate')
-      .setRequired(true)
+      .setDescription(sharedRegistration ? 'Only needed when the pilot has no verified Discord link' : 'Discord user to activate')
+      .setRequired(!sharedRegistration)
   )
-  .addStringOption(option =>
-    option.setName('notes')
+  .addStringOption(option => {
+    if (sharedRegistration) option.setMaxLength(500);
+    return option.setName('notes')
       .setDescription('Optional welcome note. Visible to the pilot and staff in a new training thread.')
-      .setRequired(false)
-  )
+      .setRequired(false);
+  })
   .addStringOption(option =>
     option.setName('low_hours')
-      .setDescription('Send Stage Zero instructions? Leave blank to skip. Staff decide for each pilot.')
+      .setDescription(sharedRegistration ? 'Send Stage Zero instructions? Leave blank to choose during review.' :
+        'Send Stage Zero instructions? Leave blank to skip. Staff decide for each pilot.')
       .setRequired(false)
       .addChoices(
         { name: 'Yes, send Stage Zero instructions', value: 'yes' },

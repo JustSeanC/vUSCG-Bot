@@ -21,6 +21,7 @@ const cgasConfig = require('./config/cgasStations');
 const { startCgasTourChecker } = require('./utils/cgasTourChecker');
 const { runAviationTours, hasBaseline } = require('./utils/aviationTourAchievements');
 const { startOperationsNotices } = require('./utils/operationsNotices');
+const { startRegistration } = require('./utils/registration/worker');
 
 const commands = require('./commands');
 const { dispatcher } = require('./utils/dispatchInteraction');
@@ -196,6 +197,7 @@ client.once('ready', () => {
   startGraduationWorker(client, db, process.env.GUILD_ID);
   startManagedAwards(client, db, process.env.GUILD_ID);
   startInstructionWorker(client, db, process.env.GUILD_ID);
+  startRegistration(client, db);
   startPendingPirepWatcher({
     client,
     db,

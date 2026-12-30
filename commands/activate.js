@@ -6,12 +6,15 @@ const { saveInstruction } = require('../utils/training/instructions');
 const { tryInstructionDelivery, deliverySummary } = require('../utils/training/instructionDelivery');
 const { findPrivateTrainingThreads } = require('../utils/training/threads');
 const { activationEnrollment } = require('../utils/training/operationsDiscord');
+const { legacy } = require('../utils/registration/bridge');
+const { reviewRegistration } = require('../utils/registration/review');
 
 module.exports = {
   name: 'activate',
 
   async execute(ctx) {
     const { interaction, db, hasRole, roles } = ctx;
+    if (!legacy() || interaction.customId?.startsWith('reg:')) return reviewRegistration(ctx);
 
     if (!roles.COMMAND_STAFF_ROLE_ID) {
       return acknowledge(interaction, 'reply', {

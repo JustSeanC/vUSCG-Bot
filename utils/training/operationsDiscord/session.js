@@ -2,7 +2,7 @@ const { acknowledge, logFailure, privateReply } = require('../../interactionResp
 const { randomUUID } = require('node:crypto');
 const { MessageFlags,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder,
-  StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
+  StringSelectMenuBuilder, UserSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } = require('discord.js');
 const { noMentions } = require('../discord');
 const { staffActor } = require('../signoff');
@@ -68,6 +68,11 @@ function screen(state, embed, { back, refresh, notice } = {}) {
       })));
       components.push(new ActionRowBuilder().addComponents(menu));
     },
+    selectMember(placeholder, run) {
+      const menu = new UserSelectMenuBuilder().setPlaceholder(clip(placeholder, 150))
+        .setCustomId(register({ kind: 'member', run }));
+      components.push(new ActionRowBuilder().addComponents(menu));
+    },
     async show() {
       if (back || refresh) this.buttons(back && ['Back', back], refresh && ['Refresh', refresh], ['Close', () => close(state)]);
       state.routes.clear();
@@ -86,14 +91,15 @@ function showForm(state, interaction, form) {
   state.formId = id;
   state.routes.set(id, { kind: 'modal', run: form.submit, fields: form.fields });
   const modal = new ModalBuilder().setCustomId(id).setTitle(form.title)
-    .addComponents(form.fields.map(({ id: name, label, max, required = false, paragraph = false }) =>
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId(name).setLabel(label)
+    .addComponents(form.fields.map(({ id: name, label, max, required = false, paragraph = false, value }) =>
+      new ActionRowBuilder().addComponents(new TextInputBuilder(value ? { value } : {}).setCustomId(name).setLabel(label)
         .setStyle(paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(required).setMaxLength(max))));
   return acknowledge(interaction, 'showModal', modal);
 }
 
 function matches(interaction, kind) {
   if (kind === 'button') return interaction.isButton();
+  if (kind === 'member') return interaction.isUserSelectMenu();
   if (kind === 'select') return interaction.isStringSelectMenu();
   return interaction.isModalSubmit();
 }
@@ -161,7 +167,8 @@ async function handle(ctx) {
     state.actor = actor;
     state.routes.clear();
     const fields = route.fields && Object.fromEntries(route.fields.map(({ id }) => [id, interaction.fields.getTextInputValue(id).trim()]));
-    await route.run(interaction, choice?.value, fields);
+    const value = route.kind === 'member' && interaction.values.length === 1 ? interaction.values[0] : choice?.value;
+    await route.run(interaction, value, fields);
   } catch (error) {
     if (!interaction.deferred && !interaction.replied) throw error;
     const notice = report(error);

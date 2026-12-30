@@ -1,4 +1,4 @@
-const { createHmac, randomBytes } = require('node:crypto');
+const { trainingHeaders } = require('./headers');
 const fetch = require('node-fetch');
 const { TrainingError, OUTCOMES, snowflake, code, text, pilotNumber } = require('./validation');
 const { vipAdmissionRequired } = require('./enrollmentAdmission');
@@ -84,19 +84,14 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     // Request a read-only projection on the existing signed program route.
     const progress = operation === 'progress';
     const body = JSON.stringify(progress ? { ...data, projection: 'progress' } : data);
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const nonce = randomBytes(16).toString('hex');
     const path = '/api/oc/v1/service/training/' + (progress ? 'program' : operation);
     const lookup = operation === 'instructor' && data.action === 'lookup';
-    const signature = createHmac('sha256', secret).update(['POST', path, timestamp, nonce, body].join('\n')).digest('hex');
     try {
       const response = await fetchImpl(new URL(path, root), {
         method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(operation === 'award' ? 3500 : 7500),
         // Up to 50 private display names, each at most 250 Unicode characters before JSON escaping.
         size: operation === 'instructor' && data.action === 'requests' ? 164000 : progress ? 131072 : 16000,
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json',
-          ...(lookup && { 'X-OC-Review-Selection': '1' }),
-          'X-OC-Training-Timestamp': timestamp, 'X-OC-Training-Nonce': nonce, 'X-OC-Training-Signature': signature },
+        headers: { ...trainingHeaders(secret, path, body), ...(lookup && { 'X-OC-Review-Selection': '1' }) },
       });
       if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
         const problem = typeof response.json === 'function' ? await response.json().catch(() => null) : null;

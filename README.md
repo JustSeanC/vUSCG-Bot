@@ -42,8 +42,11 @@ Examples:
 
 If the bot can’t find `C####`, it will refuse commands that require a pilot identity.
 
-### Database linking (created during `/activate`)
-During onboarding, `/activate` upserts a record in `discord_links`:
+### Database linking and pending applicants
+
+The [shared staff registration workflow](docs/registration.md) is disabled by default. When enabled, Crew Center owns the activation and identity link. Both the original registration button and `/activate` open the same private review. A nickname cannot verify account ownership.
+
+In the legacy workflow, `/activate` upserts a record in `discord_links`:
 
 - `discord_id` → `pilot_id`
 
@@ -145,28 +148,10 @@ The normal first scan intentionally records historical completers silently. To a
 The command does not send directly. In one database transaction it changes only that version's `baselined=1`/`announcement_status='none'` records into durable pending jobs and records a permanent timestamp and count on the version row. The running five-minute checker then sends them using the normal delivery safeguards. Re-running the command, running it concurrently, or restarting after it succeeds cannot queue that historical group again. A failed transaction leaves the one-time marker unset so it can be safely retried. Empty historical groups are also marked as successfully queued once. This campaign does not mass-award the optional role.
 
 ### `/activate` — Command Staff only
-**Purpose:** Onboard a new member and start their training case.
 
-**What it does:**
-- Validates the pilot exists in phpVMS (`users` table).
-- Updates phpVMS:
-  - sets `users.state = 1` (active)
-  - sets onboarding `rank_id` (as configured in code)
-- Updates Discord:
-  - sets nickname to `C#### First L`
-  - assigns/removes onboarding roles (Cadet, Guest, etc.)
-- Creates a **private training thread** in the training channel.
-- Adds:
-  - the target user
-  - the command runner
-  - **all members** with the Instructor Pilot role (auto-invite)
-- Posts a kickoff message in the thread (optionally includes notes).
-- Upserts `discord_links` (Discord user → pilot_id).
+Use the numeric `pilot_id` to open a registration. The legacy command requires the Discord `user` as well. With [shared registration](docs/registration.md) enabled you can also open **Activate Pilot** on the original registration card. Check the verified member or choose one when no link exists. Add an optional welcome note and choose whether to send Stage Zero instructions. The final choice confirms activation.
 
-**Options:**
-- `pilot_id` (int)
-- `user` (Discord user)
-- `notes` (optional string)
+Onboarding sets the initial rank, links the account, applies the `C#### First L` nickname, adds Cadet, removes Guest and opens or reuses a private training case. Access for the trainee, activating staff member and designated training lead is separate from instructor visibility. Training enrollment remains optional.
 
 ---
 
