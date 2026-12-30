@@ -7,13 +7,7 @@ const { activationEnrollment } = require('../training/operationsDiscord');
 const registration = require('./bridge');
 const { currentCard, vatsimFields } = require('./card');
 
-async function memberFor(guild, discordId) {
-  const member = await guild.members.fetch({ user: snowflake(discordId), force: true }).catch(() => null);
-  if (!member || member.id !== discordId || member.guild?.id !== guild.id || !member.user || member.user.bot || member.pending) {
-    throw new TrainingError('Select a current server member who has completed Discord screening.');
-  }
-  return member;
-}
+const { memberFor } = require('./access');
 
 async function staffProof(interaction, bridge, pilotId, original) {
   const { guildId, discordUserId, roleIds } = await freshRoleProof(interaction);

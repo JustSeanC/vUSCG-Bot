@@ -6,6 +6,7 @@ const { first, findPilot, linkedDiscordForPilot } = require('./service');
 const { findTrainingThread } = require('./threads');
 const { noMentions, safe, pilotLabel } = require('./discord');
 const { TrainingError } = require('./validation');
+const { stageZeroAccess } = require('../registration/access');
 
 const enabled = () => process.env.TRAINING_INSTRUCTION_DELIVERY_ENABLED !== 'false';
 const marker = id => `Training instruction · ${id}`;
@@ -113,6 +114,14 @@ async function tryInstructionDelivery(db, guild, id, retryActor = null) {
         const parent = await guild.channels.fetch(process.env.TRAINING_CHANNEL_ID || '1174748570948223026');
         thread = await findTrainingThread(parent, { pilotId: pilot.pilot_id, discordId: event.trainee_discord_id });
         if (!thread) return await persist(connection, id, uncertain ? 'uncertain' : 'retry', 'private_thread_unavailable');
+        if (event.kind === 'stage0' && event.channel_id) {
+          if (thread.id !== event.channel_id) {
+            return await persist(connection, id, uncertain ? 'uncertain' : 'retry', 'original_thread_unavailable');
+          }
+          const bound = await first(connection, `SELECT 1 FROM vuscg_training_instruction_attempts
+            WHERE event_id=? AND target='discord' AND result='registration_thread_bound' LIMIT 1`, [id]);
+          if (bound) await stageZeroAccess(connection, guild, event, thread);
+        }
         if (uncertain) {
           if (event.channel_id !== thread.id) return await persist(connection, id, 'uncertain', 'original_thread_unavailable');
           const prior = await findSent(thread, guild, id);

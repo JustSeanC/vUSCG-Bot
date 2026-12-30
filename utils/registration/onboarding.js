@@ -1,34 +1,17 @@
 const { ChannelType, MessageFlags, PermissionFlagsBits: P } = require('discord.js');
+const { firstSyncedPilotId, formatRankNickname } = require('../../rankSync');
 const { safe, noMentions } = require('../training/discord');
-const { findPrivateTrainingThreads, instructorCanRead } = require('../training/threads');
-const { linkedDiscordForPilot } = require('../training/service');
-const { pilotNumber, snowflake } = require('../training/validation');
+const { findPrivateTrainingThreads } = require('../training/threads');
+const { snowflake } = require('../training/validation');
 const instructions = require('../training/instructions');
 const delivery = require('../training/instructionDelivery');
-const { memberFor } = require('./review');
+const { entryRank, memberFor, reviewer, applicant, trainingAccess } = require('./access');
 const { registrationRoom } = require('./card');
 
 // The same reviewed destinations and roles as /activate. No role creation or permission changes.
 const cadet = '1174513529253007370';
 const guest = '1174513627273887895';
-const trainingLead = '396783529327067136';
 const guide = '1350568038612865154';
-
-async function applicant(db, guild, job) {
-  const [rows] = await db.execute('SELECT CAST(id AS CHAR) AS id, state, rank_id FROM users WHERE pilot_id=? AND deleted_at IS NULL LIMIT 2',
-    [job.pilotId]);
-  const [row] = rows;
-  if (rows.length !== 1 || row.id !== job.userId || Number(row.state) !== 1 || Number(row.rank_id) !== 12 ||
-      !job.discordId || !job.activatedAt || await linkedDiscordForPilot(db, job.pilotId) !== job.discordId) throw new Error();
-  return memberFor(guild, job.discordId);
-}
-
-async function reviewer(db, guild, bridge, job) {
-  const staff = await memberFor(guild, job.actorDiscordId);
-  if (staff.id === job.discordId || !staff.roles.cache.has(bridge.commandRole) ||
-      await linkedDiscordForPilot(db, pilotNumber(job.actorPilotId)) !== staff.id) throw new Error();
-  return staff;
-}
 
 // A staff-entered ID is only a candidate. Prove membership without sending anything
 // or creating a link. Crew Center still binds staff confirmation to the exact review.
@@ -76,27 +59,6 @@ async function trainingThread(guild, job, post) {
   return thread;
 }
 
-async function trainingAccess(guild, bridge, job, thread, actor) {
-  const roleId = snowflake(process.env.INSTRUCTOR_PILOT_ROLE_ID);
-  const instructors = await guild.roles.fetch(roleId, { force: true });
-  const lead = await memberFor(guild, trainingLead);
-  const isStaff = m => m.roles.cache.has(roleId) || m.roles.cache.has(bridge.commandRole);
-  if (!isStaff(lead) || lead.id === job.discordId) throw new Error();
-  const members = await thread.members.fetch({ withMember: true, limit: 100 });
-  if (members.size >= 100) throw new Error();
-  for (const m of members.values()) {
-    if (m.id !== guild.client.user.id && m.id !== job.discordId && !isStaff(await memberFor(guild, m.id))) throw new Error();
-  }
-  const expected = new Set([job.discordId, actor.id, lead.id]);
-  if (job.step === 'members') {
-    if (thread.archived) await thread.setArchived(false, 'Resume private onboarding');
-    for (const id of expected) if (!members.has(id)) await thread.members.add(id);
-  }
-  const verified = job.step === 'members' ? await thread.members.fetch({ withMember: true, limit: 100 }) : members;
-  if (![...expected].every(id => verified.has(id)) ||
-      !await instructorCanRead(guild, thread, instructors, roleId, verified, job.discordId)) throw new Error();
-}
-
 function welcome(job) {
   return 'Welcome <@' + job.discordId + '>! Your account is active. See <#' + guide +
     '> for ACARS setup and tell us which training path you want to start here — **Fixed Wing** or **Rotary Wing**.' +
@@ -121,11 +83,13 @@ async function deliverWelcome(guild, job, thread, post) {
 
 async function onboard({ db, guild, bridge }, job, post) {
   if (job.step === 'member') return verifyMember(db, guild, bridge, job);
+  if (!job.activatedAt) throw new Error();
   const actor = await reviewer(db, guild, bridge, job);
   const member = await applicant(db, guild, job);
   if (job.step === 'nickname') {
-    const [first, ...last] = job.name.trim().split(/\s+/);
-    const nickname = ('C' + job.pilotId + ' ' + first + ' ' + (last[0]?.[0].toUpperCase() ?? '')).trim().slice(0, 32);
+    // Keep the existing untitled nickname outside the hourly rank sync population.
+    const nickname = formatRankNickname({ pilot_id: job.pilotId, name: job.name,
+      rank_id: Number(job.pilotId) >= firstSyncedPilotId ? entryRank : null });
     if (member.nickname !== nickname) await member.setNickname(nickname);
     return {};
   }
@@ -145,13 +109,25 @@ async function onboard({ db, guild, bridge }, job, post) {
   if (job.step === 'members') return {};
   if (job.step === 'welcome') return deliverWelcome(guild, job, thread, post);
   if (job.step !== 'stageZero' || job.stageZero !== true) throw new Error();
-  const event = await instructions.saveInstruction(db, {
+  // A unique activation_key binds all attempts to one Stage Zero event. P06 owns retries.
+  let event = await instructions.saveInstruction(db, {
     source: 'stage0', pilot: { id: job.userId, pilot_id: job.pilotId }, traineeDiscordId: job.discordId,
+    registrationThread: thread.id,
     actor: { pilotId: job.actorPilotId, discordId: actor.id }, interactionId: job.requestId, guildId: guild.id,
   });
-  const receipt = await delivery.tryInstructionDelivery(db, guild, event.event_id);
-  if (receipt.state === 'uncertain') return { outcome: 'uncertain' };
-  if (receipt.state !== 'complete') throw new Error();
+  const matches = e => e?.kind === 'stage0' && e.activation_key === job.userId && String(e.user_id) === job.userId &&
+    String(e.public_pilot_id) === job.pilotId && e.guild_id === guild.id && e.trainee_discord_id === job.discordId;
+  if (!matches(event) || event.discord_channel_id !== thread.id) throw new Error();
+  if (event.discord_state === 'pending') {
+    const id = event.event_id;
+    await delivery.tryInstructionDelivery(db, guild, id);
+    event = await instructions.instruction(db, id);
+    if (!matches(event) || event.event_id !== id) throw new Error();
+  }
+  if (event.discord_state === 'uncertain') return { outcome: 'uncertain' };
+  if (['pending', 'retry', 'sending'].includes(event.discord_state)) return { outcome: 'queued' };
+  if (event.discord_state !== 'complete' || event.discord_channel_id !== thread.id ||
+      typeof event.discord_message_id !== 'string' || !/^\d{17,20}$/.test(event.discord_message_id)) throw new Error();
   return {};
 }
 

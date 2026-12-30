@@ -1,6 +1,7 @@
 // rankSync.js
 // Keeps Discord roles and nicknames in sync with phpVMS rank_id values.
 const { logFailure } = require('./utils/interactionResponses');
+const firstSyncedPilotId = 2000;
 
 // Map phpVMS rank_id → Discord role ID
 const rankRoles = {
@@ -43,7 +44,8 @@ async function syncRanks(client, db, guildId) {
 
   // Pull active (state=1) and on-leave (state=3) pilots
   const [rows] = await db.query(
-    "SELECT pilot_id, rank_id, state, name, flight_time FROM users WHERE state IN (1,3) AND pilot_id >= 2000"
+    "SELECT pilot_id, rank_id, state, name, flight_time FROM users WHERE state IN (1,3) AND pilot_id >= ?",
+    [firstSyncedPilotId]
   );
 
   const [links] = await db.query('SELECT CAST(discord_id AS CHAR) AS discord_id, pilot_id FROM discord_links');
@@ -112,5 +114,6 @@ async function syncRanks(client, db, guildId) {
 }
 
 module.exports = syncRanks;
+module.exports.firstSyncedPilotId = firstSyncedPilotId;
 module.exports.formatRankNickname = formatRankNickname;
 module.exports.findRankMember = findRankMember;

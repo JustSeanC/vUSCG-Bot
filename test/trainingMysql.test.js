@@ -970,6 +970,66 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     assert.equal((await instruction(db, stage.event_id)).rating_state, null);
     assert.deepEqual((await db.execute('SELECT * FROM vuscg_training_enrollments WHERE user_id=88'))[0], []);
 
+    // Registration and the independent training worker must agree after a definite rejection,
+    // including a lost acknowledgement of the subsequent successful delivery.
+    const { processJob } = require('../utils/registration/worker');
+    const recipient = '130000000000003389';
+    const lead = '396783529327067136';
+    const instructorRole = '140000000000000980';
+    const staffRole = '140000000000000981';
+    const registrationEnv = { INSTRUCTOR_PILOT_ROLE_ID: instructorRole, COMMAND_STAFF_ROLE_ID: staffRole,
+      OC_REGISTRATION_ENABLED: 'true' };
+    const priorEnv = Object.fromEntries(Object.keys(registrationEnv).map(key => [key, process.env[key]]));
+    Object.assign(process.env, registrationEnv);
+    subtest.after(() => {
+      for (const [key, value] of Object.entries(priorEnv)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    });
+    await db.query("INSERT INTO users (id,pilot_id,name,flight_time) VALUES (89,3389,'Late Instruction',0)");
+    await db.execute('INSERT INTO discord_links (discord_id,pilot_id) VALUES (?,3389)', [recipient]);
+    const target = createThread({ name: 'Training Case for C3389', type: ChannelType.PrivateThread });
+    const participants = new Collection([recipient, reviewer, lead].map(id => [id, { id }]));
+    target.members.fetch = async opts => opts.member ? participants.get(opts.member) : participants;
+    target.permissionsFor = () => ({ has: () => true });
+    const staffGuild = { ...guild, roles: { fetch: async id => ({ id }) },
+      channels: { fetch: async () => ({ ...channel, type: ChannelType.GuildText, guildId: guild.id, permissionsFor: target.permissionsFor }) },
+      members: { fetchMe: async () => guild.client.user, fetch: async ({ user: id }) =>
+        ({ id, guild, user: { bot: false }, roles: { cache: new Set([reviewer, lead].includes(id) ? [staffRole] : []) } }) } };
+    const request = { id: '20', lease: 'a'.repeat(32), step: 'stageZero', stageZero: true, name: 'Late Instruction',
+      requestId: next(), userId: '89', pilotId: '3389', discordId: recipient, threadId: target.id, status: 'incomplete',
+      activatedAt: '2026-12-01T01:00:00Z', actorPilotId: '55', actorDiscordId: reviewer };
+    const claim = () => processJob({ db, guild: staffGuild, bridge: { guildId: guild.id, commandRole: staffRole } }, request);
+    const beforeRetry = sends;
+    const send = target.send;
+    target.send = async () => { throw Object.assign(new Error('Synthetic rejection'), { status: 403 }); };
+    assert.deepEqual(await claim(), { outcome: 'queued' });
+    target.send = send;
+    const [[event]] = await db.execute("SELECT event_id FROM vuscg_training_instruction_events WHERE activation_key='89'");
+    assert.equal((await instruction(db, event.event_id)).discord_state, 'retry');
+    for (let i = 0; i < 4; ++i) assert.deepEqual(await claim(), { outcome: 'queued' });
+    assert.equal(sends, beforeRetry);
+    const tick = async () => {
+      await db.execute("UPDATE vuscg_training_instruction_delivery SET next_attempt_at=UTC_TIMESTAMP(6) WHERE event_id=?", [event.event_id]);
+      return tryInstructionDelivery(db, staffGuild, event.event_id);
+    };
+    threads.delete(target.id);
+    const replacement = createThread({ name: target.name, type: ChannelType.PrivateThread });
+    assert.equal((await tick()).result, 'original_thread_unavailable');
+    threads.delete(replacement.id);
+    threads.set(target.id, target);
+    const outsider = '130000000000002000';
+    participants.set(outsider, { id: outsider });
+    assert.equal((await tick()).state, 'retry');
+    participants.delete(outsider);
+    assert.equal(sends, beforeRetry);
+    assert.equal((await tick()).state, 'complete');
+    assert.deepEqual(await claim(), { outcome: 'sent' });
+    assert.deepEqual(await claim(), { outcome: 'sent' });
+    assert.equal(sends, beforeRetry + 1);
+    assert.equal((await db.execute("SELECT event_id FROM vuscg_training_instruction_events WHERE user_id=89"))[0].length, 1);
+    assert.equal((await db.execute('SELECT * FROM vuscg_training_enrollments WHERE user_id=89'))[0].length, 0);
+
     const input = { source: 'materials', pilot: await training.findPilot(db, publicId), actor: staff,
       categoryId: 'mq9', interactionId: next(), guildId: guild.id, traineeDiscordId: trainee,
     };

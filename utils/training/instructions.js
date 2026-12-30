@@ -6,6 +6,7 @@ const { isTrack } = require('./programPolicy');
 
 async function instruction(db, id) {
   return first(db, `SELECT e.*, d.state AS discord_state, d.result AS discord_result,
+    d.channel_id AS discord_channel_id, d.message_id AS discord_message_id,
     r.state AS rating_state, r.result AS rating_result
     FROM vuscg_training_instruction_events e
     LEFT JOIN vuscg_training_instruction_delivery d ON d.event_id=e.event_id AND d.target='discord'
@@ -25,12 +26,13 @@ async function saveInstruction(db, input) {
   const note = text(input.note, 'Instructor note');
   const program = source === 'enrollment' ? code(input.programId, 'program') : null;
   const activationKey = source === 'stage0' ? String(pilot.id) : null;
+  const pinned = activationKey && input.registrationThread !== undefined ? snowflake(input.registrationThread) : null;
   const requestedCategory = source === 'materials' ? code(input.categoryId, 'resource category') : activationKey ? 'stage0' : null;
   const recipient = program && !active ? null : snowflake(traineeDiscordId);
   if (!active && (note || repeat)) throw new TrainingError('Pause requests cannot send instructional notes.');
 
   const intent = digest([source, String(pilot.id), recipient, guild, discordId, reviewer, program, requestedCategory, active, note, repeat,
-    ...(input.expectedVersion === undefined ? [] : [input.expectedVersion])]);
+    ...(input.expectedVersion === undefined ? [] : [input.expectedVersion]), ...(pinned ? [pinned] : [])]);
   const receipt = async connection => {
     const row = await first(connection, `SELECT event_id, intent_hash FROM vuscg_training_instruction_events
       WHERE interaction_id=?`, [request]);
@@ -80,7 +82,13 @@ async function saveInstruction(db, input) {
       if (isTrack(program) && ['start', 'resume'].includes(kind)) targets.push('trainee_rating');
       for (const target of targets) {
         await connection.execute(`INSERT INTO vuscg_training_instruction_delivery
-          (event_id,target,next_attempt_at) VALUES (?,?,UTC_TIMESTAMP(6))`, [id, target]);
+          (event_id,target,channel_id,next_attempt_at) VALUES (?,?,?,UTC_TIMESTAMP(6))`, [id, target, pinned]);
+        if (pinned) {
+          // Persist the registration policy with the destination before either worker can claim this event.
+          await connection.execute(`INSERT INTO vuscg_training_instruction_attempts
+            (event_id,target,result,actor_discord_id,actor_pilot_id,created_at)
+            VALUES (?,'discord','registration_thread_bound',?,?,UTC_TIMESTAMP(6))`, [id, discordId, reviewer]);
+        }
       }
       return id;
     });

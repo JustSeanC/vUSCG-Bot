@@ -502,22 +502,49 @@ test('Stage Zero uses the existing keyed instruction and waits for actual delive
   ctx.threads.set(thread, ctx.privateThread);
   for (const id of [trainee, actor, lead]) ctx.users.set(id, { id });
   const attempts = [];
+  const saved = { event_id: 'same-event', activation_key: job.userId, user_id: Number(job.userId),
+    public_pilot_id: Number(job.pilotId), guild_id: guildId, kind: 'stage0', trainee_discord_id: trainee,
+    discord_channel_id: thread, discord_state: 'pending' };
+  let sends = 0;
   t.mock.method(require('../utils/training/instructions'), 'saveInstruction', async (db, details) => {
     attempts.push(details);
-    return { event_id: 'same-event' };
+    return { ...saved };
   });
-  const states = ['pending', 'uncertain', 'complete'];
+  t.mock.method(require('../utils/training/instructions'), 'instruction', async (_, id) => {
+    assert.equal(id, saved.event_id);
+    return { ...saved };
+  });
   t.mock.method(require('../utils/training/instructionDelivery'), 'tryInstructionDelivery', async (_, guild, id) => {
     assert.equal(id, 'same-event');
-    return { state: states.shift() };
+    ++sends;
+    saved.discord_state = 'retry'; // Discord rejected. Only the training worker handles the next attempt.
+    return { state: saved.discord_state };
   });
   const event = { ...job, step: 'stageZero' };
   assert.deepEqual(await processJob(ctx, event), { outcome: 'retry' });
   assert.equal(attempts.length, 0);
-  for (const outcome of ['retry', 'uncertain', 'sent']) {
-    assert.deepEqual(await processJob(ctx, { ...event, stageZero: true }), { outcome });
+  const observe = () => processJob(ctx, { ...event, stageZero: true });
+  for (const state of ['pending', 'retry', 'sending', 'uncertain']) {
+    saved.discord_state = state;
+    assert.deepEqual(await observe(), { outcome: state === 'uncertain' ? 'uncertain' : 'queued' });
   }
+  saved.discord_state = 'complete';
+  saved.discord_channel_id = null;
+  assert.deepEqual(await observe(), { outcome: 'retry' });
+  saved.discord_channel_id = snow(445);
+  saved.discord_message_id = snow(446);
+  assert.deepEqual(await observe(), { outcome: 'retry' });
+  saved.discord_channel_id = thread;
+  saved.discord_message_id = Number(snow(446));
+  assert.deepEqual(await observe(), { outcome: 'retry' });
+  saved.discord_message_id = snow(446);
+  assert.deepEqual(await observe(), { outcome: 'sent' });
+  assert.deepEqual(await observe(), { outcome: 'sent' }); // lost registration acknowledgement
+  saved.trainee_discord_id = actor;
+  assert.deepEqual(await observe(), { outcome: 'retry' });
+  assert.equal(sends, 1);
   assert.deepEqual(attempts[0], { source: 'stage0', pilot: { id: job.userId, pilot_id: job.pilotId },
+    registrationThread: thread,
     traineeDiscordId: trainee, actor: { pilotId: job.actorPilotId, discordId: actor }, interactionId: job.requestId, guildId });
   assert.deepEqual(attempts[0], attempts[2]);
   assert.equal(ctx.posts.length, 0);
