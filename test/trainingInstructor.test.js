@@ -425,6 +425,32 @@ test('a missing correction reason keeps the other feedback for the same private 
   assert.equal(h.log.calls[1].reason, 'Checked the replacement recording.');
 });
 
+test('pasted formatting in ground evidence stays editable before preview and confirmation', async t => {
+  const pasted = 'Reviewed\u200bsignals.';
+  const corrected = 'Reviewed signals.\nConfirmed the response.';
+  const h = harness(t, { selected: { id: 'ground-passed', label: 'Pass ground lesson', reason: true, comments: false },
+    steps: ['choose', { reason: pasted }, 'Edit details', { reason: corrected }, 'Confirm'],
+    route: data => data.reason === pasted && deny(422) });
+  await manage(h.root);
+  assert.equal(h.log.modals.length, 2);
+  assert.equal(h.log.modals[1].components[0].components[0].value, pasted);
+  const problem = h.log.edits.find(e => e.content?.includes('Evidence for this assessment'));
+  assert.match(problem.content, /retype/i);
+  assert.deepEqual(problem.components[0].components.map(c => c.label), ['Edit details', 'Cancel']);
+  assert.doesNotMatch(JSON.stringify(problem), /Reviewed/);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
+  assert.equal(h.log.calls[1].reason, corrected);
+});
+
+test('flight feedback keeps valid joined characters outside the ground evidence rule', async t => {
+  const comments = 'Stable approach \u{1f469}\u200d\u2708\ufe0f';
+  const h = harness(t, { selected: { id: 'evaluate-passed', label: 'Pass lesson', reason: false, comments: true },
+    steps: ['choose', { comments }, 'Confirm'] });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
+  assert.equal(h.log.calls[1].comments, comments);
+});
+
 test('invalid ground evidence can be cancelled without creating a preview or a decision', async t => {
   const h = harness(t, { selected: { id: 'ground-passed', label: 'Pass ground lesson', reason: true, comments: false },
     steps: ['choose', { reason: 'Pasted\tcolumn' }, 'Cancel'] });

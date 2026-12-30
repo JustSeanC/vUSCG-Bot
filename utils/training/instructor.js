@@ -100,8 +100,12 @@ async function promptDetails(root, click, choice, deadline, existing) {
       const value = text(submit.fields.getTextInputValue(name), label, required);
       if (!value) continue;
       values[name] = value;
-      // Crew Center permits line breaks but rejects other pasted control characters.
-      if (/\p{Cc}/u.test(value.replace(/[\r\n]/g, ''))) problem ??= label + ' contains a tab or control character. Remove it and try again.';
+      // Crew Center also rejects invisible formatting in ground evidence. Keep the original for editing.
+      const line = value.replace(/[\r\n]/g, ' ');
+      if (/\p{Cc}/u.test(line)) problem ??= label + ' contains a tab or control character. Remove it and try again.';
+      else if (name === 'reason' && choice.id.startsWith('ground-') && /\p{C}/u.test(line)) {
+        problem ??= label + ' contains an unsupported character. Retype the pasted text and try again.';
+      }
     } catch (error) {
       if (!(error instanceof TrainingError)) throw error;
       problem ??= error.message;
