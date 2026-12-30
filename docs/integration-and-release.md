@@ -55,6 +55,21 @@ check_bot_service stopped && pm2 restart "$PM2_NAME" && check_bot_service online
 
 Confirm Discord readiness, one stable instance and no restart loop before releasing the hold. If the result is uncertain, inspect the existing instance before retrying. On failure keep writers paused and restore the prior approved files, dependencies and configuration under the same account according to the release plan. Verify one healthy instance before reopening. Returning to the retired service requires a separate decision. A restart does not authorize guild registration, delivery, schema changes or activation.
 
+### Pickles release activity
+
+Follow [Sean’s numbering directive](https://github.com/JustSeanC/vUSCG-Operations-Center/issues/2#issuecomment-8207086807) from the last verified release of each component. Track Pickles, Crew Center and desktop separately in the release handoff. Crew Center has one version covering website, backend and API, even when only one changes. Preserve published history and leave unchanged components at their existing versions.
+
+| Change | Next Pickles release | Example |
+| --- | --- | --- |
+| Major release | Increment N in `0.N.0`, reset the last number to zero and drop any suffix. | `0.7.2b` → `0.8.0` |
+| Feature or minor edit | Increment M in `0.N.M` starting at 1 and drop any suffix. | `0.7.1e` → `0.7.2` |
+| Emergency correction restoring intended behavior | Keep the numeric release and advance a single lowercase letter from `a` through `z`. | `0.7.2` → `0.7.2a` → `0.7.2b` |
+
+1. At bot release freeze, set `version` in [utils/botRelease.js](../utils/botRelease.js) to the approved public number without a leading `v`. This is the single source for [#78](https://github.com/JustSeanC/vUSCG-Operations-Center/issues/78). Leave the npm package version independent.
+2. Run `node --test test/botRelease.test.js` before the full checks. Include the metadata with `index.js` in the same verified release and backup. Compare `node -p "require('./utils/botRelease').version"` in the verified checkout with the approved number. No registration or feature changes are needed.
+3. After the approved restart, confirm one healthy instance and check **Watching vUSCG • Bot v** followed by that number on Pickles’ Discord profile. Check again after a reconnect. If the label differs, hold acceptance and verify the installed source and active process before retrying. The activity alone cannot verify the installed commit.
+4. On rollback, restore the prior release as a unit and verify its activity after restart. For a return to v0.7.1e, restore the old entry point and remove the newly added metadata file through the verified rollback procedure. That release has no version activity.
+
 ### Legacy backup reference
 
 [Bot #42](https://github.com/JustSeanC/vUSCG-Bot/issues/42) remains open for private operator evidence. The [old script](https://github.com/JustSeanC/vUSCG-Bot/blob/122954ce308af945dd66083d9aaa2b6830454299/dbBackup.js) exported only `aircraft`, `pireps` and `users` from one configured database, sent the ZIP to Discord and aged local files after three days. Its [in-process timer](https://github.com/JustSeanC/vUSCG-Bot/commit/16734faa0439858aa6267236f664fcd350f2d6cd) targeted 03:00 host time with a UTC day marker. [Timer removal](https://github.com/JustSeanC/vUSCG-Bot/commit/4f52f9f10e851cd5ff57943b4726b5f92e6a0386) in September 2025 and [file removal](https://github.com/JustSeanC/vUSCG-Bot/commit/ac6b3bdb5cd22a46cd64e8f29d8b86d95719833c) in January 2026 predate the account move. No recurring replacement was found in repository history. The script caught errors, so a date marker or clean process exit cannot prove a successful backup.
