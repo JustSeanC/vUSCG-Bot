@@ -370,6 +370,83 @@ test('enrollment changes its answer before confirmation and freezes the exact si
   assert.deepEqual(retry.components.flatMap(row => row.components.map(c => c.label)), ['Retry same decision', 'Close']);
 });
 
+test('a missing correction reason keeps the other feedback for the same private lesson', async t => {
+  const h = harness(t, { selected: { id: 'evaluate-passed', label: 'Pass lesson', reason: true, comments: true },
+    report: 'Report_7', steps: ['choose', { reason: '   ', comments: 'Stable hover.' }, 'Edit details',
+      { reason: 'Checked the replacement recording.', comments: 'Stable hover.' }, 'Confirm'] });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
+  assert.equal(h.log.modals.length, 2);
+  assert.equal(h.log.modals[1].components[1].components[0].value, 'Stable hover.');
+  const problem = h.log.edits.find(e => e.content?.includes('Reason for this decision'));
+  assert.deepEqual(problem.components[0].components.map(c => c.label), ['Edit details', 'Cancel']);
+  assert.doesNotMatch(JSON.stringify(problem), /Stable hover/);
+  assert.equal(h.log.calls[1].report, 'Report_7');
+  assert.equal(h.log.calls[1].comments, 'Stable hover.');
+  assert.equal(h.log.calls[1].reason, 'Checked the replacement recording.');
+});
+
+test('invalid ground evidence can be cancelled without creating a preview or a decision', async t => {
+  const h = harness(t, { selected: { id: 'ground-passed', label: 'Pass ground lesson', reason: true, comments: false },
+    steps: ['choose', { reason: 'Pasted\tcolumn' }, 'Cancel'] });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup']);
+  assert.match(h.log.edits.at(-2).content, /Evidence for this assessment/);
+  assert.match(h.last().content, /Cancelled/);
+  assert.deepEqual(h.last().components, []);
+});
+
+test('an interrupted comment preview can be retried without losing feedback or confirming the earlier review', async t => {
+  let lose = true;
+  const h = harness(t, { selected: { ...choice, id: 'evaluate-passed', label: 'Pass lesson' }, report: 'Report_17',
+    steps: ['choose', 'Add comments', { comments: 'Maintain the scan.' }, 'Retry preview', 'Confirm'],
+    route: data => {
+      if (data.action === 'review' && data.comments && lose) {
+        lose = false;
+        throw new Error('private server diagnostic');
+      }
+    } });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'review', 'review', 'confirm']);
+  const [, prior, { interactionId: firstId, ...attempt }, { interactionId: nextId, ...retried }, submit] = h.log.calls;
+  assert.equal(prior.comments, undefined);
+  assert.deepEqual(retried, attempt);
+  assert.notEqual(firstId, nextId);
+  assert.equal(attempt.report, 'Report_17');
+  assert.equal(attempt.comments, 'Maintain the scan.');
+  assert.equal(attempt.stamp, stamp);
+  assert.equal(submit.review, '2'.repeat(64));
+  const failure = h.log.edits.at(-3);
+  assert.deepEqual(failure.components[0].components.map(c => c.label), ['Retry preview', 'Cancel']);
+  assert.deepEqual(failure.embeds, []);
+  assert.doesNotMatch(JSON.stringify(failure), /Maintain the scan/);
+  assert.equal(h.log.edits.at(-2).embeds[0].fields.at(-1).value, 'Maintain the scan.');
+  assert.equal(h.log.roleChecks.length, 5);
+});
+
+for (const status of [403, 409]) {
+  test('a denied or stale retry drops the private input and cannot sign off · ' + status, async t => {
+    let previews = 0;
+    const h = harness(t, { selected: { id: 'ground-passed', label: 'Pass ground lesson', reason: true, comments: false },
+      steps: ['choose', { reason: 'Private ground observation' }, 'Retry preview'],
+      route: data => data.action === 'review' && deny(++previews === 1 ? 503 : status) });
+    await manage(h.root);
+    assert.deepEqual(h.actions(), ['lookup', 'review', 'review']);
+    assert.equal(h.log.calls[2].reason, 'Private ground observation');
+    assert.match(h.last().content, status === 403 ? /authorize/ : /expired/);
+    assert.deepEqual(h.last().components, []);
+    assert.doesNotMatch(JSON.stringify(h.log.edits), /Private ground observation/);
+  });
+}
+
+test('cancelling a failed preview never reissues the request or writes the lesson', async t => {
+  const h = harness(t, { steps: ['choose', 'Cancel'], route: data => data.action === 'review' && deny(503) });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review']);
+  assert.match(h.last().content, /Cancelled/);
+  assert.deepEqual(h.last().components, []);
+});
+
 test('optional evaluation comments rotate review and controls, preserving report and form values', async t => {
   const h = harness(t, { selected: { ...choice, id: 'evaluate-passed', label: 'Pass lesson' }, report: 'Report_1-23',
     steps: ['choose', 'Add comments', { comments: 'Approach' }, 'Edit details', { comments: 'Approach revised' }, 'Confirm'] });
@@ -514,6 +591,40 @@ test('only required correction fields prompt, cancel leaves no write and discard
   assert.ok(h.log.modals[0].components.every(row => row.components[0].required && row.components[0].max_length === 400));
   assert.deepEqual(h.last().components, []);
   assert.match(h.last().content, /without changes/);
+});
+
+for (const [action, setup, expected] of [
+  ['lesson evaluation', { selected: { ...choice, id: 'evaluate-passed', label: 'Pass lesson' } }, ['lookup', 'review', 'confirm']],
+  ['enrollment', { lookup: { canEnroll: true }, steps: ['No', 'Confirm enrollment'] }, ['lookup', 'enrollment']],
+]) {
+  test('lost Discord edit after a saved ' + action + ' retries the same private receipt only', async t => {
+    const h = harness(t, setup);
+    const edit = h.root.editReply;
+    let lost = false;
+    h.root.editReply = async body => {
+      const message = await edit(body);
+      if (!lost && h.last().embeds?.[0]?.description === 'Recorded once.') {
+        lost = true;
+        throw new Error('Lost private delivery acknowledgement');
+      }
+      return message;
+    };
+    await manage(h.root);
+    assert.ok(lost);
+    assert.deepEqual(h.actions(), expected);
+    assert.deepEqual(h.last(), h.log.edits.at(-2));
+    assert.equal(h.last().embeds[0].description, 'Recorded once.');
+    assert.deepEqual(h.last().components, []);
+  });
+}
+
+test('an inconsistent instructor receipt cannot override a failed or uncertain decision', async t => {
+  const h = harness(t, { steps: ['choose', 'Confirm', 'Close'], route: data =>
+    data.action === 'confirm' ? reply({ success: false, message: 'Recorded once.' }) : null });
+  await manage(h.root);
+  assert.deepEqual(h.actions(), ['lookup', 'review', 'confirm']);
+  assert.match(h.last().content, /uncertain/);
+  assert.doesNotMatch(JSON.stringify(h.log.edits), /Recorded once/);
 });
 
 test('a lost response permits only explicit same-review retry, with no automatic write', async t => {

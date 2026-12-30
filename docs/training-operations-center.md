@@ -173,15 +173,19 @@ The signed instructor lookup optionally requests `X-OC-Review-Selection: 1`. Onl
 2. Enter evidence or a reason only when requested. Use **Add comments** for optional flight feedback. **Edit details** keeps your previous text and generates a new review.
 3. Check the result shown and choose **Confirm** once. **Cancel** ends the review. No code or second application is needed. A flight evaluation alone grants no qualification, flight hours or credit. When the separate MR decision is available, review its own requirements and confirmation. A queued decision still awaits the authorized award worker.
 
+If a field needs correction, **Edit details** keeps your other valid entries. If Crew Center briefly loses contact before confirmation, choose **Retry preview** to review the same draft. Pickles checks permissions and the selected record again. These drafts stay in memory only while the private review is open.
+
 If a record changed, rerun the command. If confirmation timed out, **Retry same decision** rechecks the exact reviewed request. Never repeat an uncertain change through a different command. If the card has closed, check the current record first.
+
+Once Crew Center confirms a request, enrollment or evaluation, Pickles can retry the same private reply once if Discord loses the acknowledgement. That retry never repeats the training action or sends a separate message. If you still cannot see the outcome, check the pilot’s current training record.
 
 ### Compatibility and rollback
 
-The compatible Crew Center managed writer, signed `request` and `instructor` endpoints under `/api/oc/v1/service/training/` and the instructor-actions gate must be ready first. Legacy training and qualification commands retain their separate authorization. Leave `OC_TRAINING_INSTRUCTOR_ACTIONS=false` on Pickles until separately authorized. It requires the existing enabled managed bridge, its protected HTTPS configuration and the configured guild. In a separately approved rollout use the same settings for the command definition and single running bot. Verify the guild registration diff adds only `request` and `manage` to `/training`. Restore the prior flag and command definition on rollback. A stale registered command is refused when disabled.
+The compatible Crew Center managed writer, signed `request` and `instructor` endpoints under `/api/oc/v1/service/training/` and the instructor-actions gate must be ready first. Legacy training and qualification commands retain their separate authorization. Leave `OC_TRAINING_INSTRUCTOR_ACTIONS=false` on Pickles until separately authorized. It requires the existing enabled managed bridge, its protected HTTPS configuration and the configured guild. In a separately approved rollout use the same settings for the command definition and single running bot. Verify the guild registration diff adds only `request`, `requests` and `manage` to `/training`. Restore the prior flag and command definition on rollback. A stale registered command is refused when disabled.
 
 Every lookup, review and confirmation uses a fresh guild membership check, a new signed interaction and a server-side check of the linked instructor and program. No pilot data or review key is stored in a control ID. The bot holds only the current card in memory, up to ten minutes. A separate review expires within five minutes. Only the matching caller, guild and private reply can advance the current card. No managed change falls through to a native bot write.
 
-Exercise `node --test test/trainingRequest.test.js test/trainingInstructor.test.js test/trainingManaged.test.js test/training.test.js` with synthetic responses. This covers disabled behavior, private self-service requests, review, corrections, stale controls, changed permissions and uncertain receipts. Guild registration, a real Discord session and uncoached acceptance require separate evidence.
+Exercise `node --test test/trainingRequest.test.js test/trainingInstructor.test.js test/trainingManaged.test.js test/trainingConfirmReceipt.test.js test/training.test.js` with synthetic responses. This covers disabled behavior, private self-service requests, review, corrections, stale controls, changed permissions and uncertain receipts. Guild registration, a real Discord session and uncoached acceptance require separate evidence.
 
 ## P24D managed programs
 

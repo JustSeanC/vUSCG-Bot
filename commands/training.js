@@ -15,7 +15,7 @@ const {
   TrainingError, OUTCOMES, TEXT_LIMIT, code, text, recordId, durationLabel,
 } = require('../utils/training/validation');
 const {
-  noMentions, safe, pilotLabel, checkRate, progressEmbed, progressLabel, historyEmbed, HISTORY_PAGE_SIZE, confirm,
+  noMentions, safe, pilotLabel, checkRate, progressEmbed, progressLabel, historyEmbed, HISTORY_PAGE_SIZE, confirm, deliverReceipt,
 } = require('../utils/training/discord');
 
 const pilotOption = (option, required = true) => option.setName('pilot_id').setDescription('Public pilot number, for example 3250')
@@ -212,9 +212,9 @@ async function managedEnrollment(ctx, pilotId, action, program, route) {
   const delivered = result.eventId && action === 'enroll'
     ? await tryInstructionDelivery(db, interaction.guild, result.eventId).catch(() => ({ state: 'pending' })) : { state: 'none' };
   const outcome = result.status === 'unchanged' ? 'The enrollment already had the requested state.'
-    : { enroll: 'Managed enrollment recorded.', pause: 'Managed enrollment paused.', reopen: 'Managed enrollment reopened.' }[action];
-  await interaction.editReply({ content: (outcome + ' ' + deliverySummary(delivered)).trim(),
-    embeds: [], components: [], allowedMentions: noMentions });
+    : { enroll: 'Enrollment saved.', resume: 'Training resumed.', pause: 'Training paused.',
+        reopen: 'Training reopened. An instructor confirms the first assignment.' }[transition];
+  await deliverReceipt(interaction, (outcome + ' ' + deliverySummary(delivered)).trim());
 }
 
 async function inspectDelivery(ctx) {
@@ -312,7 +312,7 @@ async function execute(ctx) {
     await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     if (action === 'request') {
       const message = await managed.pilotRequest(interaction, interaction.options.getString('program'));
-      return await interaction.editReply({ content: safe(message), allowedMentions: noMentions });
+      return deliverReceipt(interaction, safe(message));
     }
     if (action === 'requests') return await instructor.requests(interaction);
     if (action === 'manage') return await instructor.manage(interaction);
@@ -323,16 +323,7 @@ async function execute(ctx) {
         : result.receipt === 'association_saved' ? 'Training report linked. Evaluation and PIREP approval are separate.'
         : result.status === 'held' ? 'Confirmed. Training Center explains what still needs review before an assignment can be created.'
         : 'Confirmed. Return to Training Center to review the current result.';
-      // A lost Discord edit must never turn a known commit into a failure prompt.
-      // Only retry the same private edit, never the training action.
-      const receiptReply = { content, allowedMentions: noMentions };
-      try {
-        await interaction.editReply(receiptReply);
-      } catch (error) {
-        if (error?.status >= 400 && error.status < 500) logFailure('Training receipt delivery failed:', error);
-        else await interaction.editReply(receiptReply).catch(failure => logFailure('Training receipt delivery failed:', failure));
-      }
-      return;
+      return deliverReceipt(interaction, content);
     }
     if (managedAction) {
       const program = code(interaction.options.getString('track'), 'program');

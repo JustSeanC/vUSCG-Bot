@@ -4,7 +4,7 @@ const {
   StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } = require('discord.js');
 const { acknowledge } = require('../interactionResponses');
-const { noMentions, safe } = require('./discord');
+const { deliverReceipt, noMentions, safe } = require('./discord');
 const { TrainingError, TEXT_LIMIT, pilotNumber, text } = require('./validation');
 const { isTrack } = require('./programPolicy');
 const managed = require('./managed');
@@ -74,12 +74,12 @@ async function collect(root, message, deadline, buttons, select) {
   });
 }
 
-async function details(root, click, choice, deadline, existing = {}) {
+async function promptDetails(root, click, choice, deadline, existing) {
   const id = opaque();
   const modal = new ModalBuilder().setCustomId(id).setTitle('Review training details');
   const fields = [];
   function add(name, label, required) {
-    fields.push(name);
+    fields.push({ name, label, required });
     const input = new TextInputBuilder().setCustomId(name).setLabel(label)
       .setStyle(TextInputStyle.Paragraph).setRequired(required).setMaxLength(TEXT_LIMIT);
     if (existing[name]) input.setValue(existing[name]);
@@ -97,11 +97,38 @@ async function details(root, click, choice, deadline, existing = {}) {
   ]);
   await acknowledge(submit, 'deferUpdate');
   const values = {};
-  for (const name of fields) {
-    const value = text(submit.fields.getTextInputValue(name), name === 'reason' ? 'Reason' : 'Comments', choice[name]);
-    if (value) values[name] = value;
+  let problem;
+  for (const { name, label, required } of fields) {
+    try {
+      const value = text(submit.fields.getTextInputValue(name), label, required);
+      if (!value) continue;
+      values[name] = value;
+      // Crew Center permits line breaks but rejects other pasted control characters.
+      if (/\p{Cc}/u.test(value.replace(/[\r\n]/g, ''))) problem ??= label + ' contains a tab or control character. Remove it and try again.';
+    } catch (error) {
+      if (!(error instanceof TrainingError)) throw error;
+      problem ??= error.message;
+    }
   }
-  return { event: submit, values };
+  return { event: submit, values, problem };
+}
+
+async function details(root, click, choice, deadline, existing = {}) {
+  while (true) {
+    const input = await promptDetails(root, click, choice, deadline, existing);
+    if (!input.problem) return input;
+    const edit = opaque(), cancel = opaque();
+    const message = await editor(root)(input.problem, null,
+      [row(button(edit, 'Edit details', ButtonStyle.Primary), button(cancel, 'Cancel'))]);
+    click = await collect(root, message, deadline, [edit, cancel]).catch(() => {
+      throw new TrainingError(input.problem + ' Review closed without changes.');
+    });
+    if (click.customId === cancel) {
+      await acknowledge(click, 'deferUpdate');
+      throw new TrainingError('Cancelled without changes.');
+    }
+    existing = input.values;
+  }
 }
 
 function card(record, name, summary, choice, values = {}) {
@@ -119,7 +146,7 @@ function card(record, name, summary, choice, values = {}) {
 async function decision(event, fields, record) {
   try {
     const result = await managed.instructorRequest(event, fields);
-    if (usable(result?.message, 1800)) return new EmbedBuilder()
+    if (usable(result?.message, 1800) && Object.keys(result).length === 1) return new EmbedBuilder()
       .setTitle('Training update · ' + record.pilot).setDescription(safe(result.message));
   } catch (error) {
     if (!(error instanceof managed.UncertainReview)) throw error;
@@ -168,7 +195,7 @@ async function enroll(root, edit, record, lookup, deadline, note) {
         ...(needsAnswer && { stageZero }), ...(note && { note }) };
       const receipt = await decision(click, fields, record);
       retry = fields;
-      if (receipt) return await edit(null, receipt);
+      if (receipt) return deliverReceipt(root, null, receipt);
     }
   } catch (error) {
     if (!retry) throw error;
@@ -305,9 +332,23 @@ async function reviewDecision(root, edit, record, lookup, choice, input, deadlin
       if (!pending) {
         remaining(deadline);
         until = Math.min(deadline, Date.now() + 5 * 60_000);
-        review = await managed.instructorRequest(input.event, {
-          action: 'review', ...record, stamp: lookup.stamp, choice: choice.id, ...input.values,
-        });
+        try {
+          review = await managed.instructorRequest(input.event, {
+            action: 'review', ...record, stamp: lookup.stamp, choice: choice.id, ...input.values,
+          });
+        } catch (error) {
+          if (!(error instanceof managed.PreviewUnavailable)) throw error;
+          // An interrupted preview cannot authorize a decision. Keep the input only
+          // in this interaction and recheck both authority and the original stamp.
+          const retry = opaque(), cancel = opaque();
+          const message = await edit('Crew Center could not load the preview. Nothing was confirmed. Retry to check the same details.',
+            null, [row(button(retry, 'Retry preview', ButtonStyle.Primary), button(cancel, 'Cancel'))]);
+          const next = await collect(root, message, deadline, [retry, cancel]);
+          await acknowledge(next, 'deferUpdate');
+          if (next.customId === cancel) return await edit('Cancelled without changes.');
+          input = { event: next, values: input.values };
+          continue;
+        }
         verify(review, record, choice);
       }
       const confirm = opaque();
@@ -331,7 +372,7 @@ async function reviewDecision(root, edit, record, lookup, choice, input, deadlin
       // Retries carry the exact same server-issued review. Never recreate a review after an ambiguous write.
       const receipt = await decision(next, { action: 'confirm', review: review.review }, record);
       pending = true;
-      if (receipt) return await edit(null, receipt);
+      if (receipt) return deliverReceipt(root, null, receipt);
     }
   } catch (error) {
     const detail = error instanceof TrainingError ? error.message :

@@ -189,6 +189,43 @@ test('no open fallback, unverified role mention, substituted pilot, stale status
   assert.equal(h.calls, 1);
 });
 
+for (const change of ['pilot left', 'unknown observer joined during edit', 'staff channel became public']) {
+  test('managed review rechecks the selected private audience after the final Crew Center read when ' + change, async t => {
+    const h = setup(t);
+    const edit = change === 'unknown observer joined during edit';
+    if (edit) {
+      await h.tick();
+      h.status.training.recording = 'available';
+    }
+    const staff = change === 'staff channel became public';
+    h.thread.locked = staff;
+    const before = structuredClone(h.cache);
+    const check = h.opts.bridge.status;
+    let reads = 0;
+    h.opts.bridge.status = async report => {
+      const result = await check(report);
+      if (++reads === 2) {
+        if (edit) h.participants.set('excess', { id: 'excess' });
+        else if (staff) h.staff.permissionOverwrites.cache.delete(guildId);
+        else h.participants.delete(recipientId);
+      }
+      return result;
+    };
+    await h.tick();
+    assert.equal(reads, 2);
+    assert.equal(h.sent.length, Number(edit));
+    assert.equal(h.edited.length, 0);
+    assert.deepEqual(h.cache, before);
+    h.participants.delete('excess');
+    h.participants.set(recipientId, { id: recipientId });
+    h.thread.locked = false;
+    await h.restart();
+    assert.equal(h.sent.length, 1);
+    assert.equal(h.sent[0].channel, threadId);
+    assert.equal(h.edited.length, Number(edit));
+  });
+}
+
 test('lost acknowledgement is reconciled read-only in the original thread without a second ping', async t => {
   const h = setup(t);
   h.lost = true;

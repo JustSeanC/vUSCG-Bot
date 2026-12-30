@@ -81,6 +81,29 @@ for (const [key, label] of Object.entries({ first: 'Passed', retained: 'Needs tr
   });
 }
 
+for (const [status, attempts] of [[403, 1], [503, 2]]) {
+  test('a failed Discord receipt edit stays private and bounded after a saved evaluation · ' + status, async t => {
+    const { interaction, edits } = harness(t);
+    const log = t.mock.method(console, 'warn', () => {});
+    const write = t.mock.method(managed, 'confirmChallenge', async () => fixtures.first);
+    t.mock.method(managed, 'enabled', () => true);
+    interaction.editReply = async body => {
+      edits.push(body);
+      throw Object.assign(new Error('Private instructor feedback'), { status });
+    };
+    await command.execute({ interaction });
+    assert.equal(write.mock.callCount(), 1);
+    assert.equal(edits.length, attempts);
+    for (const edit of edits) {
+      assert.equal(edit.content, 'Evaluation saved as **Passed**. PIREP approval is separate.');
+      assert.deepEqual(edit.components, []);
+      assert.deepEqual(edit.allowedMentions.parse, []);
+    }
+    assert.equal(log.mock.callCount(), 1);
+    assert.deepEqual(log.mock.calls[0].arguments, ['Training receipt delivery failed:', { status }]);
+  });
+}
+
 test('unknown replies never trigger another challenge or infer a pass from display text or acceptance', async t => {
   const { interaction } = harness(t);
   const uncertain = /Check the current review.*Do not sign off again/;

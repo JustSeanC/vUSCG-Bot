@@ -1,4 +1,4 @@
-const { acknowledge } = require('../interactionResponses');
+const { acknowledge, logFailure } = require('../interactionResponses');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown } = require('discord.js');
 const { OUTCOMES, TrainingError, durationLabel } = require('./validation');
 const { reportUrl } = require('../pirepEvidence');
@@ -13,6 +13,25 @@ const PROGRESS_PAGE_SIZE = 12;
 const total = track => track.completed.length + track.remaining.length;
 const completion = (passed, count) => count ? `${Math.floor(passed / count * 100)}%` : 'unavailable';
 const recentCommands = new Map();
+
+// Crew Center already committed. A lost Discord reply may only repeat the final
+// edit to the same private interaction. Never re-enter a decision or send a new message.
+async function deliverReceipt(interaction, content, embed) {
+  const body = { content, embeds: embed ? [embed] : [], components: [], allowedMentions: noMentions };
+  try {
+    await interaction.editReply(body);
+  } catch (error) {
+    if (error?.status >= 400 && error.status < 500) {
+      logFailure('Training receipt delivery failed:', error);
+      return;
+    }
+    try {
+      await interaction.editReply(body);
+    } catch (retryError) {
+      logFailure('Training receipt delivery failed:', retryError);
+    }
+  }
+}
 
 const short = value => {
   const text = safe(value);
@@ -188,5 +207,5 @@ async function postTrainingUpdate(guild, { pilot, lesson, data, actor, track, tr
 }
 
 module.exports = {
-  noMentions, safe, pilotLabel, pirepReference, checkRate, confirm, progressLabel, progressEmbed, historyEmbed, postTrainingUpdate, HISTORY_PAGE_SIZE,
+  noMentions, safe, pilotLabel, pirepReference, checkRate, confirm, deliverReceipt, progressLabel, progressEmbed, historyEmbed, postTrainingUpdate, HISTORY_PAGE_SIZE,
 };

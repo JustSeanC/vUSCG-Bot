@@ -82,6 +82,9 @@ test('a lost managed write or an invalid response cannot fall through to a nativ
   await assert.rejects(() => changeEnrollment(value, input, bridge), /check the current enrollment/i);
   assert.equal(requests, 1);
   await assert.rejects(() => changeEnrollment(value, input, async () => ({ managed: false })), /could not confirm/);
+  await assert.rejects(() => changeEnrollment(value, input, async () => ({
+    managed: true, status: 'applied', success: false, enrollmentVersion, eventId,
+  })), /could not confirm/);
   await assert.rejects(() => enrollmentRoute(value, 'rw', async () => ({})), /could not confirm/);
 });
 
@@ -112,17 +115,20 @@ test('managed pilot preview denies ambiguous current native identity', async () 
 });
 
 
-test('the existing enrollment command resumes through the managed adapter and never calls a native writer after failure', async t => {
+async function resumeCommand(t, lostReply) {
   const { value } = interaction(t);
+  if (lostReply) value.user.id = '991000000000000006';
   const managed = require('../utils/training/managed');
   const command = require('../commands/training');
   const { TrainingError } = require('../utils/training/validation');
   const replies = [];
   const commands = [];
+  let receiptAttempts = 0;
   t.mock.method(managed, 'enabled', () => true);
   t.mock.method(managed, 'enrollmentRoute', async (_interaction, program) => program === 'rw' ? 'managed' : 'legacy');
   t.mock.method(managed, 'changeEnrollment', async (_interaction, input) => {
     commands.push(input);
+    if (lostReply) return { managed: true, status: 'applied', enrollmentVersion, eventId: null };
     throw new TrainingError('Could not confirm the write. Check the current enrollment before retrying.');
   });
   const target = { id: '301', pilot_id: 934, name: 'Synthetic Trainee' };
@@ -131,8 +137,9 @@ test('the existing enrollment command resumes through the managed adapter and ne
       deferReply: async function () { this.deferred = true; },
       editReply: async payload => {
         replies.push(payload);
+        if (lostReply && commands.length && ++receiptAttempts === 1) throw new Error('Acknowledgement lost');
         return { awaitMessageComponent: async ({ filter }) => {
-          const click = { isButton: () => true, guildId, user: { id: actorId },
+          const click = { isButton: () => true, guildId, user: value.user,
             customId: 'training:' + interactionId + ':confirm', deferUpdate: async () => {} };
           assert.equal(filter(click), true);
           return click;
@@ -158,7 +165,19 @@ test('the existing enrollment command resumes through the managed adapter and ne
   assert.equal(commands[0].action, 'resume');
   assert.equal(commands[0].expected, enrollmentVersion);
   assert.equal(commands[0].pilot, target);
+  return replies;
+}
+
+test('the existing enrollment command resumes through the managed adapter and never calls a native writer after failure', async t => {
+  const replies = await resumeCommand(t, false);
   assert.match(replies.at(-1).content, /check the current enrollment/i);
+});
+
+test('resuming a paused enrollment retries the private receipt with a clear outcome, never the change', async t => {
+  const replies = await resumeCommand(t, true);
+  assert.match(replies.at(-1).content, /^Training resumed\./);
+  assert.deepEqual(replies.at(-1), replies.at(-2));
+  assert.deepEqual(replies.at(-1).components, []);
 });
 
 test('only an authorized multi-track probe redirects new and reopened runs to a private review', async t => {

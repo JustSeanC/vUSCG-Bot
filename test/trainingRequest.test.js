@@ -23,7 +23,8 @@ function setup(t, enabled = true) {
   const submit = managed.pilotRequest;
   let bridge;
   t.mock.method(managed, 'pilotRequest', (event, program) => submit(event, program, bridge));
-  async function run({ program = 'rw', pilotId = null, server = guild, result = () => response(), change = () => {} } = {}) {
+  async function run({ program = 'rw', pilotId = null, server = guild, result = () => response(), change = () => {},
+    loseEdit = false } = {}) {
     const actor = String(next++);
     const id = String(next++);
     const calls = [], checks = [], replies = [], nonces = [];
@@ -50,11 +51,15 @@ function setup(t, enabled = true) {
       } } },
       deferReply: async options => { ack = options.flags; interaction.deferred = true; },
       reply: async body => { ack = body.flags; replies.push(body); },
-      editReply: async body => replies.push(body),
+      editReply: async body => {
+        replies.push(body);
+        if (loseEdit && replies.length === 1) throw new Error('Discord edit acknowledgement lost');
+      },
     };
     await command.execute({ interaction, hasRole: () => false, roles: {} });
     assert.equal(ack, MessageFlags.Ephemeral);
-    assert.equal(replies.length, 1);
+    assert.equal(replies.length, loseEdit ? 2 : 1);
+    if (loseEdit) assert.deepEqual(replies[1], replies[0]);
     assert.deepEqual(replies[0].allowedMentions, { parse: [], repliedUser: false });
     assert.equal(replies[0].components?.length ?? 0, 0);
     assert.equal(replies[0].embeds?.length ?? 0, 0);
@@ -90,6 +95,11 @@ test('one private self-request with no staff role, extra prompts, other pilot or
   }, roles: {}, hasRole: () => false });
   assert.match(help, /training request/);
   assert.doesNotMatch(help, /training manage/);
+});
+
+test('a lost private request receipt edit does not resubmit the application or show a false failure', async t => {
+  const { run } = setup(t);
+  assert.deepEqual(await run({ loseEdit: true }), { text: success.message, count: 1, proofs: 1 });
 });
 
 test('guild, verified member, program and self-only restrictions are checked before dispatch', async t => {

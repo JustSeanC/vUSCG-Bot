@@ -55,7 +55,7 @@ function trainingCard(rec, status, url, ping) {
 
 // The private thread must still contain this pilot and no unrelated members.
 // Check the configured instructor role, never a role supplied by a report.
-async function caseRoom(guild, rec, opts, roles) {
+async function caseRoom(guild, rec, opts) {
   const recipient = rec.discord_id;
   if (!snowflake(recipient) || !snowflake(opts.trainingChannelId)) return null;
   const parent = await guild.channels.fetch(opts.trainingChannelId, { force: true });
@@ -64,14 +64,19 @@ async function caseRoom(guild, rec, opts, roles) {
   if (!snowflake(room?.id) || room.guildId !== guild.id || room.archived || room.locked) return null;
   const member = await guild.members.fetch({ user: recipient, force: true });
   if (member?.id !== recipient || member.user?.bot || !room.permissionsFor(member)?.has(P.ViewChannel)) return null;
+  return room;
+}
+
+async function privateAudience(room, recipient, bot, roles) {
+  if (room.archived || room.locked) return null;
   const audience = await room.members.fetch({ withMember: true, limit: 100 });
   if (!audience.has(recipient) || audience.size >= 100) return null;
   for (const participant of audience.values()) {
-    if ([recipient, opts.client.user.id].includes(participant.id)) continue;
+    if ([recipient, bot].includes(participant.id)) continue;
     const observer = participant.guildMember;
     if (!observer || observer.id !== participant.id || !roles.some(role => role && observer.roles.cache.has(role))) return null;
   }
-  return { room, audience };
+  return audience;
 }
 
 async function route(guild, rec, opts, staffChannel, kind) {
@@ -83,13 +88,16 @@ async function route(guild, rec, opts, staffChannel, kind) {
   const role = snowflake(instructor) && roles.includes(instructor) && instructor !== guild.id
     ? await guild.roles.fetch(instructor, { force: true }).catch(() => null) : null;
   if (kind !== 'staff') {
-    const target = await caseRoom(guild, rec, opts, roles).catch(() => null);
-    if (target) {
-      const { room, audience } = target;
+    const room = await caseRoom(guild, rec, opts).catch(() => null);
+    if (room) {
+      const recheck = async () => {
+        const audience = await privateAudience(room, rec.discord_id, own.id, roles);
+        return audience && instructorCanRead(guild, room, role, instructor, audience, rec.discord_id);
+      };
       const rights = room.permissionsFor(own);
-      const visible = await instructorCanRead(guild, room, role, instructor, audience, rec.discord_id).catch(() => false);
-      if (visible && rights?.has([P.ViewChannel, P.ReadMessageHistory, P.SendMessagesInThreads, P.EmbedLinks])) {
-        return { room, kind: 'thread', ping: role.mentionable || rights.has(P.MentionEveryone) ? instructor : null };
+      if (rights?.has([P.ViewChannel, P.ReadMessageHistory, P.SendMessagesInThreads, P.EmbedLinks]) &&
+          await recheck().catch(() => false)) {
+        return { room, kind: 'thread', recheck, ping: role.mentionable || rights.has(P.MentionEveryone) ? instructor : null };
       }
     }
   }
@@ -100,7 +108,7 @@ async function route(guild, rec, opts, staffChannel, kind) {
   if (!rights?.has([P.ViewChannel, P.ReadMessageHistory, P.SendMessages, P.EmbedLinks])) return null;
   const mention = role && role.id === instructor && !role.managed && room.permissionsFor(role)?.has(P.ViewChannel) &&
     (role.mentionable || rights.has(P.MentionEveryone));
-  return { room, kind: 'staff', ping: mention ? instructor : null };
+  return { room, kind: 'staff', ping: mention ? instructor : null, recheck: async () => (await staffChannel())?.id === room.id };
 }
 
 function ownMessage(message, room, bot, id) {
@@ -186,9 +194,13 @@ async function syncTrainingCard({ opts, guild, rec, status, existing, staffChann
   // This final native read binds the current pilot, Discord link, state and
   // revision after the network lookups, then rechecks signed evidence.
   if (!await refresh()) return 'changed';
+  // Thread membership and staff access can change during the network reads.
+  // Check only the chosen audience, without redirecting a pending write.
+  const needsWrite = !message || !showsCard(message, expected);
+  if (needsWrite && !await target.recheck().catch(() => false)) return 'no-private-destination';
   if (mode === 'check') return message ? 'found' : 'ready';
   if (message) {
-    if (!showsCard(message, expected)) {
+    if (needsWrite) {
       const edited = await message.edit(expected);
       if (!exactCard(edited, room, bot, id, url, message.id) || !showsCard(edited, expected)) return 'uncertain';
     }

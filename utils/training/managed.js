@@ -112,6 +112,7 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     } catch (error) {
       if (error instanceof TrainingError) throw error;
       if (operation === 'request') throw new UncertainPilotRequest(pilotUnknown);
+      if (operation === 'instructor' && data.action === 'review') throw new PreviewUnavailable(unavailable);
       if (operation === 'instructor' && ['confirm', 'enrollment'].includes(data.action)) throw new UncertainReview(unavailable);
       throw new TrainingError(operation === 'challenge' ? uncertainConfirmation : unavailable);
     }
@@ -122,6 +123,7 @@ function enabled() {
   return process.env.OC_TRAINING_MANAGED_BRIDGE_ENABLED === 'true';
 }
 
+class PreviewUnavailable extends TrainingError {}
 class UncertainReview extends TrainingError {}
 class UncertainPilotRequest extends TrainingError {}
 
@@ -233,7 +235,8 @@ async function changeEnrollment(interaction, input, bridge = configuredBridge())
     ...(note ? { note: text(note, 'Instructor note') } : {}),
     ...(repeat ? { repeat: true } : {}),
   });
-  if (result.managed !== true || !['applied', 'unchanged'].includes(result.status) ||
+  if (result?.managed !== true || (result.success !== undefined && result.success !== true) ||
+      !['applied', 'unchanged'].includes(result.status) ||
       (result.enrollmentVersion != null && !versionPattern.test(result.enrollmentVersion)) ||
       (result.eventId != null && !eventPattern.test(result.eventId))) throw new TrainingError(unavailable);
   return result;
@@ -261,5 +264,5 @@ async function confirmChallenge(interaction, value, bridge = configuredBridge())
 }
 
 module.exports = { enabled, createManagedBridge, freshRoleProof, findManagedPilot, enrollmentRoute, requireEntryReview,
-  changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, recordingReviewLink, UncertainReview,
+  changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, recordingReviewLink, PreviewUnavailable, UncertainReview,
   managedAwardsEnabled, configuredBridge, pilotRequest };
