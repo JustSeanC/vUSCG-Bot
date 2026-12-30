@@ -23,7 +23,8 @@ function progressLabel(track) {
   if (track.unavailable) return 'Progress unavailable. Check Training Center in Crew Center.';
   const count = `${track.completed.length}/${total(track)}`;
   if (!track.revision) return count + ' configured lessons passed';
-  return [count + ' lessons passed', 'Revision ' + track.revision, track.pathway && short(track.pathway),
+  return [count + (track.trackPending ? ' shared flights passed' : ' lessons passed'), 'Revision ' + track.revision,
+    track.trackPending ? 'Stage 3 track pending' : track.pathway && short(track.pathway),
     track.waived && `${track.waived} waived (excluded)`].filter(Boolean).join(' · ');
 }
 
@@ -121,8 +122,9 @@ function progressEmbed(pilot, tracks, page, awards = []) {
     track.assignment && `Current assignment: ${short(track.assignment)}`,
     ['rw', 'fw'].includes(track.id) && !awards.some(award => award.qualification_id === 'mr' && (!award.program_id || award.program_id === track.id))
       ? 'Mission Rated for this track: unawarded' : '',
-    !track.unavailable && `Program completion: ${track.curriculumComplete ? completion(track.completed.length, total(track)) : 'unavailable while the curriculum is incomplete'}`,
+    !track.unavailable && !track.trackPending && `Program completion: ${track.curriculumComplete ? completion(track.completed.length, total(track)) : 'unavailable while the curriculum is incomplete'}`,
     active.some(item => item.unavailable) ? 'Overall progress unavailable until all active programs can be checked.'
+      : active.some(item => item.trackPending) ? 'Overall progress awaits the Fixed Wing Stage 3 choice.'
       : active.length && `Active enrollments: ${active.length} · Overall: ${allDone}/${allCount} configured lessons · ${overall}`,
     !track.unavailable && `Most recent signoff entered: ${lastSignoff}`,
     track.lastSource === 'pirep' ? `Record: \`${track.lastRecordId}\` · Training date: ${track.lastSignoffTrainingDate} · PIREP: ${pirepReference(track.lastPirepId)}` : '',

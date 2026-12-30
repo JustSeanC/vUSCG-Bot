@@ -78,7 +78,7 @@ async function progress(state, page = 0) {
     (current ? `**${safe(current.track.name)}** · ${statusName(current.track)}\n` +
        progressLabel(current.track) +
        (current.track.assignment ? '\nCurrent assignment: ' + safe(current.track.assignment) : '') +
-       (current.track.curriculumComplete || current.track.unavailable ? '' : '\nCurriculum completeness has not been established.') : 'No enrollments recorded.'), 1200));
+       (current.track.curriculumComplete || current.track.trackPending || current.track.unavailable ? '' : '\nCurriculum completeness has not been established.') : 'No enrollments recorded.'), 1200));
   for (const lesson of current?.lessons ?? []) {
     const latest = lesson.latest;
     embed.addFields({

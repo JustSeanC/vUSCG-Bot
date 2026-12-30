@@ -10,6 +10,7 @@ const { progress } = require('../utils/training/operationsDiscord/pilot');
 const dashboard = require('../utils/training/dashboard');
 const { showDashboard } = require('../utils/training/dashboardDiscord');
 const qualifications = require('../utils/training/qualifications');
+const { pilotProfile } = require('../utils/training/operations');
 
 const pilot = { id: '1', pilot_id: '9999', name: 'Synthetic' };
 const guild = '100000000000000049';
@@ -35,7 +36,7 @@ const db = (...programs) => ({
 });
 
 // Exercise the same signed bridge and actual progress reader without network or Discord access.
-function bridge(t, body, programs = ['rw']) {
+function bridge(t, body, programs = ['rw'], pilotId = '1') {
   const before = process.env.GUILD_ID;
   process.env.GUILD_ID = guild;
   t.after(() => { if (before == null) delete process.env.GUILD_ID; else process.env.GUILD_ID = before; });
@@ -47,7 +48,7 @@ function bridge(t, body, programs = ['rw']) {
       assert.equal(url.pathname, '/api/oc/v1/service/training/program');
       assert.equal(options.method, 'POST');
       assert.equal(options.size, 131072);
-      assert.deepEqual(JSON.parse(data), { projection: 'progress', pilotId: '1', guildId: guild, programs });
+      assert.deepEqual(JSON.parse(data), { projection: 'progress', pilotId, guildId: guild, programs });
       assert.equal(createHmac('sha256', secret).update(['POST', url.pathname, headers['X-OC-Training-Timestamp'],
         headers['X-OC-Training-Nonce'], data].join('\n')).digest('hex'), headers['X-OC-Training-Signature']);
       calls.push(headers['X-OC-Training-Nonce']);
@@ -103,6 +104,39 @@ test('selected FW pathway, earlier verified credit, exemptions and a true legacy
   assert.equal(tracks[1].completed[0].name, 'Old curriculum 12');
 });
 
+test('passing the shared FW flights never finishes the program or triggers qualification review', async t => {
+  const fw = { ...track, program: 'fw', revision: 77, trackPending: true,
+    pathway: 'Shared flights — Stage 3 track pending', lessons: [pass, { ...lesson(2), outcome: 'passed' }] };
+  bridge(t, { ...view, tracks: [fw, track] }, ['fw', 'rw']);
+  const fixture = db('fw', 'rw');
+  t.mock.method(qualifications, 'activeAwards', async () => []);
+  t.mock.method(service, 'first', async () => null);
+  t.mock.method(service, 'linkedDiscordForPilot', async () => null);
+  const profile = () => pilotProfile(fixture, { role: 'instructor_pilot' }, pilot);
+  const { tracks } = await profile();
+  assert.equal(tracks[0].reviewPending, false);
+  assert.equal(tracks[0].curriculumComplete, false);
+  const pending = /2\/2 shared flights passed · Revision 77 · Stage 3 track pending/;
+  const description = progressEmbed(pilot, tracks, 1).toJSON().description;
+  assert.match(description, pending);
+  assert.doesNotMatch(description, /Program completion|Overall:|100%|unavailable/);
+  assert.match(progressEmbed(pilot, tracks, 2).toJSON().description, /Overall progress awaits the Fixed Wing Stage 3 choice/);
+  let detail;
+  await progress({ pilot, db: fixture, routes: new Map(), number: 0, interaction: {
+    editReply: async payload => { detail = payload.embeds[0].toJSON(); return { id: 'fixture' }; },
+  } });
+  assert.match(detail.description, pending);
+  assert.doesNotMatch(detail.description, /completeness|100%/);
+  assert.equal(detail.fields.length, 2);
+  fw.trackPending = false;
+  fw.pathway = 'Little Rock';
+  fw.lessons.push(lesson(3));
+  const selected = (await profile()).tracks;
+  assert.match(progressEmbed(pilot, selected, 1).toJSON().description, /2\/3 lessons passed · Revision 77 · Little Rock/);
+  fw.lessons[2].outcome = 'passed';
+  assert.equal((await profile()).tracks[0].reviewPending, true);
+});
+
 test('two marks entered within the same minute sort by actual sign-off time, independent of lesson order', async t => {
   const ground = { ...pass, id: 'ground-1', name: 'Ground', recordId: 'aa000000-0000-4000-8000-000000000002',
     signedAt: '2026-01-02 20:08:04.000001', source: 'manual', pirepId: null };
@@ -136,6 +170,8 @@ test('ambiguous, unpinned or lost replies never reuse stale counts, imply 0 pass
   let reply;
   bridge(t, () => { if (!reply) throw new Error('sensitive exception'); return reply; });
   for (reply of [{ ...view, pilotId: '2' }, { ...view, legacy: ['rw'] }, { ...view, tracks: [] },
+    { ...view, tracks: [{ ...track, trackPending: true, pathway: 'Shared flights' }] },
+    { ...view, tracks: [{ ...track, trackPending: 'false' }] },
     { ...view, tracks: [], unavailable: ['rw'] }, { ...view, tracks: [{ ...track, lessons: [pass, pass] }] },
     { ...view, tracks: [{ ...track, lessons: [pass, { ...pass, id: 'flight-2' }] }] },
     { ...view, tracks: [{ ...track, assignedLesson: 'different' }] }, { managed: true }, null]) {
@@ -168,9 +204,28 @@ test('native sign-off menu stays separate, private standalone update reflects ma
   assert.match(delivered[0].content, /Progress: 1\/10 lessons passed/);
   assert.doesNotMatch(delivered[0].content, /Private comment|Old curriculum|Synthetic1/);
   assert.deepEqual(delivered[0].allowedMentions.parse, []);
+  const shared = { ...current, id: 'fw', trackPending: true, remaining: [] };
+  assert.equal(await postTrainingUpdate(server, { ...payload, lesson: { program_name: 'FW', name: 'Manual' },
+    track: shared }, 'parent'), true);
+  assert.match(delivered[1].content, /1\/1 shared flights passed .*Stage 3 track pending/);
+  assert.doesNotMatch(delivered[1].content, /100%|qualification review|Private comment/);
 });
 
 if (process.env.OC_TEST_P28_PROGRESS_LOG) {
+  test('paired Crew Center common entry shows only the shared flights before Stage 3 selection', async t => {
+    const log = readFileSync(process.env.OC_TEST_P28_PROGRESS_LOG, 'utf8');
+    const matches = [...log.matchAll(/^P28_PICKLES_SHARED (.+)$/gm)];
+    assert.equal(matches.length, 1);
+    const shared = JSON.parse(matches[0][1]);
+    bridge(t, shared, ['fw'], '4');
+    const { withManagedProgress } = require('../utils/training/managedProgress');
+    const [current] = await withManagedProgress(4, [{ id: 'fw', name: 'Fixed Wing', active: true }]);
+    assert.equal(current.trackPending, true);
+    assert.equal(current.assignment, current.remaining[0].name);
+    assert.equal(current.curriculumComplete, false);
+    assert.match(progressEmbed(pilot, [current], 1).toJSON().description, /0\/5 shared flights passed .*Stage 3 track pending/);
+  });
+
   test('paired Crew Center signed projection fixture renders a retained pass and next assignment', async t => {
     const log = readFileSync(process.env.OC_TEST_P28_PROGRESS_LOG, 'utf8');
     const matches = [...log.matchAll(/^P28_PICKLES_PROGRESS (.+)$/gm)];

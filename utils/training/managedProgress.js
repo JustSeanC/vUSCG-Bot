@@ -14,10 +14,15 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 
 function project(item, pin) {
   if (!positive(pin.run) || !positive(pin.revision) || (pin.pathway !== null && !label(pin.pathway)) ||
+      (pin.trackPending !== undefined && typeof pin.trackPending !== 'boolean') ||
+      (pin.trackPending && (item.id !== 'fw' || !pin.pathway)) ||
       !Number.isSafeInteger(pin.waived) || pin.waived < 0 || !Array.isArray(pin.lessons) || !pin.lessons.length) {
     return unavailable(item);
   }
-  const track = { ...enrollment(item), curriculumComplete: true, run: pin.run, revision: pin.revision,
+  // Crew Center can verify the shared Fixed Wing flights before a Stage 3
+  // pathway exists. Finishing that prefix does not finish the program.
+  const track = { ...enrollment(item), curriculumComplete: !pin.trackPending, trackPending: pin.trackPending === true,
+    run: pin.run, revision: pin.revision,
     pathway: pin.pathway, waived: pin.waived, lessons: [] };
   const seen = new Set();
   const records = new Set();

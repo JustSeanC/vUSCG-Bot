@@ -141,7 +141,7 @@ async function pilotProfile(db, actor, pilot) {
     tracks: tracks.map(track => {
       const award = qualificationForProgram(track.id);
       return { ...track, followup: track.unavailable ? null : followupStatus(track, days),
-        reviewPending: track.active && Boolean(award) && track.completed.length > 0 && track.remaining.length === 0 &&
+        reviewPending: track.active && !track.trackPending && Boolean(award) && track.completed.length > 0 && track.remaining.length === 0 &&
           !awards.some(item => item.qualification_id === award.id && item.program_id === award.scope),
       };
     }),
