@@ -124,11 +124,12 @@ async function route(guild, rec, opts, staffChannel, kind) {
 async function programMention(guild, room, opts, program, trainee) {
   if (!instructorProgram(program)) return null;
   try {
-    const role = await opts.programReviews?.roleFor(guild, room, program, trainee);
+    const proof = await opts.programReviews?.roleFor(guild, room, program, trainee);
+    const role = proof?.role;
     if (!snowflake(role) || BigInt(role) > 0xffffffffffffffffn ||
         [guild.id, opts.instructorRoleId, opts.commandRoleId, process.env.INSTRUCTOR_PILOT_ROLE_ID,
           process.env.COMMAND_STAFF_ROLE_ID, ...(opts.reviewerRoles ?? [])].includes(role)) return null;
-    return role;
+    return typeof proof.canReadIn === 'function' ? proof : null;
   } catch {
     return null;
   }
@@ -235,7 +236,12 @@ async function syncTrainingCard({ opts, guild, rec, status, existing, staffChann
       if (!exactCard(edited, room, bot, id, url, message.id) || !showsCard(edited, expected)) return 'uncertain';
     }
   } else {
-    const ping = legacy ? current.ping : current.canMention ? mention : null;
+    let ping = legacy ? current.ping : null;
+    if (mention && current.canMention) {
+      try {
+        if (await mention.canReadIn(current.room) === true) ping = mention.role;
+      } catch { /* Deliver the verified private card silently. */ }
+    }
     persist({ channelId: room.id, reserved: true, training: receipt, fingerprint });
     const nonce = digest(['training-review', id, room.id]).slice(0, 25);
     message = await current.room.send({ ...trainingCard(rec, status, url, ping), nonce, enforceNonce: true });

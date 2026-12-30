@@ -45,6 +45,7 @@ function createProgramReviews({ client, guildId }, services = {}) {
   const setup = services.ensureReviewRoles ?? ensureReviewRoles;
   const canRead = services.audienceCanRead ?? audienceCanRead;
   let running;
+  let generation = 0;
 
   function ready(guild) {
     requireProof(process.env.OC_TRAINING_REVIEW_ROLES_ENABLED === 'true' && managed.enabled() &&
@@ -76,6 +77,7 @@ function createProgramReviews({ client, guildId }, services = {}) {
   }
 
   async function refresh() {
+    generation++;
     if (process.env.OC_TRAINING_REVIEW_ROLES_ENABLED !== 'true' || !managed.enabled()) return false;
     const guild = await client.guilds.fetch(guildId);
     ready(guild);
@@ -85,12 +87,12 @@ function createProgramReviews({ client, guildId }, services = {}) {
     // Prove the roster source is usable before any first-run creation.
     const first = await inventory(guild);
     const instructors = [...first].filter(([, row]) => !row.bot && row.roles.includes(instructor)).map(([id]) => id);
-    if (instructors.length) {
-      const active = await assignments(bridge, guildId, instructors);
-      requireProof([...active.values()].some(list => list !== null));
-    }
+    const active = instructors.length ? await assignments(bridge, guildId, instructors) : new Map();
+    // An unresolved IP cannot authorize provisioning or block a verified former
+    // holder's removal from an already bound notification role.
+    const provision = [...active.values()].some(list => list !== null);
     ready(guild);
-    const bindings = await (instructors.length ? setup : verify)(guild);
+    const bindings = await (provision ? setup : verify)(guild);
     checkBindings(bindings);
     const { candidates, roster } = await snapshot(guild, bindings, bridge);
     const removals = [], additions = [];
@@ -132,6 +134,7 @@ function createProgramReviews({ client, guildId }, services = {}) {
       if (!instructorProgram(program) || room.guildId !== guildId || !validId(trainee)) return null;
       // A review must not wait for a long role creation or repair pass.
       if (running) return null;
+      const revision = generation;
       ready(guild);
       const bridge = services.bridge ?? managed.configuredBridge();
       const bindings = await verify(guild);
@@ -155,7 +158,18 @@ function createProgramReviews({ client, guildId }, services = {}) {
       // including private thread membership, against that last observation.
       if (!await canRead(room, holders, trainee)) return null;
       ready(guild);
-      return running ? null : role;
+      if (running || revision !== generation) return null;
+      // This proof is private to one send. Never persist holders or carry a
+      // bare role ID past the final native read and destination refresh.
+      return {
+        role,
+        async canReadIn(current) {
+          if (current?.id !== room.id || current.guildId !== guildId) return false;
+          if (!await canRead(current, holders, trainee)) return false;
+          ready(guild);
+          return !running && revision === generation;
+        },
+      };
     } catch { return null; }
   }
 

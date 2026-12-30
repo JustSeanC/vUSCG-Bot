@@ -113,13 +113,17 @@ function setup(t) {
     repair: mode => reconcileTrainingReview(opts, id, mode) });
 }
 
+function roleProof(role = programRole) {
+  return { role, canReadIn: async () => true };
+}
+
 function programReview(t) {
   const h = setup(t);
   h.canMention = true;
   h.status.training.program_id = 'rw';
   h.opts.reviewerRoles.push(reviewer);
   h.opts.commandRoleId = commandRole;
-  h.opts.programReviews = { roleFor: t.mock.fn(async () => programRole) };
+  h.opts.programReviews = { roleFor: t.mock.fn(async () => roleProof()) };
   return h;
 }
 
@@ -167,13 +171,13 @@ for (const failure of ['missing program', 'stage-zero', 'unknown', 'denied', 'er
     const lookup = h.opts.programReviews.roleFor;
     const unsafe = { everyone: guildId, instructor: roleId, command: commandRole, reviewer,
       'not a role': '<@&' + programRole + '>', overflow: '99999999999999999999', denied: null };
-    if (Object.hasOwn(unsafe, failure)) lookup.mock.mockImplementation(async () => unsafe[failure]);
+    if (Object.hasOwn(unsafe, failure)) lookup.mock.mockImplementation(async () => roleProof(unsafe[failure]));
     else if (failure === 'missing program') delete h.status.training.program_id;
     else if (failure === 'stage-zero' || failure === 'unknown') h.status.training.program_id = failure;
     else if (failure === 'error') lookup.mock.mockImplementation(async () => { throw new Error('offline'); });
     else if (failure === 'permission lost') lookup.mock.mockImplementation(async () => {
       h.canMention = false;
-      return programRole;
+      return roleProof();
     });
     else if (failure === 'disabled') h.opts.programReviews = null;
     else {
@@ -189,6 +193,23 @@ for (const failure of ['missing program', 'stage-zero', 'unknown', 'denied', 'er
     await h.restart();
     assert.equal(h.calls, 1);
     assert.equal(h.edited.length, 0);
+  });
+}
+
+for (const failure of ['lost access', 'unavailable', 'missing proof']) {
+  test('final audience check keeps one private card silent on ' + failure, async t => {
+    const h = programReview(t);
+    h.opts.programReviews.roleFor.mock.mockImplementation(async () => failure === 'missing proof' ? programRole : {
+      role: programRole,
+      async canReadIn() {
+        if (failure === 'unavailable') throw new Error('Unavailable');
+        return false;
+      },
+    });
+    await h.tick();
+    await h.restart();
+    assert.equal(h.calls, 1);
+    silentCard(h.sent[0].payload);
   });
 }
 
@@ -235,7 +256,7 @@ for (const change of ['program', 'link', 'thread audience', 'staff access']) {
       if (change === 'link') h.rec.discord_id = ownerId;
       if (change === 'thread audience') h.participants.set('excess', { id: 'excess' });
       if (change === 'staff access') h.staff.permissionOverwrites.cache.delete(guildId);
-      return programRole;
+      return roleProof();
     });
     await h.tick();
     assert.equal(h.opts.programReviews.roleFor.mock.callCount(), 1);
@@ -563,7 +584,7 @@ for (const change of ['observer still approved', 'observer lost role', 'archived
     responses.get(Routes.threadMembers(threadId)).push(observer);
     const me = responses.get(Routes.guildMember(guildId, bot));
     h.status.training.program_id = 'rw';
-    h.opts.programReviews = { roleFor: t.mock.fn(async () => programRole) };
+    h.opts.programReviews = { roleFor: t.mock.fn(async () => roleProof()) };
     const status = h.opts.bridge.status;
     let reads = 0;
     h.opts.bridge.status = async report => {

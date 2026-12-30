@@ -24,7 +24,7 @@ function scenario(t) {
     calls: [], members: [], edits: [], setup: 0, verifications: 0, inventories: 0, visible: true,
   };
   const client = { user: { id: bot, bot: true }, guilds: { fetch: async id => { assert.equal(id, guildId); return guild; } } };
-  const room = { guildId };
+  const room = { id: snow(40), guildId };
   const guild = {
     id: guildId, client,
     roles: { async fetch(id) { assert.equal(id, ip); return { id, managed: false, guild }; } },
@@ -77,9 +77,25 @@ function scenario(t) {
   };
   data.create = () => createProgramReviews({ client, guildId }, services);
   data.controller = data.create();
-  data.ping = (program = 'rw', trainee = student) => data.controller.roleFor(guild, room, program, trainee);
+  data.proof = (program = 'rw', trainee = student) => data.controller.roleFor(guild, room, program, trainee);
+  data.ping = async (...args) => (await data.proof(...args))?.role ?? null;
+  data.room = room;
   return data;
 }
+
+test('a mention cannot cross rooms or survive an intervening role sync', async t => {
+  const s = scenario(t);
+  const proof = await s.proof();
+  assert.equal(await proof.canReadIn(s.room), true);
+  assert.equal(await proof.canReadIn({ ...s.room, id: snow(41) }), false);
+  assert.equal(await proof.canReadIn({ ...s.room, guildId: snow(42) }), false);
+  assert.equal(await s.controller.sync(), true);
+  assert.equal(await proof.canReadIn(s.room), false);
+  s.lostAccess = count => count === s.denyAt;
+  const next = await s.proof();
+  s.denyAt = s.members.length + 1;
+  assert.equal(await next.canReadIn(s.room), false);
+});
 
 test('a single mention follows the exact IP audience, without provisioning or writes during delivery', async t => {
   const s = scenario(t);
@@ -234,6 +250,21 @@ test('changes between checks suppress stale assignment edits, role substitutions
   s.calls.length = 0;
   s.changeRoster = (rows, n) => n === 2 ? rows.map(row => ({ ...row, programs: [] })) : rows;
   assert.equal(await s.ping(), null);
+});
+
+test('an unresolved instructor cannot block revocation for a verified former holder', async t => {
+  const s = scenario(t);
+  s.roster.set(first, null);
+  s.rows.set(second, [other, fw]);
+  s.roster.set(second, []);
+  assert.equal(await s.controller.sync(), false);
+  assert.equal(s.setup, 0);
+  assert.deepEqual(s.edits, [['remove', second, fw]]);
+  assert.deepEqual(s.rows.get(first), [ip, other, rw]);
+  assert.deepEqual(s.rows.get(second), [other]);
+  assert.equal(await s.ping(), null);
+  assert.equal(await s.create().sync(), false);
+  assert.equal(s.edits.length, 1);
 });
 
 test('former IP loses the notification role even when the Crew Center change has not caught up', async t => {
