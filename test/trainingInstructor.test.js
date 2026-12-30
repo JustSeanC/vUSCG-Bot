@@ -122,6 +122,45 @@ function harness(t, { requester = actor, selected = choice, lookup = {}, steps =
   return { root, log, last: () => log.edits.at(-1), actions: () => log.calls.map(d => d.action) };
 }
 
+for (const [index, action] of ['lookup', 'review', 'confirm'].entries()) {
+  test('a specialty refusal clears private controls and names the action at ' + action, async t => {
+    const pass = { id: 'evaluate-pass', label: 'Pass lesson', reason: false, comments: false };
+    const h = harness(t, { requester: '99000000000000009' + index, selected: pass, route: data => data.action === action && {
+      ...deny(403), json: async () => ({ code: 'TRAINING_COMMAND_DENIED',
+        type: 'urn:vuscg:problem:training-instructor-scope:evaluate:rw', title: 'private server diagnostic @everyone' }),
+    } });
+    await definition().execute({ interaction: h.root });
+    assert.equal(h.log.acks[0], MessageFlags.Ephemeral);
+    assert.equal(h.actions().at(-1), action);
+    assert.match(h.last().content, /not authorized to evaluate Rotary Wing\. Ask a Rotary Wing instructor or Command/);
+    assert.deepEqual(h.last().components, []);
+    assert.deepEqual(h.last().embeds, []);
+  });
+}
+
+test('a refusal for another program never labels this instructor decision', async t => {
+  const h = harness(t, { route: data => data.action === 'confirm' && { ...deny(403), json: async () =>
+    ({ code: 'TRAINING_COMMAND_DENIED', type: 'urn:vuscg:problem:training-instructor-scope:evaluate:fw' }) } });
+  await manage(h.root);
+  assert.match(h.last().content, /did not authorize/);
+  assert.doesNotMatch(h.last().content, /Fixed Wing/);
+});
+
+test('a lost confirmation followed by a new denial does not rewrite the unknown outcome', async t => {
+  let writes = 0;
+  const h = harness(t, { steps: ['choose', 'Confirm', 'Retry same decision'], route: data => {
+    if (data.action !== 'confirm') return;
+    if (++writes === 1) throw new Error('response lost');
+    return { ...deny(403), json: async () => ({ code: 'TRAINING_COMMAND_DENIED',
+      type: 'urn:vuscg:problem:training-instructor-scope:enroll:rw' }) };
+  } });
+  await manage(h.root);
+  assert.equal(writes, 2);
+  assert.equal(h.log.calls[2].review, h.log.calls[3].review);
+  assert.match(h.last().content, /uncertain/);
+  assert.doesNotMatch(h.last().content, /authorized|Recorded once/);
+});
+
 test('only private lookup offers the recording selector, from the configured bridge origin', async t => {
   const selection = '3c'.repeat(16);
   const pass = { id: 'evaluate-pass', label: 'Pass lesson', reason: false, comments: false };

@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { first, transaction, findPilot, linkedPilot, linkedDiscordForPilot } = require('./service');
 const { TrainingError, code, trainingDate, text, snowflake } = require('./validation');
 const { completeFromGrant } = require('./enrollmentLifecycle');
+const { requireSpecialty } = require('./legacyScope');
 const { programForQualification } = require('./programPolicy');
 const { hasCurrentMissionReady } = require('./enrollmentAdmission');
 
@@ -43,6 +44,7 @@ async function authorize(ctx, change) {
   const role = has(roles.COMMAND_STAFF_ROLE_ID) ? 'command_staff'
     : has(roles.INSTRUCTOR_PILOT_ROLE_ID) ? 'instructor_pilot' : null;
   checkChange(role, change.action, change.qualification);
+  await requireSpecialty(ctx, 'qualify', programForQualification(change.qualification, change.program ?? ''), role);
   const pilot = await linkedPilot(db, interaction);
   return { id: String(pilot.id), pilotId: String(pilot.pilot_id), discordId: snowflake(interaction.user.id), role };
 }

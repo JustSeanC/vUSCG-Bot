@@ -1,3 +1,5 @@
+const { requireSpecialty } = require('../utils/training/legacyScope');
+const { programForQualification } = require('../utils/training/programPolicy');
 const { acknowledge, logFailure } = require('../utils/interactionResponses');
 const { MessageFlags, EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const training = require('../utils/training/service');
@@ -76,6 +78,11 @@ async function execute(ctx) {
     await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     const options = interaction.options;
     const action = options.getSubcommand();
+    const scope = action === 'grant' ? programForQualification(options.getString('qualification')?.toLowerCase(),
+      options.getString('program') ?? '') : null;
+    const commandOnly = action === 'revoke' || (action === 'grant'
+      && !qualifications.canChange('instructor_pilot', action, options.getString('qualification')?.toLowerCase()));
+    await requireSpecialty(ctx, 'qualify', scope, commandOnly ? 'command_staff' : null);
     if (action === 'list' || action === 'history') return await showAwards(ctx, action);
     const change = await qualifications.preview(db, action === 'import'
       ? { candidateId: options.getString('candidate_id'), reason: options.getString('reason') }

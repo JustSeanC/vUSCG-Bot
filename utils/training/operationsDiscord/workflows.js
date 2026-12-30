@@ -4,6 +4,7 @@ const quals = require('../qualifications');
 const { isTrack, instructorProgram, enrollmentStatus, statusLabels, programForQualification } = require('../programPolicy');
 const lifecycle = require('../enrollmentLifecycle');
 const managed = require('../managed');
+const { requireSpecialty } = require('../legacyScope');
 const { deliverySummary, tryInstructionDelivery } = require('../instructionDelivery');
 const { prepareSignoff, signoffSummary, persistSignoff } = require('../signoff');
 const { safe, pilotLabel, pirepReference, progressLabel } = require('../discord');
@@ -83,7 +84,7 @@ async function reviewEvaluation(state, track, lesson, result, pinnedPirep, detai
   const embed = signoffSummary(state.actor, input).setColor(0x00548d);
   const view = screen(state, embed, { back: () => evaluationDetails(state, track, lesson, result, pinnedPirep) });
   view.buttons(primary('Save Evaluation', async event => {
-    const message = await persistSignoff({ db: state.db, interaction: event, bridge: state.bridge }, state.actor, input);
+    const message = await persistSignoff({ db: state.db, interaction: event, bridge: state.bridge, roles: state.roles }, state.actor, input);
     const saved = screen(state, card('Training evaluation recorded').setDescription(message), { back: home(state) });
     saved.buttons(primary('View Training Progress', () => state.navigation.progress(state)));
     return saved.show();
@@ -245,6 +246,7 @@ function reviewReopening(state, program, rawReason, back) {
         expected: program.version, completionEvent: program.completion_qualification_event_id, reason });
       return state.navigation.manage(state, 'Training reopened. Review the managed enrollment in Crew Center.');
     }
+    await requireSpecialty({ interaction, roles: state.roles }, 'enroll', program.id, state.actor.role);
     const id = await lifecycle.reopenEnrollment(state.db, { pilot: state.pilot, programId: program.id,
       qualificationEvent: program.completion_qualification_event_id, expectedVersion: program.version,
       actor: state.actor, requestId: interaction.id, reason });
@@ -299,6 +301,7 @@ function reviewInstruction(state, input, group, recipient, label, back, activati
         deliverySummary(delivered)).trim();
       return activation ? enrollment(state, true, message) : state.navigation.manage(state, message);
     }
+    await requireSpecialty({ interaction, roles: state.roles }, 'enroll', input.programId, state.actor.role);
     const event = await ops.commitInstruction(state.db, state.actor, {
       ...input, pilot: state.pilot, traineeDiscordId: recipient, note, interactionId: interaction.id, guildId: state.guildId,
     });

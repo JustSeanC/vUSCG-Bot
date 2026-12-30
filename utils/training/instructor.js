@@ -6,14 +6,11 @@ const {
 const { acknowledge } = require('../interactionResponses');
 const { deliverReceipt, noMentions, safe } = require('./discord');
 const { TrainingError, TEXT_LIMIT, pilotNumber, text } = require('./validation');
-const { isTrack } = require('./programPolicy');
+const { programNames, isTrack } = require('./programPolicy');
 const managed = require('./managed');
 
 // A menu of known program names only. Crew Center authorizes the specific program and trainee.
-const programs = [
-  ['rw', 'Rotary Wing'], ['fw', 'Fixed Wing'], ['stage-zero', 'Stage Zero'],
-  ['dlq', 'DLQ'], ['hitron', 'HITRON'], ['blackjack', 'Blackjack'], ['mq9', 'MQ-9'], ['vip', 'VIP'],
-].map(([value, name]) => ({ value, name }));
+const programs = Object.entries(programNames).map(([value, name]) => ({ value, name }));
 
 const opaque = () => 'instructor:' + randomUUID();
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -149,6 +146,11 @@ async function decision(event, fields, record) {
     if (usable(result?.message, 1800) && Object.keys(result).length === 1) return new EmbedBuilder()
       .setTitle('Training update · ' + record.pilot).setDescription(safe(result.message));
   } catch (error) {
+    // A confirmation transmits only an opaque key. Match its denial to the private
+    // selection here, without adding any new fields to the signed request.
+    if (error instanceof managed.SpecialtyDenied && error.program !== record.program) {
+      throw new TrainingError('Crew Center did not authorize this decision. Reopen /training manage to check the rating.');
+    }
     if (!(error instanceof managed.UncertainReview)) throw error;
   }
   return null;

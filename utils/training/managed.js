@@ -2,7 +2,7 @@ const { trainingHeaders } = require('./headers');
 const fetch = require('node-fetch');
 const { TrainingError, OUTCOMES, snowflake, code, text, pilotNumber } = require('./validation');
 const { vipAdmissionRequired } = require('./enrollmentAdmission');
-const { instructorProgram } = require('./programPolicy');
+const { instructorProgram, programNames } = require('./programPolicy');
 
 const unavailable = 'Crew Center could not confirm this training action. Check the current enrollment or request before retrying.';
 const uncertainConfirmation = 'No clear receipt came back. Check the current review or enrollment in Training Center. Do not sign off again.';
@@ -27,7 +27,35 @@ function trackReview(origin, changed = false) {
     'Check the track, then use `/training confirm` with your own new private code. This request made no enrollment change.';
 }
 
-function refusal(operation, status, problem, origin) {
+// A denial is rendered from local labels only. Never echo a backend title, trainee or review token.
+function specialtyDenial(action, program) {
+  if (!instructorProgram(program)) return null;
+  const name = programNames[program];
+  const article = program === 'mq9' ? 'an ' : 'a ';
+  const choices = {
+    review: 'review ' + name, evaluate: 'evaluate ' + name, enroll: 'enroll pilots in ' + name,
+    qualify: 'approve ' + article + name + ' qualification', assign: 'assign ' + name + ' lessons', teach: 'teach ' + name,
+  };
+  if (!Object.hasOwn(choices, action)) return null;
+  return 'You’re not authorized to ' + choices[action] + '. Ask ' + article + name + ' instructor or Command for help.';
+}
+
+class SpecialtyDenied extends TrainingError {
+  constructor(message, program) {
+    super(message);
+    this.program = program;
+  }
+}
+
+function refusal(operation, status, problem, origin, data) {
+  if (status === 403 && problem?.code === 'TRAINING_COMMAND_DENIED' && typeof problem.type === 'string' &&
+      ['instructor', 'enrollment', 'challenge', 'program'].includes(operation)) {
+    const match = /^urn:vuscg:problem:training-instructor-scope:([a-z]+):([a-z0-9]+)$/.exec(problem.type);
+    if (match && (!data.program || data.program === match[2])) {
+      const denial = specialtyDenial(match[1], match[2]);
+      if (denial) throw new SpecialtyDenied(denial, match[2]);
+    }
+  }
   if (operation === 'request') {
     if (status === 409) return 'You may already have a pending request. Check Your training requests in Training Center.';
     if (status === 403 || status === 422) {
@@ -76,15 +104,16 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     return null;
   }
   return async (operation, data) => {
-    if ((!['program', 'enrollment', 'challenge', 'progress'].includes(operation) &&
+    if ((!['program', 'enrollment', 'challenge', 'progress', 'teaching'].includes(operation) &&
         !(['instructor', 'request'].includes(operation) && instructorEnabled()) &&
         !(operation === 'award' && managedAwardsEnabled())) || data.guildId !== guild) {
       throw new TrainingError(rejected);
     }
     // Request a read-only projection on the existing signed program route.
     const progress = operation === 'progress';
-    const body = JSON.stringify(progress ? { ...data, projection: 'progress' } : data);
-    const path = '/api/oc/v1/service/training/' + (progress ? 'program' : operation);
+    const projection = progress || operation === 'teaching';
+    const body = JSON.stringify(projection ? { ...data, projection: operation } : data);
+    const path = '/api/oc/v1/service/training/' + (projection ? 'program' : operation);
     const lookup = operation === 'instructor' && data.action === 'lookup';
     try {
       const response = await fetchImpl(new URL(path, root), {
@@ -98,7 +127,7 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
         if (operation === 'instructor' && data.requestId && response.status === 409) {
           throw new TrainingError('This request changed. Reopen /training requests to review the current list.');
         }
-        throw new TrainingError(refusal(operation, response.status, problem, root.origin));
+        throw new TrainingError(refusal(operation, response.status, problem, root.origin, data));
       }
       if (operation === 'request' && response.status === 429) throw new TrainingError(pilotUnknown);
       if (!response.ok) throw new Error();
@@ -185,15 +214,23 @@ function configuredBridge() {
   return bridge;
 }
 
-async function freshRoleProof(interaction) {
+async function freshMember(interaction) {
   if (!interaction.inGuild() || interaction.guildId !== process.env.GUILD_ID) throw new TrainingError(rejected);
   const guildId = snowflake(interaction.guildId);
   const discordUserId = snowflake(interaction.user.id);
   const member = await interaction.guild.members.fetch({ user: discordUserId, force: true }).catch(() => null);
   if (!member || member.id !== discordUserId || member.guild?.id !== guildId) throw new TrainingError(rejected);
+  return { member, guildId, discordUserId };
+}
+
+function roleProof({ member, guildId, discordUserId }) {
   const roleIds = Array.from(member.roles.cache.keys()).filter(id => id !== guildId).map(snowflake).sort();
   if (roleIds.length > 100) throw new TrainingError(rejected);
   return { guildId, discordUserId, roleIds };
+}
+
+async function freshRoleProof(interaction) {
+  return roleProof(await freshMember(interaction));
 }
 
 async function findManagedPilot(db, value) {
@@ -263,6 +300,7 @@ async function confirmChallenge(interaction, value, bridge = configuredBridge())
   return result;
 }
 
-module.exports = { enabled, createManagedBridge, freshRoleProof, findManagedPilot, enrollmentRoute, requireEntryReview,
+module.exports = { enabled, specialtyDenial, SpecialtyDenied, createManagedBridge, freshMember, roleProof, freshRoleProof,
+  findManagedPilot, enrollmentRoute, requireEntryReview,
   changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, recordingReviewLink, PreviewUnavailable, UncertainReview,
   managedAwardsEnabled, configuredBridge, pilotRequest };

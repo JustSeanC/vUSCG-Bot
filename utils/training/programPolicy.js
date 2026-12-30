@@ -1,3 +1,7 @@
+const programNames = Object.freeze({
+  rw: 'Rotary Wing', fw: 'Fixed Wing', 'stage-zero': 'Stage Zero',
+  dlq: 'DLQ', hitron: 'HITRON', blackjack: 'Blackjack', mq9: 'MQ-9', vip: 'VIP',
+});
 const flightTracks = ['rw', 'fw'];
 const specialties = ['dlq', 'hitron', 'blackjack', 'mq9', 'vip'];
 const approvedPrograms = [...flightTracks, ...specialties];
@@ -34,6 +38,6 @@ function enrollmentStatus(row) {
 const statusLabels = { active: 'Active', paused: 'Paused', completed: 'Completed', not_enrolled: 'Not Enrolled' };
 
 module.exports = {
-  isTrack, instructorProgram, qualificationForProgram, programForQualification, mappedProgram, matchesQualification, unscopedQualification,
+  instructorPrograms: Object.freeze(approvedPrograms), programNames, isTrack, instructorProgram, qualificationForProgram, programForQualification, mappedProgram, matchesQualification, unscopedQualification,
   enrollmentStatus, statusLabels,
 };

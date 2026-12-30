@@ -1,5 +1,6 @@
 const { EmbedBuilder } = require('discord.js');
 const service = require('./service');
+const { requireSpecialty } = require('./legacyScope');
 const { createPirepBridge } = require('../pirepBridge');
 const { signoffReview } = require('../pirepReview');
 const { commitEvaluation } = require('./operations');
@@ -23,12 +24,14 @@ async function staffActor({ interaction, db, roles }, action, original) {
   if (!canUse(action, true, has, roles)) {
     throw new TrainingError('Your training staff permissions could not be confirmed.');
   }
+  const role = has(roles.COMMAND_STAFF_ROLE_ID) ? 'command_staff' : 'instructor_pilot';
+  if (action === 'pilot') await requireSpecialty({ interaction, roles }, 'review', null, role);
   const pilot = await service.linkedPilot(db, interaction);
   if (original && (String(pilot.id) !== String(original.id) || String(pilot.pilot_id) !== String(original.pilot_id ?? original.pilotId))) {
     throw new TrainingError('Your linked pilot account changed. Run the command again.');
   }
   return { id: String(pilot.id), discordId: interaction.user.id, pilotId: String(pilot.pilot_id),
-    role: has(roles.COMMAND_STAFF_ROLE_ID) ? 'command_staff' : 'instructor_pilot' };
+    role };
 }
 
 async function confirmedActor(ctx, action, summary, original, label) {
@@ -59,6 +62,7 @@ async function persistSignoff(ctx, actor, input) {
   const { db, interaction } = ctx;
   const { pilot, lesson, data } = input;
   const current = await prepareSignoff(ctx, input, input.review);
+  await requireSpecialty(ctx, 'evaluate', data.programId, actor.role);
   const saved = await commitEvaluation(db, actor, interaction.id, current);
   const content = saved.created ? `Saved training record \`${saved.recordId}\`.`
     : `This interaction already saved \`${saved.recordId}\`${saved.voided ? ' (now voided)' : ''}.`;

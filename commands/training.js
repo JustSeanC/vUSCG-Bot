@@ -1,3 +1,4 @@
+const { requireSpecialty } = require('../utils/training/legacyScope');
 const { acknowledge, logFailure } = require('../utils/interactionResponses');
 const { MessageFlags, EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 const service = require('../utils/training/service');
@@ -147,6 +148,7 @@ async function sendInstruction(ctx, staffPilot, pilotId, action) {
   const actor = await confirmedActor(ctx, reviewAction, summary, staffPilot);
   if (!actor) return;
 
+  await requireSpecialty(ctx, isEnrollment ? 'enroll' : 'teach', programId, actor.role);
   const event = await commitInstruction(db, actor, {
     source, pilot, traineeDiscordId,
     programId, categoryId: group.category_id, active, repeat, note, interactionId: interaction.id, guildId: interaction.guildId,
@@ -331,6 +333,14 @@ async function execute(ctx) {
       if (route !== 'legacy') return await managedEnrollment(ctx, pilotId, action, program, route);
       if (action === 'reopen') throw new TrainingError('Use Reopen Training in /pilot manage for this unmanaged program.');
       if (!canUse(action, pilotId != null, hasRole, roles)) throw new TrainingError('You do not have permission to use that training command.');
+    }
+    if (['pause', 'void', 'duration'].includes(action)) {
+      await requireSpecialty(ctx, 'review', null, 'command_staff');
+    } else if (['record', 'enroll'].includes(action)) {
+      await requireSpecialty(ctx, action === 'record' ? 'evaluate' : 'enroll', code(interaction.options.getString('track'), 'program'));
+    } else if (['roster', 'stats', 'instructors', 'delivery', 'materials', 'pilot'].includes(action)
+        || (action === 'history' && pilotId != null)) {
+      await requireSpecialty(ctx, 'review');
     }
     if (['roster', 'stats', 'instructors'].includes(action)) return await showDashboard(ctx, action);
     if (action === 'delivery') {

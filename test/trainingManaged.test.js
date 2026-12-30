@@ -61,6 +61,50 @@ test('training bridge signs an exact command path, body, timestamp and nonce for
   await assert.rejects(() => bridge('program', { guildId: actorId }), /authorize/);
 });
 
+test('only a specific, matching instructor refusal can explain a rating restriction', async () => {
+  const bridge = (type, status = 403, code = 'TRAINING_COMMAND_DENIED') => createManagedBridge({
+    origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64), guild: guildId,
+    fetchImpl: async () => ({ ok: false, status, json: async () => ({ code, type, detail: 'private text @everyone' }) }),
+  });
+  const prefix = 'urn:vuscg:problem:training-instructor-scope:';
+  const data = { guildId, program: 'fw' };
+  for (const [action, phrase] of Object.entries({
+    evaluate: 'evaluate Fixed Wing', review: 'review Fixed Wing', teach: 'teach Fixed Wing',
+    qualify: 'approve a Fixed Wing qualification', assign: 'assign Fixed Wing lessons', enroll: 'enroll pilots in Fixed Wing',
+  })) {
+    await assert.rejects(() => bridge(prefix + action + ':fw')('challenge', { guildId }),
+      error => error.message === 'You’re not authorized to ' + phrase + '. Ask a Fixed Wing instructor or Command for help.');
+  }
+  for (const args of [['evaluate:rw'], ['evaluate:stage-zero'], ['evaluate:fw '], ['evaluate:fw:other'],
+    ['evaluate:fw\n'], ['evaluate:FW'], ['evaluate:fw', 401], ['evaluate:fw', 403, 'OTHER'],
+    ['evaluate:fw', 500], ['__proto__:fw'], ['constructor:fw'], ['review:__proto__'], ['evaluate:@everyone']]) {
+    await assert.rejects(() => bridge(prefix + args[0], ...args.slice(1))('enrollment', data),
+      error => !/Fixed Wing|Rotary Wing|private|@everyone|Stage Zero|__proto__/.test(error.message));
+  }
+  await assert.rejects(() => bridge(prefix + 'evaluate:fw')('request', data), /authorize|available/);
+  await assert.rejects(() => bridge(prefix + 'evaluate:fw')('progress', data), /did not authorize/);
+});
+
+test('teaching scope uses a fresh signed actor-only program request, separate from enrollment routing', async t => {
+  const { value } = interaction(t);
+  const secret = 'c'.repeat(64);
+  let calls = 0;
+  const bridge = createManagedBridge({ origin: 'https://crew.fixture.invalid', guild: guildId, secret,
+    fetchImpl: async (url, opts) => {
+      calls++;
+      assert.equal(url.pathname, '/api/oc/v1/service/training/program');
+      assert.deepEqual(JSON.parse(opts.body), { guildId, discordUserId: actorId, roleIds: [instructorRole, chiefRole], projection: 'teaching' });
+      assert.equal(opts.redirect, 'error');
+      assert.equal(opts.headers['X-OC-Training-Signature'], createHmac('sha256', secret)
+        .update(['POST', url.pathname, opts.headers['X-OC-Training-Timestamp'], opts.headers['X-OC-Training-Nonce'], opts.body].join('\n'))
+        .digest('hex'));
+      return { ok: true, json: async () => ({ teaching: ['dlq', 'rw'] }) };
+    } });
+  const proof = await require('../utils/training/managed').freshRoleProof(value);
+  assert.deepEqual(await bridge('teaching', proof), { teaching: ['dlq', 'rw'] });
+  assert.equal(calls, 1);
+});
+
 test('the signed bridge explains a verified VIP prerequisite denial and keeps other denials generic', async () => {
   const prerequisite = 'urn:vuscg:problem:training-prerequisite';
   const bridge = problem => createManagedBridge({
