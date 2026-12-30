@@ -5,6 +5,7 @@ const { Collection, ChannelType, MessageFlags, PermissionsBitField, PermissionFl
 const registration = require('../utils/registration/bridge');
 const { registrationCard } = require('../utils/registration/card');
 const { processJob, poll, startRegistration } = require('../utils/registration/worker');
+const { stageZeroAccess } = require('../utils/registration/access');
 const { welcome } = require('../utils/registration/onboarding');
 const { dispatcher } = require('../utils/dispatchInteraction');
 const training = require('../utils/training/operationsDiscord');
@@ -102,7 +103,7 @@ function setup(t) {
     execute: async (sql, args) => {
       assert.match(sql, /^SELECT/);
       if (sql.includes('FROM discord_links')) return [[{ discord_id: args[0] === '1100' ? actor : trainee }]];
-      if (sql.includes('FROM users')) return [[{ id: '12', name: pilot.name, pilot_id: '1250', rank_id: 12, state: 1 }]];
+      if (sql.includes('FROM users')) return [[{ id: '12', name: pilot.name, pilot_id: '1250', rank_id: 12, state: 1, verified: 1 }]];
       if (sql.includes('FROM vuscg_training_programs')) return [[]];
       throw new Error('Unexpected lookup');
     },
@@ -495,6 +496,28 @@ test('private thread, verified members and welcome reconcile safely on reuse, pr
   assert.deepEqual(await processJob(ctx, claim), { outcome: 'retry' });
   ctx.people.get(actor).roles.cache.delete(role);
   assert.deepEqual(await processJob(ctx, { ...job, step: 'stageZero', stageZero: true }), { outcome: 'retry' });
+});
+
+test('delayed registration Stage Zero requires both native accounts to remain active, unique and verified', async t => {
+  const ctx = roomContext(t);
+  for (const id of [trainee, actor, lead]) ctx.users.set(id, { id });
+  const event = { guild_id: guildId, channel_id: thread, owner_id: job.userId, public_pilot_id: job.pilotId,
+    trainee_discord_id: trainee, actor_pilot_id: job.actorPilotId, actor_discord_id: actor };
+  const traineeAccount = { id: job.userId, state: 1, verified: 1, rank_id: 12 };
+  const reviewerAccount = { id: '25', state: 1, verified: 1, rank_id: 15 };
+  const accounts = new Map([[job.pilotId, [traineeAccount]], [job.actorPilotId, [reviewerAccount]]]);
+  const execute = ctx.db.execute;
+  ctx.db.execute = async (sql, args) => sql.includes('FROM users') ? [accounts.get(args[0])] : execute(sql, args);
+  const check = () => stageZeroAccess(ctx.db, ctx.guild, event, ctx.privateThread);
+  await check();
+  for (const [pilotId, [account]] of accounts) {
+    for (const rows of [[{ ...account, verified: 0 }], [{ ...account, state: 0 }], [], [account, account]]) {
+      accounts.set(pilotId, rows);
+      await assert.rejects(check());
+    }
+    accounts.set(pilotId, [account]);
+    await check();
+  }
 });
 
 test('Stage Zero uses the existing keyed instruction and waits for actual delivery, never grants enrollment or qualifications', async t => {

@@ -10,10 +10,10 @@ const { snowflake } = require('../utils/training/validation');
 
 // Check a member with the single designated role plus @everyone, including
 // channel overrides. Never assume that the pilot also holds unrelated roles.
-function canRead(room, role) {
+function canRead(room, role, ...extra) {
   if (!role) return false;
   const permissions = new PermissionsBitField([room.guild.roles.everyone.permissions, role.permissions]);
-  return room.rolePermissions({ id: role.id, permissions }, true).has([P.ViewChannel, P.ReadMessageHistory]);
+  return room.rolePermissions({ id: role.id, permissions }, true).has([P.ViewChannel, P.ReadMessageHistory, ...extra]);
 }
 
 function checkApproval(approved, bridge, env) {
@@ -86,6 +86,8 @@ async function checkRegistrationAccess(client, env, approved) {
         !parent.permissionsFor(instructor)?.has(P.ViewChannel) ||
         !(parent.permissionsFor(instructor).has(P.ManageThreads) || lead.roles.cache.has(instructorId))) throw Error();
 
+    step = 'Cadet replies in the private training thread';
+    if (!canRead(parent, roles.get(cadet), P.SendMessagesInThreads)) throw Error();
     step = 'private thread creation and Stage Zero delivery';
     if (env.TRAINING_INSTRUCTION_DELIVERY_ENABLED === 'false' ||
         !parent.permissionsFor(me)?.has([P.ViewChannel, P.CreatePrivateThreads, P.ManageThreads, P.ReadMessageHistory,

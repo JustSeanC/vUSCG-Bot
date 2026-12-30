@@ -8,7 +8,7 @@ test('activation and hourly rank sync agree on the Ensign nickname and preserve 
     step: 'nickname', pilotId: '2000', name: 'Example Pilot', userId: '12', discordId: '990000000000000001',
     actorPilotId: '1100', actorDiscordId: '990000000000000002', activatedAt: '2026-01-01T00:00:00Z',
   };
-  const pilot = { id: job.userId, pilot_id: job.pilotId, name: job.name, rank_id: 12, state: 1 };
+  const pilot = { id: job.userId, pilot_id: job.pilotId, name: job.name, rank_id: 12, state: 1, verified: 1 };
   const cache = new Map();
   const guild = { id: '990000000000000003', members: { cache, fetch: async ({ user } = {}) => cache.get(user) } };
   const bridge = { commandRole: '990000000000000004' };

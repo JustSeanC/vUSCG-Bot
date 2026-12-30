@@ -13,11 +13,16 @@ async function memberFor(guild, discordId) {
   return member;
 }
 
+async function activeAccount(db, pilotId) {
+  const [rows] = await db.execute(`SELECT CAST(id AS CHAR) AS id, state, rank_id, email_verified_at IS NOT NULL AS verified
+    FROM users WHERE pilot_id=? AND deleted_at IS NULL LIMIT 2`, [pilotId]);
+  if (rows.length !== 1 || Number(rows[0].state) !== 1 || Number(rows[0].verified) !== 1) throw new Error();
+  return rows[0];
+}
+
 async function applicant(db, guild, job) {
-  const [rows] = await db.execute('SELECT CAST(id AS CHAR) AS id, state, rank_id FROM users WHERE pilot_id=? AND deleted_at IS NULL LIMIT 2',
-    [job.pilotId]);
-  const [row] = rows;
-  if (rows.length !== 1 || row.id !== job.userId || Number(row.state) !== 1 || Number(row.rank_id) !== entryRank ||
+  const row = await activeAccount(db, job.pilotId);
+  if (row.id !== job.userId || Number(row.rank_id) !== entryRank ||
       !job.discordId || await linkedDiscordForPilot(db, job.pilotId) !== job.discordId) throw new Error();
   return memberFor(guild, job.discordId);
 }
@@ -58,6 +63,8 @@ async function stageZeroAccess(db, guild, event, thread) {
   const job = { step: 'stageZero', userId: event.owner_id, pilotId: String(event.public_pilot_id),
     discordId: event.trainee_discord_id, actorPilotId: String(event.actor_pilot_id), actorDiscordId: event.actor_discord_id };
   const actor = await reviewer(db, guild, bridge, job);
+  // A training retry can run without a fresh registration lease from Crew Center.
+  await activeAccount(db, job.actorPilotId);
   await applicant(db, guild, job);
   await trainingAccess(guild, bridge, job, thread, actor);
 }

@@ -24,7 +24,7 @@ function setup(t) {
   t.after(() => client.destroy());
   const roles = [
     role(guild, 0, P.ViewChannel | P.ReadMessageHistory), role(staff, 4), role(instructor, 3, P.ViewChannel),
-    role(cadet, 2), role(guest, 1), role(other, 5),
+    role(cadet, 2, P.SendMessagesInThreads), role(guest, 1), role(other, 5),
     role(botRole, 9, P.ManageNicknames | P.ManageRoles | P.CreatePrivateThreads | P.ManageThreads |
       P.SendMessagesInThreads | P.EmbedLinks | P.AttachFiles | P.SendMessages),
   ];
@@ -66,6 +66,17 @@ test('disabled registration checks the approved readers and training dependencie
   assert.deepEqual(await h.run(), { registrationEnabled: false, audienceVerified: true });
   assert.equal(new Set(h.gets).size, h.routes.size);
   assert.deepEqual(await h.run({ OC_REGISTRATION_ENABLED: 'true' }), { registrationEnabled: true, audienceVerified: true });
+});
+
+test('a new cadet can reply in the private thread without permission to post in its parent', async t => {
+  const h = setup(t);
+  h.roles.find(r => r.id === cadet).permissions = '0';
+  assert.match((await h.run()).unverified, /Cadet replies/);
+  h.training.permission_overwrites.push(grant(cadet, P.SendMessagesInThreads, P.SendMessages));
+  assert.equal((await h.run()).unverified, undefined);
+  h.roles.find(r => r.id === cadet).permissions = String(P.SendMessagesInThreads);
+  h.training.permission_overwrites.splice(0, 1, grant(cadet, 0n, P.SendMessagesInThreads));
+  assert.match((await h.run()).unverified, /Cadet replies/);
 });
 
 test('stop before Discord when service settings, an independent audience or either training dependency is missing or inconsistent', async t => {

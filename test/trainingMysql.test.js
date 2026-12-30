@@ -788,7 +788,7 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     await db.query(sql);
     await db.query(sql);
     await db.query(`
-      ALTER TABLE users ADD state INT NOT NULL DEFAULT 1;
+      ALTER TABLE users ADD state INT NOT NULL DEFAULT 1, ADD email_verified_at DATETIME NULL;
       INSERT INTO users (id,pilot_id,name,flight_time) VALUES
         (87,3387,'Example Trainee',0), (88,3388,'Stage Zero Pilot',0);
       INSERT INTO discord_links VALUES ('130000000000003387',3387);
@@ -987,6 +987,7 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
       }
     });
     await db.query("INSERT INTO users (id,pilot_id,name,flight_time) VALUES (89,3389,'Late Instruction',0)");
+    await db.execute('UPDATE users SET email_verified_at=UTC_TIMESTAMP() WHERE id IN (50,89)');
     await db.execute('INSERT INTO discord_links (discord_id,pilot_id) VALUES (?,3389)', [recipient]);
     const target = createThread({ name: 'Training Case for C3389', type: ChannelType.PrivateThread });
     const participants = new Collection([recipient, reviewer, lead].map(id => [id, { id }]));
@@ -1022,6 +1023,13 @@ test(`Training against disposable MySQL ${version ?? ''}`.trim(), { skip: !port 
     participants.set(outsider, { id: outsider });
     assert.equal((await tick()).state, 'retry');
     participants.delete(outsider);
+    // Discord membership and links survive both changes. The training worker retries independently.
+    await db.execute('UPDATE users SET email_verified_at=NULL WHERE id=89');
+    assert.equal((await tick()).state, 'retry');
+    await db.execute('UPDATE users SET email_verified_at=UTC_TIMESTAMP() WHERE id=89');
+    await db.execute('UPDATE users SET state=0 WHERE id=50');
+    assert.equal((await tick()).state, 'retry');
+    await db.execute('UPDATE users SET state=1 WHERE id=50');
     assert.equal(sends, beforeRetry);
     assert.equal((await tick()).state, 'complete');
     assert.deepEqual(await claim(), { outcome: 'sent' });
