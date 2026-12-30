@@ -166,7 +166,11 @@ function failure(code) {
   return Object.assign(new Error(code), { noticeFailure: code });
 }
 
+// A failed destination read before a POST is retryable. A lost POST reply is not.
+class FollowUpReadFailure extends Error {}
+
 function classify(error, sending) {
+  if (error instanceof FollowUpReadFailure) return classify(error.cause, false);
   if (error.noticeFailure) return { status: 'failed', failure: error.noticeFailure };
   const status = Number(error.status ?? error.statusCode);
   const code = Number(error.code);
@@ -532,7 +536,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
         (verifyWrite && !permissions.has([Permissions.SendMessages, Permissions.EmbedLinks]))) throw failure('permission_changed');
     return room;
   }
-  async function publicTarget(job, verifyWrite = true) {
+  async function publicTarget(job, verifyWrite = true, currentMember = null) {
     if (!['post', 'forum'].includes(job.target?.method) || job.pilot != null) throw failure('invalid_message');
     let parent, item;
     try {
@@ -557,11 +561,50 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
     if (!kind || (job.forumThread ? parent.type !== ChannelType.GuildForum || item.parentId !== parent.id || kind !== 'thread' :
         (job.target.method === 'forum') !== (kind === 'forum'))) throw failure('destination_missing');
     if (job.audience === 'beta' && !restricted(item)) throw failure('permission_changed');
-    const permissions = item.permissionsFor(await member());
+    const permissions = item.permissionsFor(currentMember ?? await member());
     const need = item.isThread() ? Permissions.SendMessagesInThreads : Permissions.SendMessages;
     if (!permissions?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory]) ||
         (verifyWrite && (!permissions.has([need, Permissions.EmbedLinks]) || item.locked))) throw failure('permission_changed');
+    // Sending to an archived Discord thread may reopen it. Never treat a closed
+    // topic as missing, and keep read-only reconciliation available.
+    if (verifyWrite && item.isThread() && job.operation === undefined &&
+        ((job.forumThread && item.type !== ChannelType.PublicThread) || item.archived !== false || item.locked !== false)) {
+      throw failure('forum_inaccessible');
+    }
     return item;
+  }
+  async function checkMessageAccess(job, room, payload) {
+    const followUp = ['public', 'beta'].includes(job.audience) && room.isThread();
+    try {
+      let current;
+      if (followUp) {
+        [current] = await Promise.all([guild.members.fetchMe({ force: true }), guild.roles.fetch()]);
+        if (current?.id !== client.user.id) throw failure('permission_changed');
+      }
+      const references = new Set([...JSON.stringify(payload.embeds).matchAll(/<#([1-9][0-9]{15,19})>/g)].map(match => match[1]));
+      if (references.size > 2) throw failure('invalid_message');
+      for (const id of references) {
+        const reference = await channel(id);
+        if (!reference.permissionsFor(current ?? await member())?.has(Permissions.ViewChannel) ||
+            (job.audience === 'beta' && !restricted(reference))) throw failure('permission_changed');
+      }
+      for (const id of payload.allowed_mentions.roles) {
+        const role = await guild.roles.fetch(id, { force: true });
+        const own = job.audience === 'staff' ? await guild.members.fetchMe({ force: true }) : current ?? await member();
+        if (!role || role.managed || id === guild.id || (!role.mentionable && !room.permissionsFor(own)?.has(Permissions.MentionEveryone))) {
+          throw failure('permission_changed');
+        }
+      }
+      // The permit and mention checks can take time. Recheck the exact thread
+      // and its write permissions last, after any other Discord reads.
+      if (followUp) {
+        const latest = await publicTarget(job, true, current);
+        if (latest.id !== room.id || !latest.isThread()) throw failure('destination_missing');
+      }
+    } catch (cause) {
+      if (followUp) throw new FollowUpReadFailure('Thread follow-up not sent', { cause });
+      throw cause;
+    }
   }
   // A failed lookup is not proof of a deleted thread. Only classify Unknown Channel
   // at the specific read which failed, after validating the approved parent.
@@ -575,7 +618,10 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
       const access = room => {
         const perms = room.permissionsFor(own);
         if (!perms?.has(Permissions.ViewChannel)) return 'access_denied';
-        if (room.isThread() && (room.locked || room.archived)) return 'thread_closed';
+        if (room.isThread()) {
+          if (room.locked || room.archived) return 'thread_closed';
+          if (room.locked !== false || room.archived !== false) return 'check_unavailable';
+        }
         const write = room.isThread() ? Permissions.SendMessagesInThreads : Permissions.SendMessages;
         return perms.has([Permissions.ReadMessageHistory, write, Permissions.EmbedLinks]) ? 'available' : 'permission_missing';
       };
@@ -839,22 +885,7 @@ function createDiscordNotices(client, db, guild, { trainingParent, ferryPins, fe
         throw failure('invalid_message');
       }
       if (payload.allowed_mentions.users.some(id => id !== destination.recipient)) throw failure('recipient_unlinked');
-      if (scope(room)) {
-        const references = new Set([...JSON.stringify(payload.embeds).matchAll(/<#([1-9][0-9]{15,19})>/g)].map(match => match[1]));
-        if (references.size > 2) throw failure('invalid_message');
-        for (const id of references) {
-          const reference = await channel(id);
-          if (!reference.permissionsFor(await member())?.has(Permissions.ViewChannel) ||
-              (job.audience === 'beta' && !restricted(reference))) throw failure('permission_changed');
-        }
-        for (const id of payload.allowed_mentions.roles) {
-          const role = await guild.roles.fetch(id, { force: true });
-          const own = job.audience === 'staff' ? await guild.members.fetchMe({ force: true }) : await member();
-          if (!role || role.managed || id === guild.id || (!role.mentionable && !room.permissionsFor(own)?.has(Permissions.MentionEveryone))) {
-            throw failure('permission_changed');
-          }
-        }
-      }
+      if (scope(room)) await checkMessageAccess(job, room, payload);
       if (job.target.method === 'forum' && !job.forumThread) {
         const forum = job.replacement ? await replacementForum(job) : room;
         if (permit.tag && !forum.availableTags?.some(tag => tag.id === permit.tag)) throw failure('forum_inaccessible');

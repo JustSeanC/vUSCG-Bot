@@ -94,6 +94,13 @@ through the signed `check-result` path. Ordinary sends keep `begin` and `settle`
 | `check_unavailable` | Try the check again. The bot could not confirm the destination. |
 | `thread_missing` | Review whether the event still needs a replacement. Closing the issue in Crew Center sends nothing. |
 
+Before sending to a thread or an existing forum topic, Pickles checks the
+approved destination, current bot permissions and open state again.
+An archived or locked topic stays closed. **Check destination** can explain
+the hold. Read-only lookup can still confirm an earlier message in that topic.
+A failed read before sending cannot produce a second post. A lost write reply
+still requires reconciliation before any retry.
+
 Only a separate authorized `replacement: true` lease may create a replacement.
 It carries the original `missingThread`, a null `forumThread`, and the same
 approved public forum and optional tag. The event kind must be `event-published`,

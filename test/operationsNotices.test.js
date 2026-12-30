@@ -78,10 +78,11 @@ test('forum creation and existing post send use bounded permissions and reject u
   const forbidden = { has: () => false };
   const forum = { id: forumId, guildId, type: ChannelType.GuildForum, name: 'Mission briefings', availableTags: [],
     isThread: () => false, permissionsFor: role => role.everyone ? forbidden : allowed };
-  const thread = { id: threadId, guildId, type: ChannelType.PublicThread, parentId: forumId, name: 'Briefing', parent: forum,
+  const thread = { id: threadId, guildId, type: ChannelType.PublicThread, parentId: forumId, name: 'Briefing', parent: forum, archived: false, locked: false,
     isThread: () => true, permissionsFor: forum.permissionsFor };
   const locations = new Collection([[forumId, forum], [threadId, thread]]);
-  const guild = { id: guildId, members: { me: {} }, roles: { everyone: { everyone: true } },
+  const guild = { id: guildId, members: { me: {}, fetchMe: async () => ({ id: botId }) },
+    roles: { everyone: { everyone: true }, fetch: async () => {} },
     channels: { fetch: async id => locations.get(id) } };
   const calls = [];
   const rest = { post: async (url, input) => {

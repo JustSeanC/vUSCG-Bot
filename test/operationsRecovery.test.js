@@ -32,7 +32,7 @@ function fixture() {
       fetchArchived: async () => ({ threads: new Map() }),
     },
   };
-  state.child = { ...room(old, ChannelType.PublicThread), parentId: forum };
+  state.child = { ...room(old, ChannelType.PublicThread), parentId: forum, archived: false, locked: false };
   state.text = room(other, ChannelType.GuildText);
   const guild = {
     id: guildId, members: { me: { id: bot }, fetchMe: async options => {
@@ -40,17 +40,25 @@ function fixture() {
       if (state.memberError) throw state.memberError;
       return { id: bot };
     } },
-    roles: { fetch: async () => [] },
+    roles: { fetch: async id => {
+      if (id === other && state.lookupError) throw state.lookupError;
+      return id === undefined ? [] : { id, managed: false, mentionable: true };
+    } },
     channels: { fetch: async (id, options) => {
       assert.equal(options.force, true);
       state.reads.push(id);
       if (id === forum && state.parentError) throw state.parentError;
       if (id === old && state.childError) throw state.childError;
+      if (id === other && state.lookupError) throw state.lookupError;
       return id === old ? state.child : id === forum ? state.forum : state.text;
     } },
   };
   const rest = { post: async (path, { body }) => {
     state.posts.push({ path, body });
+    if (path.endsWith('/messages')) {
+      if (state.lostSend) throw Error('Response lost');
+      return { id: post, channel_id: old };
+    }
     const message = { ...body.message, id: post, author: { id: bot }, channel_id: fresh, channelId: fresh };
     state.registry.set(fresh, { ...room(fresh, ChannelType.PublicThread), ownerId: bot, parentId: forum,
       fetchStarterMessage: async () => message });
@@ -215,6 +223,111 @@ test('ordinary public follow-ups distinguish a missing topic from missing forum,
   const beta = fixture();
   beta.childError = gone;
   assert.equal((await beta.run({ ...followUp, audience: 'beta' })).failure, 'destination_missing');
+});
+
+test('ordinary forum follow-ups never reopen a closed topic, even if closure races begin', async () => {
+  const job = { ...base, forumThread: old };
+  for (const flag of ['archived', 'locked']) {
+    for (const when of ['before', 'during']) {
+      const s = fixture();
+      const close = () => { s.child[flag] = true; };
+      if (when === 'before') close();
+      else s.onBegin = close;
+      const result = await s.run(job);
+      assert.equal(s.posts.length, 0, flag + ' ' + when);
+      assert.equal(result.status, 'failed');
+      assert.equal(result.failure, flag === 'archived' ? 'forum_inaccessible' : 'permission_changed');
+      assert.deepEqual(s.calls.map(call => call.operation), when === 'before' ? ['settle'] : ['begin', 'settle']);
+      assert.equal((await s.run(check)).failure, 'thread_closed');
+      s.child[flag] = false;
+      s.onBegin = undefined;
+      assert.equal((await s.run(check)).failure, 'available');
+      assert.equal(s.posts.length, 0);
+      assert.equal((await s.run(job)).status, 'delivered');
+      assert.deepEqual(s.posts.map(p => p.path), ['/channels/' + old + '/messages']);
+    }
+  }
+});
+
+test('a public follow-up checks current membership, access and the exact topic again after begin', async () => {
+  for (const [change, failure] of [
+    [s => { s.child.denied.push(P.SendMessagesInThreads); }, 'permission_changed'],
+    [s => { s.child.archived = null; }, 'forum_inaccessible'],
+    [s => { s.child.parentId = other; }, 'destination_missing'],
+    [s => { s.child.type = ChannelType.PrivateThread; }, 'destination_missing'],
+    [s => { s.memberError = { status: 403 }; }, 'permission_changed'],
+    [s => { s.childError = gone; }, 'thread_missing'],
+    [s => { s.childError = { status: 429 }; }, 'rate_limit'],
+    [s => { s.childError = Error('Timeout'); }, 'temporary'],
+  ]) {
+    const s = fixture();
+    s.onBegin = () => change(s);
+    const result = await s.run({ ...base, forumThread: old });
+    assert.equal(s.posts.length, 0, failure);
+    assert.equal(result.failure, failure);
+    assert.deepEqual(s.calls.map(x => x.operation), ['begin', 'settle']);
+  }
+});
+
+test('a lost follow-up response remains uncertain and lookup can recover an archived original without writing', async () => {
+  const s = fixture();
+  const job = { ...base, forumThread: old };
+  s.lostSend = true;
+  assert.equal((await s.run(job)).failure, 'uncertain_send');
+  assert.equal(s.posts.length, 1);
+  s.child.archived = true;
+  s.child.messages = { fetch: async () => [{ id: post, author: { id: bot }, embeds: [permit.message.embed] }] };
+  const found = await s.run({ ...job, reconcile: true });
+  assert.equal(found.status, 'delivered');
+  assert.equal(found.message, post);
+  assert.equal(s.posts.length, 1);
+  assert.deepEqual(s.calls.map(x => x.operation), ['begin', 'settle', 'settle']);
+});
+
+test('a directly configured thread has the same close and fresh-access checks as a forum follow-up', async () => {
+  const job = { ...base, target: { method: 'post', id: old, tag: null }, forumThread: null };
+  for (const [change, expected] of [
+    [{ archived: true }, 'thread_closed'], [{ locked: true }, 'thread_closed'],
+    [{ archived: null }, 'check_unavailable'], [{ locked: undefined }, 'check_unavailable'],
+  ]) {
+    for (const when of ['before', 'during']) {
+      const s = fixture();
+      const stop = () => Object.assign(s.child, change);
+      if (when === 'before') stop();
+      else s.onBegin = stop;
+      assert.equal((await s.run(job)).status, 'failed');
+      assert.equal(s.posts.length, 0);
+      assert.deepEqual(s.calls.map(x => x.operation), when === 'before' ? ['settle'] : ['begin', 'settle']);
+      assert.equal((await s.run({ ...job, checkOnly: true })).failure, expected);
+    }
+  }
+  const open = fixture();
+  assert.equal((await open.run(job)).status, 'delivered');
+  assert.equal(open.posts.length, 1);
+  assert.equal(open.posts[0].path, '/channels/' + old + '/messages');
+});
+
+test('missing thread metadata cannot clear a forum check', async () => {
+  const s = fixture();
+  s.child.archived = null;
+  assert.equal((await s.run(check)).failure, 'check_unavailable');
+  assert.equal(s.posts.length, 0);
+});
+
+test('a follow-up lookup timeout before the write is a safe retry, never an uncertain send', async () => {
+  for (const kind of ['role', 'channel']) {
+    const s = fixture();
+    const message = kind === 'role'
+      ? { ...permit.message, content: '<@&' + other + '>', mentions: { users: [], roles: [other] } }
+      : { ...permit.message, embed: { ...permit.message.embed, description: 'Read <#' + other + '>' } };
+    s.permit = { ...permit, message };
+    s.onBegin = () => { s.lookupError = Error('Read timeout'); };
+    const result = await s.run({ ...base, forumThread: old });
+    assert.equal(s.posts.length, 0);
+    assert.equal(result.status, 'retry', kind);
+    assert.equal(result.failure, 'temporary');
+    assert.deepEqual(s.calls.map(x => x.operation), ['begin', 'settle']);
+  }
 });
 
 test('closed threads, wrong parent, private threads and missing history are never replaceable', async () => {
