@@ -1,10 +1,11 @@
 const { createHmac, randomBytes } = require('node:crypto');
 const fetch = require('node-fetch');
-const { TrainingError, snowflake, code, text, pilotNumber } = require('./validation');
+const { TrainingError, OUTCOMES, snowflake, code, text, pilotNumber } = require('./validation');
 const { vipAdmissionRequired } = require('./enrollmentAdmission');
 const { instructorProgram } = require('./programPolicy');
 
 const unavailable = 'Crew Center could not confirm this training action. Check the current enrollment or request before retrying.';
+const uncertainConfirmation = 'No clear receipt came back. Check the current review or enrollment in Training Center. Do not sign off again.';
 const rejected = 'Crew Center did not authorize this training action. Refresh the program or request and check your staff access.';
 const pilotUnknown = 'Crew Center could not confirm your request. Check Your training requests in Training Center before trying again.';
 const pilotUnavailable = 'Training requests are unavailable in Discord. Check available programs in Training Center.';
@@ -55,7 +56,8 @@ function refusal(operation, status, problem, origin) {
     if (status === 409) return 'The training record changed. Refresh Crew Center and review its current state before confirming again.';
     if (status === 422) return 'Crew Center could not use this selection. Review the program, pilot and required fields in Training Center.';
   }
-  return status === 401 || status === 403 ? rejected : unavailable;
+  if (status === 401 || status === 403) return rejected;
+  return operation === 'challenge' ? uncertainConfirmation : unavailable;
 }
 
 // A review reference only preselects a flight or ground lesson for the same signed-in instructor.
@@ -74,22 +76,24 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
     return null;
   }
   return async (operation, data) => {
-    if ((!['program', 'enrollment', 'challenge'].includes(operation) &&
+    if ((!['program', 'enrollment', 'challenge', 'progress'].includes(operation) &&
         !(['instructor', 'request'].includes(operation) && instructorEnabled()) &&
         !(operation === 'award' && managedAwardsEnabled())) || data.guildId !== guild) {
       throw new TrainingError(rejected);
     }
-    const body = JSON.stringify(data);
+    // Request a read-only projection on the existing signed program route.
+    const progress = operation === 'progress';
+    const body = JSON.stringify(progress ? { ...data, projection: 'progress' } : data);
     const timestamp = String(Math.floor(Date.now() / 1000));
     const nonce = randomBytes(16).toString('hex');
-    const path = '/api/oc/v1/service/training/' + operation;
+    const path = '/api/oc/v1/service/training/' + (progress ? 'program' : operation);
     const lookup = operation === 'instructor' && data.action === 'lookup';
     const signature = createHmac('sha256', secret).update(['POST', path, timestamp, nonce, body].join('\n')).digest('hex');
     try {
       const response = await fetchImpl(new URL(path, root), {
         method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(operation === 'award' ? 3500 : 7500),
         // Up to 50 private display names, each at most 250 Unicode characters before JSON escaping.
-        size: operation === 'instructor' && data.action === 'requests' ? 164000 : 16000,
+        size: operation === 'instructor' && data.action === 'requests' ? 164000 : progress ? 131072 : 16000,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json',
           ...(lookup && { 'X-OC-Review-Selection': '1' }),
           'X-OC-Training-Timestamp': timestamp, 'X-OC-Training-Nonce': nonce, 'X-OC-Training-Signature': signature },
@@ -114,7 +118,7 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
       if (error instanceof TrainingError) throw error;
       if (operation === 'request') throw new UncertainPilotRequest(pilotUnknown);
       if (operation === 'instructor' && ['confirm', 'enrollment'].includes(data.action)) throw new UncertainReview(unavailable);
-      throw new TrainingError(unavailable);
+      throw new TrainingError(operation === 'challenge' ? uncertainConfirmation : unavailable);
     }
   };
 }
@@ -244,8 +248,19 @@ async function confirmChallenge(interaction, value, bridge = configuredBridge())
   const code = (value ?? '').trim().toLowerCase();
   if (!challengePattern.test(code)) throw new TrainingError('Use the 12-character confirmation code shown in your Training Center.');
   const result = await bridge('challenge', { code, interactionId: snowflake(interaction.id), ...await freshRoleProof(interaction) });
-  if (result.success !== true && !['applied', 'unchanged', 'confirmed', 'assigned', 'held'].includes(result.status)) {
-    throw new TrainingError(unavailable);
+  // A lesson result and a native report decision are independent of the receipt.
+  // Display text alone (including an older server's review) cannot confirm a write.
+  if (result?.receipt !== undefined || result?.outcome !== undefined) {
+    const evaluation = result.receipt === 'evaluation_saved' && typeof result.outcome === 'string'
+      && Object.hasOwn(OUTCOMES, result.outcome) && result.expected > 0;
+    const association = result.receipt === 'association_saved' && result.outcome === null;
+    if (result.success !== true || (!evaluation && !association) || result.status !== undefined ||
+        !Number.isSafeInteger(result.expected) || result.expected < 0 || ![1, 2, 6].includes(result.nativeState)) {
+      throw new TrainingError(uncertainConfirmation);
+    }
+  } else if ((result?.success !== undefined && result.success !== true) ||
+      !['applied', 'unchanged', 'confirmed', 'assigned', 'held'].includes(result?.status)) {
+    throw new TrainingError(uncertainConfirmation);
   }
   return result;
 }

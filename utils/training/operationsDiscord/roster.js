@@ -1,4 +1,5 @@
 const dashboard = require('../dashboard');
+const managed = require('../managed');
 const { buildStats, followupLabels } = require('../dashboardDiscord');
 const operations = require('../operations');
 const { exportForm } = require('./audit');
@@ -38,7 +39,8 @@ async function browse(state, notice, refresh = false) {
   const embed = card('vUSCG Training Operations').setDescription([
     `**${n(summary.active_pilots)}** active trainees · **${n(summary.rw)}** RW · **${n(summary.fw)}** FW`,
     `**${n(summary.no_record) + n(summary.follow_up)}** enrollments need follow-up · **${n(summary.paused)}** paused · **${n(summary.completed_enrollments)}** completed`,
-    `**${n(summary.pending_review_pilots)}** trainees pending qualification review`,
+    managed.enabled() ? `**${n(summary.pending_review_pilots)}** legacy catalog review flags · Select a pilot for current curriculum progress`
+      : `**${n(summary.pending_review_pilots)}** trainees pending qualification review`,
     `**${options.filter.label}**${options.program ? ` · ${safe(options.program.name)}` : ''} · Sorted by ${sorting.find(item => item.value === options.sort).label}`,
   ].join('\n')).setFooter({ text: `Page ${options.page + 1} · Follow-up after ${days} days or no recorded training` });
   if (!rows.length) embed.addFields({ name: 'Roster', value: 'No matching enrollments on this page.' });
@@ -47,9 +49,10 @@ async function browse(state, notice, refresh = false) {
     embed.addFields({
       name: clip(`${pilotLabel(row)} · ${safe(row.program_name)}`, 256),
       value: clip([
-        `${statusLabels[row.status] ?? (row.active ? 'Active' : 'Paused')} · ${n(row.completed)}/${n(row.configured)} configured lessons passed`,
+        (statusLabels[row.status] ?? (row.active ? 'Active' : 'Paused')) +
+          (managed.enabled() ? '' : ` · ${n(row.completed)}/${n(row.configured)} configured lessons passed`),
         `Latest training: ${row.latest_date || 'None'} · ${followupLabels[row.followup]}`,
-        row.review_pending && 'Pending qualification review · Configured lessons passed, qualification unrecorded',
+        row.review_pending && (managed.enabled() ? 'Legacy catalog review flag' : 'Pending qualification review · Configured lessons passed, qualification unrecorded'),
         `Recorded qualifications: ${verified || 'None'}`,
       ].filter(Boolean).join('\n'), 490),
     });
@@ -71,7 +74,8 @@ async function browse(state, notice, refresh = false) {
 function settings(state) {
   const { roster } = state;
   const view = screen(state, card('Roster filters and sorting').setDescription(
-    'Pending qualification review means all configured lessons were passed and the corresponding qualification is unrecorded. Staff still review the qualification separately.'),
+    managed.enabled() ? 'Pending Qualification Review checks only the legacy lesson catalog. Select a pilot for current curriculum progress.'
+      : 'Pending qualification review means all configured lessons were passed and the corresponding qualification is unrecorded. Staff still review the qualification separately.'),
   { back: () => browse(state) });
   view.select('Filter enrollments', filters.map(filter => ({ label: filter.label, value: filter })), (_event, filter) => {
     roster.filter = filter;

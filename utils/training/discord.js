@@ -14,6 +14,19 @@ const total = track => track.completed.length + track.remaining.length;
 const completion = (passed, count) => count ? `${Math.floor(passed / count * 100)}%` : 'unavailable';
 const recentCommands = new Map();
 
+const short = value => {
+  const text = safe(value);
+  return text.length <= 150 ? text : text.slice(0, 149) + '…';
+};
+
+function progressLabel(track) {
+  if (track.unavailable) return 'Progress unavailable. Check Training Center in Crew Center.';
+  const count = `${track.completed.length}/${total(track)}`;
+  if (!track.revision) return count + ' configured lessons passed';
+  return [count + ' lessons passed', 'Revision ' + track.revision, track.pathway && short(track.pathway),
+    track.waived && `${track.waived} waived (excluded)`].filter(Boolean).join(' · ');
+}
+
 function pirepReference(id) {
   const url = reportUrl(id);
   return url ? `[${id}](<${url}>)` : safe(id);
@@ -79,8 +92,8 @@ function progressEmbed(pilot, tracks, page, awards = []) {
   embed.addFields({ name: 'Qualifications', value: labels.join(' · ').slice(0, 1024) });
   if (!tracks.length) return embed.setDescription('No training enrollments.');
   const pages = tracks.flatMap(track => {
-    const lessons = [
-      ...track.completed.map(lesson => ({ ...lesson, done: true })),
+    const lessons = track.lessons ?? [
+      ...track.completed.map(lesson => ({ ...lesson, passed: true })),
       ...track.remaining,
     ];
     if (!lessons.length) return [{ track, lessons }];
@@ -99,23 +112,29 @@ function progressEmbed(pilot, tracks, page, awards = []) {
     ? completion(allDone, allCount)
     : 'unavailable while an active curriculum is incomplete';
   const lastSignoff = track.lastSignoffDate
-    ? `${track.lastSignoffDate} UTC · ${safe(track.lastLesson)} · ${OUTCOMES[track.lastOutcome]} · C${track.lastInstructor} · ${sourceLabel(track.lastSource)}`
+    ? `${track.lastSignoffDate.slice(0, 16)} UTC · ${short(track.lastLesson)} · ${OUTCOMES[track.lastOutcome]} · C${track.lastInstructor} · ` +
+      (track.revision && track.lastSource === 'manual' ? 'Ground sign-off' : sourceLabel(track.lastSource))
     : 'None';
+  const description = [
+    `**${short(track.name)} (${safe(track.id)})** · ${statusLabels[track.status] ?? (track.active ? 'Active' : 'Paused')}`,
+    progressLabel(track),
+    track.assignment && `Current assignment: ${short(track.assignment)}`,
+    ['rw', 'fw'].includes(track.id) && !awards.some(award => award.qualification_id === 'mr' && (!award.program_id || award.program_id === track.id))
+      ? 'Mission Rated for this track: unawarded' : '',
+    !track.unavailable && `Program completion: ${track.curriculumComplete ? completion(track.completed.length, total(track)) : 'unavailable while the curriculum is incomplete'}`,
+    active.some(item => item.unavailable) ? 'Overall progress unavailable until all active programs can be checked.'
+      : active.length && `Active enrollments: ${active.length} · Overall: ${allDone}/${allCount} configured lessons · ${overall}`,
+    !track.unavailable && `Most recent signoff entered: ${lastSignoff}`,
+    track.lastSource === 'pirep' ? `Record: \`${track.lastRecordId}\` · Training date: ${track.lastSignoffTrainingDate} · PIREP: ${pirepReference(track.lastPirepId)}` : '',
+    !track.unavailable && `Most recent training date: ${track.lastTrainingDate ?? 'None'}`,
+    !track.revision && !track.unavailable && `Next incomplete configured lesson: ${track.remaining[0] ? short(track.remaining[0].name) : 'None'}`,
+  ].filter(Boolean);
+  for (const lesson of lessons) {
+    const status = lesson.passed ? 'Passed' : (OUTCOMES[lesson.latest?.outcome] ?? 'Remaining');
+    description.push(`${status} · ${short(lesson.name)} (${safe(lesson.id)})`);
+  }
   return embed
-    .setDescription([
-      `**${safe(track.name)} (${safe(track.id)})** · ${statusLabels[track.status] ?? (track.active ? 'Active' : 'Paused')}`,
-      `${track.completed.length}/${total(track)} configured lessons passed`,
-      ['rw', 'fw'].includes(track.id) && !awards.some(award => award.qualification_id === 'mr' && (!award.program_id || award.program_id === track.id))
-        ? 'Mission Rated for this track: unawarded' : '',
-      `Program completion: ${track.curriculumComplete ? completion(track.completed.length, total(track)) : 'unavailable while the curriculum is incomplete'}`,
-      `Active enrollments: ${active.length} · Overall: ${allDone}/${allCount} configured lessons · ${overall}`,
-      `Most recent signoff entered: ${lastSignoff}`,
-      track.lastSource === 'pirep' ? `Record: \`${track.lastRecordId}\` · Training date: ${track.lastSignoffTrainingDate} · PIREP: ${pirepReference(track.lastPirepId)}` : '',
-      `Most recent training date: ${track.lastTrainingDate ?? 'None'}`,
-      `Next incomplete configured lesson: ${track.remaining[0] ? safe(track.remaining[0].name) : 'None'}`,
-      '',
-      ...lessons.map(lesson => `${lesson.done ? 'Passed' : 'Remaining'} · ${safe(lesson.name)} (${safe(lesson.id)})`),
-    ].join('\n'))
+    .setDescription(description.join('\n'))
     .setFooter({ text: `Page ${page}/${pages.length} · Use the page option to browse programs or lessons` });
 }
 
@@ -152,12 +171,12 @@ async function postTrainingUpdate(guild, { pilot, lesson, data, actor, track, tr
     const lines = [
       `**Training Update — C${pilot.pilot_id}**`,
       `Program: ${safe(lesson.program_name)}`,
-      `Lesson: ${safe(lesson.name)}`,
-      `Result: ${OUTCOMES[data.outcome]}`,
+      `Lesson: ${short(lesson.name)}`,
+      `${track?.revision || track?.unavailable ? 'Standalone result' : 'Result'}: ${OUTCOMES[data.outcome]}`,
       `Instructor: C${actor.pilotId}`,
     ];
     if (data.pirepId) lines.push(`PIREP: ${pirepReference(data.pirepId)}`);
-    if (track) lines.push(`Progress: ${track.completed.length}/${total(track)} configured lessons passed`);
+    if (track) lines.push(`Progress: ${progressLabel(track)}`);
     return Boolean(await postToTrainingThread(parent, { pilotId: pilot.pilot_id, discordId: traineeDiscordId }, {
       content: lines.join('\n'),
     }, { reopen: !data.pirepId }));
@@ -167,5 +186,5 @@ async function postTrainingUpdate(guild, { pilot, lesson, data, actor, track, tr
 }
 
 module.exports = {
-  noMentions, safe, pilotLabel, pirepReference, checkRate, confirm, progressEmbed, historyEmbed, postTrainingUpdate, HISTORY_PAGE_SIZE,
+  noMentions, safe, pilotLabel, pirepReference, checkRate, confirm, progressLabel, progressEmbed, historyEmbed, postTrainingUpdate, HISTORY_PAGE_SIZE,
 };

@@ -7,6 +7,7 @@ const { requireTrainingIntegrity } = require('./schema');
 const { enrollmentStatus } = require('./programPolicy');
 const { requireEnrollmentAdmission } = require('./enrollmentAdmission');
 const { managedEvaluationError, isManagedEvaluationFence } = require('./coveredReview');
+const { withManagedProgress } = require('./managedProgress');
 const { TrainingError, pilotNumber, code, snowflake, recordId, text, evaluation } = require('./validation');
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -351,7 +352,7 @@ function summarizeProgress(rows) {
   return [...tracks.values()];
 }
 
-async function progress(db, userId, { includeLessonActivity = false } = {}) {
+async function progress(db, userId, { includeLessonActivity = false, standaloneMenu = false } = {}) {
   const lessonFields = includeLessonActivity ? `attempt.outcome AS lesson_outcome,
     DATE_FORMAT(attempt.training_date, '%Y-%m-%d') AS lesson_date, attempt.instructor_pilot_id AS lesson_instructor,
     attempt.source AS lesson_source, attempt.pirep_id AS lesson_pirep_id,` : '';
@@ -382,7 +383,10 @@ async function progress(db, userId, { includeLessonActivity = false } = {}) {
     LEFT JOIN vuscg_training_lessons latest_lesson
       ON latest_lesson.program_id = latest.program_id AND latest_lesson.lesson_id = latest.lesson_id
     WHERE e.user_id = ? ORDER BY e.active DESC, e.program_id, l.sort_order, l.lesson_id`, [userId]);
-  return summarizeProgress(rows);
+  const native = summarizeProgress(rows);
+  // The standalone writer accepts only active native catalog IDs. A published
+  // pathway is a read model, never an alternate menu of manual sign-off targets.
+  return standaloneMenu ? native : withManagedProgress(userId, native);
 }
 
 async function history(db, userId, limit, offset) {
