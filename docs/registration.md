@@ -34,6 +34,17 @@ Exit code zero confirms the configured staff audience, bot access, role order, t
 
 This is a point-in-time Discord check. Crew Center must verify native routing, the shared signing configuration, data permissions, withdrawal handling and permission to display hours separately. Applicant-specific links, role order, private thread membership and delivery still require checks at the time of use. Offline regression uses `node --test test/registrationAccess.test.js` with synthetic REST fixtures.
 
+## Update only the existing /activate command
+
+Use the approved Pickles service settings. With permission to read Discord, run `node scripts/register-activate-command.js` to compare the current guild command with the shared registration options. This preview works while registration is disabled. A missing, ambiguous or unexpected definition stops the comparison.
+
+During the approved coordinated switch, pause submissions, stop Pickles and verify the access check above. Use a fresh owner-only backup directory outside the checkout. Keep that directory for rollback.
+
+- Run `node scripts/register-activate-command.js --apply PRIVATE_DIRECTORY` to back up the existing command and update its options. Expect confirmation that Discord now shows shared registration. The command ID, permissions and other commands stay unchanged.
+- For an approved reversal, keep submissions paused and run `node scripts/register-activate-command.js --rollback PRIVATE_DIRECTORY` with the same directory. Expect confirmation that the original options match. Restore the paired configuration before resuming.
+
+These commands leave the service flags alone. If verification fails or the saved update differs from Discord, keep registration paused. Compare the original command and the saved response with Discord before any further change. Do not use the full command publisher for this switch.
+
 ## Paired rollout and reversal
 
 1. Verify the approved Crew Center and Pickles pair, native and link constraints, protected restore point, Discord role hierarchy, registration audience, training lead and private thread permissions. Establish which listener currently sends the registration notification. Plan one cutover for all processes so there is one publisher and one account writer. Do not replay historical publications. Verify Pickles can read and append the existing training instruction attempt ledger. Stage Zero saves the original channel and a registration marker in the same transaction. On delayed sends, recheck the exact private thread, account, reviewer, instructor access and current participants. A changed destination or unauthorized participant must stop delivery.

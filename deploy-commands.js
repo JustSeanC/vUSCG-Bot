@@ -1,5 +1,6 @@
 const { REST, Routes, SlashCommandBuilder } = require('discord.js');
 const { logFailure } = require('./utils/interactionResponses');
+const { activationCommand } = require('./utils/registration/command');
 const { mycgas, mybases, cgasleaderboard, baseleaderboard, cgastour, bases } = require('./commands/aviationTours');
 require('dotenv').config();
 const sharedRegistration = process.env.OC_REGISTRATION_ENABLED === 'true';
@@ -17,35 +18,7 @@ const commands = [
     .addIntegerOption(o => o.setName('pilot_id').setDescription('Staff: public numeric vUSCG Pilot ID').setRequired(false).setMinValue(1)).toJSON(),
   ...[mycgas, mybases, cgasleaderboard, baseleaderboard, cgastour, bases].map(command => command.definition.toJSON()),
   new SlashCommandBuilder().setName('help').setDescription('Show bot commands available to you').toJSON(),
-  new SlashCommandBuilder()
-  .setName('activate')
-  .setDescription('Activate a user and open a training thread')
-  .addIntegerOption(option =>
-    option.setName('pilot_id')
-      .setDescription('Pilot ID (e.g., 1234)')
-      .setRequired(true)
-  )
-  .addUserOption(option =>
-    option.setName('user')
-      .setDescription(sharedRegistration ? 'Only needed when the pilot has no verified Discord link' : 'Discord user to activate')
-      .setRequired(!sharedRegistration)
-  )
-  .addStringOption(option => {
-    if (sharedRegistration) option.setMaxLength(500);
-    return option.setName('notes')
-      .setDescription('Optional welcome note. Visible to the pilot and staff in a new training thread.')
-      .setRequired(false);
-  })
-  .addStringOption(option =>
-    option.setName('low_hours')
-      .setDescription(sharedRegistration ? 'Send Stage Zero instructions? Leave blank to choose during review.' :
-        'Send Stage Zero instructions? Leave blank to skip. Staff decide for each pilot.')
-      .setRequired(false)
-      .addChoices(
-        { name: 'Yes, send Stage Zero instructions', value: 'yes' },
-      )
-  )
-  .toJSON(),
+  activationCommand(sharedRegistration),
 
 
 new SlashCommandBuilder()

@@ -71,7 +71,7 @@ async function review(state, notice) {
   const embed = card(title).setDescription([
     member ? 'Discord • <@' + r.discordId + '> (' + safe(member.user.username) + ')' : 'Select the applicant’s Discord account below.',
     !r.data.discordId && 'Verify identity independently before linking. A similar name is not proof.',
-    member && 'Activate as Cadet and open private training. Send Stage Zero instructions?',
+    member && 'Activate as Ensign, assign the Cadet role in Discord and open a private training thread. Send Stage Zero instructions?',
     r.notes && '**Welcome note visible to the trainee**\n' + safe(r.notes),
   ].filter(Boolean).join('\n\n'));
   if (r.data.cid != null || r.data.profile != null) embed.addFields(vatsimFields(r.data));

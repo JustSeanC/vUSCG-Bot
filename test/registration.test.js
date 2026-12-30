@@ -146,6 +146,7 @@ test('original card opens an ephemeral linked review, preserves notes and reques
   const { tap, control, calls, replies } = staff(t);
   await tap('reg:1250');
   assert.equal(replies[0].flags, MessageFlags.Ephemeral);
+  assert.match(replies.at(-1).embeds[0].data.description, /Activate as Ensign, assign the Cadet role in Discord/);
   assert.deepEqual(calls[0].fields, { pilotId: '1250', actorDiscordId: actor, roleIds: [role], guildId, messageId: message });
   await tap(control(1));
   const formId = replies.at(-1).custom_id;
