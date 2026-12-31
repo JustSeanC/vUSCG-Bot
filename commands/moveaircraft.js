@@ -25,17 +25,17 @@ module.exports = {
       request_id: interaction.id, discord_id: interaction.user.id, registration, airport, status, reason,
     });
     if (result.code !== 'committed') return interaction.editReply({ content: commandFailure(result) });
-    const { from, to, status_before, status_after } = result.outcome;
+    const { from, to, status_before, status_after, registration: tail = registration } = result.outcome;
     const displayReason = escapeMarkdown(reason);
     try {
       return await interaction.editReply({
-        content: `✅ Updated **${registration}**: **${from ?? 'UNKNOWN'}** → **${to}**` +
+        content: `✅ Updated **${tail}**: **${from ?? 'UNKNOWN'}** → **${to}**` +
           (status ? `\n✅ Status: **${status_before}** → **${status_after}**` : '') + `\n📝 Reason: ${displayReason}`,
         allowedMentions: { parse: [] },
       });
     } finally {
       await sendCommandNotice(client, '1397078967244161224', interaction.id,
-        `<@${interaction.user.id}> moved **${registration}** from **${from ?? 'UNKNOWN'}** to **${to}** for **${displayReason}**`);
+        `<@${interaction.user.id}> moved **${tail}** from **${from ?? 'UNKNOWN'}** to **${to}** for **${displayReason}**`);
     }
   },
 };

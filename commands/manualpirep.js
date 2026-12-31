@@ -86,7 +86,7 @@ module.exports = {
       pending: 'Awaiting native acceptance', declined: 'Not requested', rejected: 'Report rejected' };
     const summary = [
       `**C${outcome.pilot_number}** · PIREP \`${outcome.pirep_id}\``,
-      `• Aircraft: **${registration}** (${outcome.aircraft_status})`,
+      `• Aircraft: **${outcome.registration ?? registration}** (${outcome.aircraft_status})`,
       `• Airports: **${dep} → ${arr}**`,
       `• Time: **${formatMinutesHHMM(minutes)}**${outcome.distance == null ? '' : ` | Distance: **${outcome.distance} NM**`}`,
       `• Review: **${approval}** | Native credit: **${outcome.credited ? 'Applied' : 'Not applied'}**`,

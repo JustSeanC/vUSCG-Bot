@@ -131,6 +131,7 @@ namespace {
     resetFlight();
     $manual = signed('manual', input(1));
     expectSame($manual['code'], 'committed', 'Eligible manual filing');
+    expectSame($manual['outcome']['registration'], 'C42', 'Filed native registration');
     expectSame($manual['outcome']['state'], 2, 'Native auto-approval');
     expectSame($manual['outcome']['pilot_movement'], 'moved', 'Native pilot relocation');
     expectSame($manual['outcome']['aircraft_movement'], 'moved', 'Native tail relocation');
@@ -144,7 +145,8 @@ namespace {
 
     resetFlight();
     DB::table('vuscg_training_enrollments')->insert(['user_id' => 1, 'program_id' => 'initial', 'active' => 1]);
-    $manual = signed('manual', input(2, false));
+    $manual = signed('manual', array_replace(input(2, false), ['registration' => '42']));
+    expectSame($manual['outcome']['registration'], 'C42', 'Manual shorthand resolves to the native registration');
     expectSame($manual['outcome']['state'], 1, 'Initial trainee held despite auto-approval rank');
     expectSame(array_slice(counterEvidence(), 0, 3), [100, 3, 200], 'Pending report earned no credit');
     $id = $manual['outcome']['pirep_id'];
@@ -165,7 +167,7 @@ namespace {
     $manual = signed('manual', input(3));
     expectSame($manual['outcome']['aircraft_movement'], 'pending', 'Pending movement is not immediate');
     $id = $manual['outcome']['pirep_id'];
-    $move = ['request_id' => input(4)['request_id'], 'discord_id' => input(4)['discord_id'], 'registration' => 'C42',
+    $move = ['request_id' => input(4)['request_id'], 'discord_id' => input(4)['discord_id'], 'registration' => '42',
         'airport' => 'KCCC', 'status' => 'M', 'reason' => 'Fixture ferry'];
     expectSame(signed('move', $move, signAs: 'manual')['code'], 'unauthorized', 'Separate move signing authority');
     DB::table('role_user')->delete();
@@ -175,7 +177,8 @@ namespace {
     expectSame(signed('move', $move)['code'], 'conflict', 'Occupied tail cannot be moved');
     DB::table('oc_flight_occupancy')->delete();
     $result = signed('move', $move);
-    expectSame($result['outcome'], ['from' => 'KAAA', 'to' => 'KCCC', 'status_before' => 'A', 'status_after' => 'M'], 'Staff move and status');
+    expectSame($result['outcome'], ['from' => 'KAAA', 'to' => 'KCCC', 'status_before' => 'A', 'status_after' => 'M',
+        'registration' => 'C42'], 'Staff move, status and native registration');
     expectSame(signed('move', $move) == $result, true, 'Move retry uses receipt');
     $service->review($id, 2, PirepService::reviewRevision(Pirep::findOrFail($id)));
     expectSame(array_slice(counterEvidence(), 4, 2), ['KBBB', 'KCCC'], 'Delayed credit kept staff aircraft relocation');

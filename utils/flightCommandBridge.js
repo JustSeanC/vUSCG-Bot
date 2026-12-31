@@ -40,7 +40,7 @@ function createFlightCommandBridge({
         if (result.request_id !== payload.request_id) return { code: 'uncertain' };
         if (operation === 'location' && response.ok && result.code === 'observed' &&
             validLocations(payload.registrations, result.outcome?.aircraft)) return result;
-        if (response.ok && result.code === 'committed' && validOutcome(operation, result.outcome)) return result;
+        if (response.ok && result.code === 'committed' && validOutcome(operation, result.outcome, payload.registration)) return result;
         if ([401, 403, 404, 409, 422, 503].includes(response.status) &&
             Object.hasOwn(failureMessages, result.code)) return result;
         return { code: 'uncertain' };
@@ -63,8 +63,20 @@ function validLocations(registrations, rows) {
       /^(?:Available|Unavailable|In use|Availability unknown|Reserved(?: by [A-Z0-9-]{1,24})?(?: \((?:interrupted|awaiting filing|staff review needed)\))?)$/.test(row.availability));
 }
 
-function validOutcome(operation, outcome) {
+// Exact first. Keep zeros, suffixes and custom registrations intact. Only Crew Center resolves writes.
+function registrationCandidates(registration) {
+  if (/^[0-9]{1,15}$/.test(registration)) return [registration, 'C' + registration];
+  if (/^C[0-9]{1,15}$/.test(registration)) return [registration, registration.slice(1)];
+  return [registration];
+}
+
+function validOutcome(operation, outcome, requested) {
   if (!outcome || typeof outcome !== 'object') return false;
+  // Older committed receipts omit the registration. When supplied it must match this request.
+  if (Object.hasOwn(outcome, 'registration')) {
+    if (typeof outcome.registration !== 'string' || !/^[A-Z0-9-]{1,16}$/.test(outcome.registration) ||
+        typeof requested !== 'string' || !registrationCandidates(requested).includes(outcome.registration)) return false;
+  }
   const airport = value => typeof value === 'string' && /^[A-Z0-9]{2,5}$/.test(value);
   if (operation === 'move') {
     return (outcome.from === null || airport(outcome.from)) && airport(outcome.to) &&
@@ -83,7 +95,7 @@ const failureMessages = {
   disabled: 'This command is not enabled on Crew Center.',
   unauthorized: 'Your current permissions could not be verified.',
   identity: 'A unique, eligible Crew Center account link is required.',
-  aircraft: 'The aircraft was not found, is unavailable, or is outside your filing permissions.',
+  aircraft: 'Check the tail in /location (6608 or C6608). Keep any leading zeros. If the aircraft is listed, check its availability and your permissions.',
   airport: 'Crew Center could not find a requested airport.',
   policy: 'Crew Center manual filing or training policy does not permit this submission.',
   duplicate: 'Native duplicate checking found a recently filed PIREP with the same flight details.',
@@ -114,4 +126,4 @@ async function sendCommandNotice(client, channelId, interactionId, content) {
   }
 }
 
-module.exports = { createFlightCommandBridge, commandFailure, sendCommandNotice };
+module.exports = { createFlightCommandBridge, commandFailure, sendCommandNotice, registrationCandidates };

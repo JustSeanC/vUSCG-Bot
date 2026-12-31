@@ -94,7 +94,7 @@ final class DiscordFlightCommands
                 in_array((int) $tail->state, [1, 2], true) => 'In use',
                 default => 'Availability unknown',
             };
-            return ['registration' => $tail->registration, 'availability' => $label];
+            return ['registration' => strtoupper($tail->registration), 'availability' => $label];
         })->values()->all()];
     }
 
@@ -126,6 +126,7 @@ final class DiscordFlightCommands
                 if ($input['status'] !== null) $tail->status = $input['status'];
                 if (!$tail->save()) throw new DomainException('conflict');
                 $outcome['status_after'] = $tail->status;
+                $outcome['registration'] = strtoupper($tail->registration);
                 $db->table(self::RECEIPTS)->insert([
                     'operation' => 'move', 'request_id' => $input['request_id'], 'user_id' => $actorId,
                     'digest' => $digest, 'outcome' => json_encode($outcome, JSON_THROW_ON_ERROR),
@@ -189,6 +190,7 @@ final class DiscordFlightCommands
             throw new DomainException('conflict');
         }
         $outcome = [
+            'registration' => strtoupper($tail->registration),
             'pirep_id' => $pirep->id, 'pilot_number' => (string) $pilot->pilot_id, 'state' => $pirep->state,
             'credited' => $pirep->state === PirepState::ACCEPTED, 'distance' => $distance, 'aircraft_status' => $tail->status,
             'pilot_movement' => $this->movement($db, $pirep, 'pilot', $pilot->curr_airport_id, $input['relocate']),
@@ -256,12 +258,23 @@ final class DiscordFlightCommands
 
     private function aircraft(string $registration, ?int $expected = null): Aircraft
     {
-        $rows = Aircraft::query()->useWritePdo()->where('registration', $registration)->limit(2)->get();
-        $tail = $rows->first();
-        if ($rows->count() !== 1 || strtoupper($tail->registration) !== $registration
-            || ($expected !== null && (int) $tail->id !== $expected)) throw new DomainException('aircraft');
+        // Resolve on the writer, then repeat under the native tail lock. Never
+        // substitute another aircraft when the exact one is busy or restricted.
+        $candidates = [$registration];
+        if (preg_match('/\A[0-9]{1,15}\z/', $registration)) $candidates[] = 'C'.$registration;
+        if (preg_match('/\AC[0-9]+\z/', $registration)) $candidates[] = substr($registration, 1);
 
-        return $tail;
+        foreach ($candidates as $candidate) {
+            $rows = Aircraft::query()->useWritePdo()->whereRaw('UPPER(registration) = ?', [$candidate])->limit(2)->get();
+            if ($rows->count() === 0) continue;
+            $tail = $rows->first();
+            if ($rows->count() !== 1 || strtoupper($tail->registration) !== $candidate
+                || ($expected !== null && (int) $tail->id !== $expected)) throw new DomainException('aircraft');
+
+            return $tail;
+        }
+
+        throw new DomainException('aircraft');
     }
 
     private function airport(string $icao): Airport

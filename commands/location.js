@@ -1,5 +1,5 @@
 const { acknowledge, privateReply, runInteraction, logFailure } = require('../utils/interactionResponses');
-const { createFlightCommandBridge } = require('../utils/flightCommandBridge');
+const { createFlightCommandBridge, registrationCandidates } = require('../utils/flightCommandBridge');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } = require('discord.js');
 
 function statusSortWeight(codeRaw) {
@@ -40,7 +40,7 @@ function formatMinutesHHMM(totalMinutes) {
 }
 
 async function reservationLabels(interaction, rows, invoke) {
-  const registrations = [...new Set(rows.map(row => row.registration))];
+  const registrations = [...new Set(rows.map(row => row.registration.toUpperCase()))];
   const result = await invoke('location', {
     request_id: interaction.id,
     discord_id: interaction.user.id,
@@ -63,7 +63,7 @@ async function handlePagination(interaction, dataRows, title, formatRow, invoke)
     return new EmbedBuilder()
       .setTitle(title)
       .setDescription(slice.map(row => formatRow(row) + ' | ' +
-        (labels.get(row.registration) ?? 'Availability not verified')).join('\n'))
+        (labels.get(row.registration.toUpperCase()) ?? 'Availability not verified')).join('\n'))
       .setFooter({ text: `Page ${page + 1} of ${Math.ceil(dataRows.length / pageSize)}` })
       .setColor('Blue');
   };
@@ -135,21 +135,27 @@ module.exports = {
     const { interaction, db } = ctx;
     const invoke = ctx.flightBridge ?? createFlightCommandBridge();
 
-    const input = interaction.options.getString('search').toUpperCase();
+    const input = interaction.options.getString('search').trim().toUpperCase();
 
     await acknowledge(interaction, 'deferReply', { flags: MessageFlags.Ephemeral });
     try {
 
-      // 1) Registration lookup (exact match)
+      // 1) Resolve the full fleet before checking availability. An exact tail always wins.
+      const candidates = registrationCandidates(input);
       const [regRows] = await db.query(
-        `SELECT registration, airport_id, hub_id, status, flight_time, icao
+        `SELECT id, registration, airport_id, hub_id, status, flight_time, icao
          FROM aircraft
-         WHERE registration = ?`,
-        [input]
+         WHERE deleted_at IS NULL AND BINARY UPPER(registration) IN (?)`,
+        [candidates]
       );
 
-      if (regRows.length > 0) {
-        const ac = regRows[0];
+      const matches = candidates.map(tail => regRows.filter(row => row.registration.toUpperCase() === tail))
+        .find(rows => rows.length > 0);
+      if (matches?.length > 1) {
+        return interaction.editReply({ content: 'More than one aircraft matches this registration. Ask staff to check the fleet.' });
+      }
+      if (matches) {
+        const ac = matches[0];
         const hours = ac.flight_time != null ? (ac.flight_time / 60).toFixed(1) : '0.0';
         const s = statusInfo(ac.status);
         const labels = await reservationLabels(interaction, [ac], invoke);
@@ -158,11 +164,10 @@ module.exports = {
           `SELECT p.submitted_at, p.dpt_airport_id, p.arr_airport_id, p.flight_time, u.pilot_id
            FROM pireps p
            LEFT JOIN users u ON u.id = p.user_id
-           LEFT JOIN aircraft a ON a.id = p.aircraft_id
-           WHERE a.registration = ? AND p.submitted_at IS NOT NULL AND p.deleted_at IS NULL
+           WHERE p.aircraft_id = ? AND p.submitted_at IS NOT NULL AND p.deleted_at IS NULL
            ORDER BY p.submitted_at DESC, p.created_at DESC
            LIMIT 3`,
-          [ac.registration]
+          [ac.id]
         );
 
         const recentActivity = recentPireps.length
@@ -181,7 +186,7 @@ module.exports = {
           .addFields(
             { name: 'Type', value: ac.icao || 'Unknown', inline: true },
             { name: 'Status', value: `${s.emoji} **${s.code}** — ${s.label}`, inline: true },
-            { name: 'Availability', value: labels.get(ac.registration) ?? 'Availability not verified', inline: true },
+            { name: 'Availability', value: labels.get(ac.registration.toUpperCase()) ?? 'Availability not verified', inline: true },
             { name: 'Total Flight Time', value: `${hours} hours`, inline: true },
             { name: 'Current Location', value: ac.airport_id || 'Unknown', inline: true },
             { name: 'Home Location', value: ac.hub_id || 'Unknown', inline: true },

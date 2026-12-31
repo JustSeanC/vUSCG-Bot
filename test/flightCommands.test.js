@@ -81,6 +81,66 @@ test('location uses the scoped signed read and privately renders the actual rese
   assert.match(embed.fields.find(field => field.name === 'Status').value, /Active/);
 });
 
+test('location prefers the exact tail, keeps zeros and reads history for only the resolved aircraft', async () => {
+  for (const [search, candidates, fleet, chosen] of [
+    [' 6608 ', ['6608', 'C6608'], ['c6608'], 0],
+    ['c0066', ['C0066', '0066'], ['0066'], 0],
+    ['6608', ['6608', 'C6608'], ['C6608', '6608', 'C6608'], 1],
+    ['c6608', ['C6608', '6608'], ['6608', 'C6608'], 1],
+    ['c-0066', ['C-0066'], ['C-0066'], 0],
+    ['c30j', ['C30J'], ['C30J'], 0],
+  ]) {
+    const tail = fleet[chosen];
+    const ctx = context({ search }, { code: 'observed', outcome: { aircraft: [
+      { registration: tail.toUpperCase(), availability: 'Unavailable' },
+    ] } }, false);
+    const queries = [];
+    ctx.db = { query: async (sql, args) => {
+      queries.push([sql, args]);
+      return sql.includes('FROM aircraft')
+        ? [fleet.map((registration, index) => ({ id: index + 10, registration, status: index === chosen ? 'M' : 'A' }))]
+        : [[]];
+    } };
+    await location.execute(ctx);
+    assert.deepEqual(queries[0][1], [candidates]);
+    assert.match(queries[1][0], /p\.aircraft_id = \?/);
+    assert.deepEqual(queries[1][1], [chosen + 10]);
+    assert.deepEqual(ctx.calls[1][1].registrations, [tail.toUpperCase()]);
+    const embed = ctx.calls[2][1].embeds[0].toJSON();
+    assert.equal(embed.title, 'Aircraft: ' + tail);
+    assert.equal(embed.fields.find(field => field.name === 'Availability').value, 'Unavailable');
+  }
+});
+
+test('duplicate exact or alternate tails stop location before reading history or reservations', async () => {
+  for (const fleet of [['6608', 'C6608', '6608'], ['C6608', 'c6608']]) {
+    const ctx = context({ search: '6608' }, {}, false);
+    let reads = 0;
+    ctx.db = { query: async () => { reads++; return [fleet.map(registration => ({ registration }))]; } };
+    await location.execute(ctx);
+    assert.equal(reads, 1);
+    assert.deepEqual(ctx.calls.map(([type]) => type), ['defer', 'edit']);
+    assert.equal(ctx.calls[0][1].flags, MessageFlags.Ephemeral);
+    assert.match(ctx.calls[1][1].content, /More than one aircraft.*staff/);
+  }
+});
+
+test('a type search still falls through and requests availability for the stored tails', async () => {
+  const ctx = context({ search: 'c30j' }, { code: 'observed', outcome: { aircraft: [
+    { registration: 'C0042', availability: 'Available' },
+  ] } }, false);
+  ctx.db = { query: async sql => sql.includes('WHERE icao = ?') ? [[{ registration: 'c0042', status: 'A' }]] : [[]] };
+  let page;
+  ctx.interaction.editReply = async ({ embeds }) => {
+    page = embeds[0].toJSON();
+    return { createMessageComponentCollector: () => ({ on() {} }) };
+  };
+  await location.execute(ctx);
+  assert.deepEqual(ctx.calls[1][1].registrations, ['C0042']);
+  assert.equal(page.title, 'Aircraft Type: C30J');
+  assert.match(page.description, /c0042.*Available/);
+});
+
 test('a signed location result omits private identities when denied and never retries a lost read as a write', async () => {
   const calls = [];
   const send = createFlightCommandBridge({ baseUrl: 'https://fixture.test', manualSecret, moveSecret,
@@ -103,6 +163,13 @@ test('a signed location result omits private identities when denied and never re
   assert.equal(embed.fields.find(field => field.name === 'Availability').value, 'Availability not verified');
 });
 
+test('an unavailable aircraft gives a private next step without retrying another tail', async () => {
+  const ctx = context({ registration: '0042', dep: 'KAAA', arr: 'KBBB', time: '90' }, { code: 'aircraft' }, false);
+  await manual.execute(ctx);
+  assert.deepEqual(ctx.calls.map(([type]) => type), ['defer', 'manual', 'edit']);
+  assert.match(ctx.calls[2][1].content, /\/location .*6608 or C6608.*leading zeros.*availability and your permissions/);
+});
+
 test('manual filing parses each supported format and uses the authenticated Discord identity', async () => {
   for (const time of ['90', '90m', '1.5', '1.5h', '1:30']) {
     const ctx = context({ time, registration: 'c42', dep: 'kpie', arr: 'ktpa', relocate: false,
@@ -120,6 +187,51 @@ test('manual filing parses each supported format and uses the authenticated Disc
     assert.equal(ctx.calls[0][1].flags, MessageFlags.Ephemeral);
     assert.match(ctx.calls.find(([type]) => type === 'edit')[1].content, /actual.*\n[\s\S]*Pending review[\s\S]*Not applied/);
     assert.deepEqual(ctx.calls.find(([type]) => type === 'notice')[1].allowedMentions, { parse: [] });
+  }
+});
+
+test('manual filing and movement send the typed tail once and announce the confirmed registration', async () => {
+  for (const [command, operation, outcome] of [
+    [manual, 'manual', { pirep_id: 'actual', pilot_number: '100', state: 1, credited: false,
+      distance: null, aircraft_status: 'A', pilot_movement: 'pending', aircraft_movement: 'pending' }],
+    [move, 'move', { from: 'KPIE', to: 'KTPA', status_before: 'A', status_after: 'A' }],
+  ]) {
+    for (const [typed, requested, confirmed] of [
+      [' 6608 ', '6608', 'C6608'], ['c6608', 'C6608', '6608'], ['0066', '0066', 'C0066'],
+      ['c-6608', 'C-6608', 'C-6608'], ['6608', '6608', '6608'],
+    ]) {
+      const ctx = context({ registration: typed, time: '45', dep: 'KPIE', arr: 'KTPA', airport: 'KTPA' });
+      const sent = [];
+      ctx.flightBridge = createFlightCommandBridge({ baseUrl: 'https://fixture.test', manualSecret, moveSecret,
+        fetchImpl: async (url, options) => {
+          sent.push([new URL(url).pathname, JSON.parse(options.body).registration]);
+          return new Response(JSON.stringify({ code: 'committed', request_id: requestId,
+            outcome: { ...outcome, registration: confirmed } }));
+        } });
+      await command.execute(ctx);
+      assert.deepEqual(sent, [['/api/vuscgcustom/discord-flight/' + operation, requested]]);
+      assert.deepEqual(ctx.calls.map(([type]) => type), ['defer', 'edit', 'notice']);
+      for (const [, message] of ctx.calls.slice(1)) assert.ok(message.content.includes('**' + confirmed + '**'));
+    }
+  }
+});
+
+test('a different tail or lost zero cannot confirm a write or send a notice', async () => {
+  for (const [typed, returned] of [['0066', 'C66'], ['C-6608', '6608'], ['6608', 'C6609'], ['6608', null]]) {
+    const ctx = context({ registration: typed, time: '45', dep: 'KPIE', arr: 'KTPA' });
+    const paths = [];
+    ctx.flightBridge = createFlightCommandBridge({ baseUrl: 'https://fixture.test', manualSecret, moveSecret,
+      fetchImpl: async url => {
+        paths.push(new URL(url).pathname.split('/').pop());
+        return new Response(JSON.stringify({ code: 'committed', request_id: requestId, outcome: {
+          registration: returned, pirep_id: 'actual', pilot_number: '100', state: 1, credited: false,
+          distance: null, aircraft_status: 'A', pilot_movement: 'pending', aircraft_movement: 'pending',
+        } }));
+      } });
+    await manual.execute(ctx);
+    assert.deepEqual(paths, ['manual', 'status']);
+    assert.deepEqual(ctx.calls.map(([type]) => type), ['defer', 'edit']);
+    assert.match(ctx.calls.at(-1)[1].content, /could not be confirmed/);
   }
 });
 

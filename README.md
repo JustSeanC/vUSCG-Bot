@@ -173,7 +173,7 @@ Use `/qualification grant pilot_id:3250 qualification:mr program:rw` or `program
 
 ### `/location` — Anyone
 **Purpose:** Search and display aircraft by:
-- registration (e.g., `C6052`)
+- registration (e.g., `6608` or `C6608`)
 - aircraft type/ICAO (e.g., `H60`)
 - current airport (e.g., `KPIE`)
 
@@ -226,6 +226,8 @@ Move an unoccupied aircraft through Crew Center's native writer. Provide the air
 ### `/manualpirep` — Linked pilots
 
 File a manual report directly from Discord. Give the aircraft registration, departure and arrival airports, and flight time in formats such as `90`, `90m`, `1.5`, `1.5h`, or `1:30`. Route, notes, distance override and relocation are optional. Crew Center verifies the account link and determines acceptance, credit and movement. A pending report earns credit only after native acceptance.
+
+For `/manualpirep`, `/moveaircraft` and `/location`, enter `6608` or `C6608` in either case. Keep any leading zeros. If both registrations exist, use the one on the aircraft. Enter other registrations in full.
 
 [Operations Center flight command installation and rollout](docs/discord-flight-command-compatibility.md)
 

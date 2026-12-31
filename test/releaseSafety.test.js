@@ -126,6 +126,11 @@ test('offline registration preserves existing commands and fails on REST rejecti
       }
       assert.ok(!names.includes('promote'));
       assert.ok(!names.includes('jumpseat'));
+      for (const name of ['manualpirep', 'moveaircraft', 'location']) {
+        const command = request.body.find(item => item.name === name);
+        const tail = command.options.find(item => item.name === (name === 'location' ? 'search' : 'registration'));
+        assert.match(tail.description, /6608 or C6608/);
+      }
       if (${reject}) throw Object.assign(new Error('private request body'), { code: 50013 });
     };
     require('./deploy-commands');
