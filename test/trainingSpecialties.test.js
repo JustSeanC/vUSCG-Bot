@@ -87,6 +87,27 @@ for (const [handler, action, denial] of [
   });
 }
 
+// The signed IP list can be empty even for a chief instructor. It cannot
+// speak for the separately authorized actions in the Crew Center workspace.
+for (const [handler, action, text] of [
+  [training, 'record', 'evaluate Fixed Wing'],
+  [training, 'pilot', 'view this training history'],
+  [qualification, 'grant', 'approve a Fixed Wing qualification'],
+]) {
+  test('empty IP scope limits ' + action + ' to the attempted Discord action', async t => {
+    const { ctx, bridge, blocked, verify } = fixture(t, action);
+    bridge.mock.mockImplementation(async () => ({ teaching: [] }));
+    t.mock.method(service, 'findPilot', blocked);
+    t.mock.method(service, 'previewEvaluation', blocked);
+    t.mock.method(qualifications, 'preview', blocked);
+    await handler.execute(ctx);
+    const { content } = verify(1);
+    assert.ok(content.includes('not authorized to ' + text + ' with this Discord command.'));
+    assert.match(content, /Crew Center → Training Center → Manage training/);
+    assert.doesNotMatch(content, /any ratings|C4567|trainee|99100000/i);
+  });
+}
+
 for (const lost of ['role', 'specialty']) {
   test('/training record rechecks the instructor after review when their ' + lost + ' is removed', async t => {
     const onConfirm = t.mock.fn(({ current, teaching }) => {
@@ -101,7 +122,7 @@ for (const lost of ['role', 'specialty']) {
     t.mock.method(service, 'createRecord', blocked);
     await training.execute(ctx);
     assert.equal(onConfirm.mock.calls.length, 1);
-    assert.match(verify(lost === 'role' ? 1 : 2).content, lost === 'role' ? /permissions/ : /not authorized to teach/);
+    assert.match(verify(lost === 'role' ? 1 : 2).content, lost === 'role' ? /permissions/ : /not authorized to evaluate Rotary Wing with this Discord command/);
   });
 }
 

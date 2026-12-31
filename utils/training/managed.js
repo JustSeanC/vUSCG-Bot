@@ -28,7 +28,7 @@ function trackReview(origin, changed = false) {
 }
 
 // A denial is rendered from local labels only. Never echo a backend title, trainee or review token.
-function specialtyDenial(action, program) {
+function specialtyDenial(action, program, discordOnly = false) {
   if (!instructorProgram(program)) return null;
   const name = programNames[program];
   const article = program === 'mq9' ? 'an ' : 'a ';
@@ -37,7 +37,9 @@ function specialtyDenial(action, program) {
     qualify: 'approve ' + article + name + ' qualification', assign: 'assign ' + name + ' lessons', teach: 'teach ' + name,
   };
   if (!Object.hasOwn(choices, action)) return null;
-  return 'You’re not authorized to ' + choices[action] + '. Ask ' + article + name + ' instructor or Command for help.';
+  const denied = 'You’re not authorized to ' + choices[action];
+  if (discordOnly) return denied + ' with this Discord command.';
+  return denied + '. Ask ' + article + name + ' instructor or Command for help.';
 }
 
 class SpecialtyDenied extends TrainingError {

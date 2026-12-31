@@ -4,7 +4,6 @@ const { instructorProgram, instructorPrograms } = require('./programPolicy');
 
 const unavailable = 'I couldn’t verify your instructor access with Crew Center. Check Training Center before trying again.';
 const limited = 'This view includes other training programs. Use /training manage to select a rating you teach, or ask Command for help.';
-const removed = 'You’re not authorized to teach any ratings. Ask Command to check your instructor assignment.';
 
 // This can narrow an existing legacy command permission only. It cannot authorize
 // a managed write, award, enrollment or native report decision on its own.
@@ -32,7 +31,13 @@ async function requireSpecialty({ interaction, roles }, action, program, actorRo
   const programs = result?.teaching;
   if (!Array.isArray(programs) || Object.keys(result).length !== 1 || !programs.every(instructorProgram)
       || new Set(programs).size !== programs.length) throw new TrainingError(unavailable);
-  if (!programs.length) throw new TrainingError(removed);
+  if (!programs.length) {
+    // The IP projection says nothing about independent chief instructor rights.
+    const denial = managed.specialtyDenial(action, program, true) ?? (action === 'review'
+      ? 'You’re not authorized to view this training history with this Discord command.'
+      : 'Your instructor assignment doesn’t allow this Discord command.');
+    throw new TrainingError(denial + ' Check your access in Crew Center → Training Center → Manage training.');
+  }
   if (program != null) {
     if (!instructorProgram(program)) throw new TrainingError('Select a rating you teach in /training manage.');
     if (!programs.includes(program)) throw new TrainingError(managed.specialtyDenial(action, program));
