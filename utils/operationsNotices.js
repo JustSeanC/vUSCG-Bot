@@ -2,6 +2,7 @@ const { createHmac, randomBytes, createHash } = require('node:crypto');
 const fetch = require('node-fetch');
 const { ChannelType, ChannelFlags, OverwriteType, PermissionFlagsBits: Permissions, REST, Routes } = require('discord.js');
 const { privateAudience } = require('./training/reviewCard');
+const { configuredBridge, allowedQuestionAudience } = require('./training/managed');
 const { replyPrefix } = require('./training/reviewQuestions');
 const { findTrainingThread, instructorCanRead } = require('./training/threads');
 
@@ -10,7 +11,7 @@ const markerPattern = /^OC-[a-f0-9]{24}$/;
 const trainingRequest = 'training-requested';
 const trainingRequestRole = '1186042519029555330';
 const questionKind = 'training-question';
-const questionCapability = 'training-question-v1';
+const questionCapability = 'training-question-v2';
 const questionTitle = 'Question from your instructor';
 const pinnedTrainingNotice = kind => [trainingRequest, questionKind, 'training-assigned', 'training-next', 'training-repeat'].includes(kind);
 const { validIntent, sameIntent, syncFerryPin } = require('./ferryPins');
@@ -541,7 +542,7 @@ function confirmsButton(message, expected) {
     (button.customId ?? button.custom_id ?? undefined) === control.custom_id && (button.url ?? undefined) === control.url;
 }
 
-function createDiscordNotices(client, db, guild, { origin, trainingQuestions, trainingParent, ferryPins, ferryPinCleanup,
+function createDiscordNotices(client, db, guild, { origin, trainingQuestions, trainingParent, trainingBridge, ferryPins, ferryPinCleanup,
   dynoAccess = process.env.OC_NOTICE_DYNO_ACCESS, rest = new REST({ version: '10', retries: 0,
   timeout: 8000, rejectOnRateLimit: ['/channels'] }).setToken(client.token) } = {}) {
   const member = () => guild.members.me ?? guild.members.fetchMe();
@@ -721,14 +722,41 @@ function createDiscordNotices(client, db, guild, { origin, trainingQuestions, tr
     if (!await instructorCanRead(guild, room, role, trainingRequestRole) ||
         (!role.mentionable && !permissions.has(Permissions.MentionEveryone))) throw failure('permission_changed');
   }
-  async function checkQuestionRoom(room, recipient) {
+  async function checkQuestionRoom(room, recipient, beforeSend = false) {
     if (trainingQuestions !== 'true' || room.archived !== false || room.locked !== false) throw failure('thread_missing');
     const roles = [process.env.INSTRUCTOR_PILOT_ROLE_ID, process.env.COMMAND_STAFF_ROLE_ID]
       .filter(role => snowflake(role) && role !== guild.id);
     const trainee = await guild.members.fetch({ user: recipient, force: true, cache: false });
     if (trainee?.id !== recipient || trainee.user?.bot !== false || trainee.partial || trainee.pending ||
-        !room.permissionsFor(trainee)?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory]) ||
-        !await privateAudience(guild, room, recipient, client.user.id, roles)) throw failure('permission_changed');
+        !room.permissionsFor(trainee)?.has([Permissions.ViewChannel, Permissions.ReadMessageHistory])) throw failure('permission_changed');
+    const audience = await privateAudience(guild, room, recipient, client.user.id, roles);
+    if (!audience) throw failure('permission_changed');
+    if (beforeSend) {
+      // The individual guild role checks above can take time. Read the room last.
+      const latest = await room.members.fetch({ withMember: true, limit: 100 });
+      if (latest.size !== audience.size || [...latest.keys()].some(id => !audience.has(id))) {
+        throw failure('permission_changed');
+      }
+    }
+    return [...audience.keys()].filter(id => id !== recipient && id !== client.user.id).sort();
+  }
+  async function authorizeQuestion(job, room, recipient, questionId) {
+    const observers = await checkQuestionRoom(room, recipient);
+    if (observers.length > 64) throw failure('permission_changed');
+    try {
+      const permission = await (trainingBridge ?? configuredBridge())('questionAudience', {
+        guildId: guild.id, questionId, discordUserId: recipient, observerIds: [...observers],
+      });
+      if (!allowedQuestionAudience(permission)) throw failure('permission_changed');
+    } catch { throw failure('permission_changed'); }
+    // Discord membership may change during the signed read. Never extend the approval to a new observer.
+    if (await resolveLinkedRecipient(db, guild, job.pilot) !== recipient) throw failure('recipient_unlinked');
+    const current = await channel(room.id);
+    await trainingThreadAccess(current, recipient, false);
+    const latest = await checkQuestionRoom(current, recipient, true);
+    if (latest.length !== observers.length || latest.some((id, index) => id !== observers[index])) {
+      throw failure('permission_changed');
+    }
   }
   async function privateTarget(job) {
     if (directTrainingDM(job.kind) ? !privateDMJob(job) : job.audience === 'individual' &&
@@ -934,7 +962,6 @@ function createDiscordNotices(client, db, guild, { origin, trainingQuestions, tr
             payload.embeds[0].color !== 0x005e9b || payload.embeds[0].footer.text !== job.marker || payload.embeds[0].fields?.length ||
             !onlyKeys(permit.message, ['questionId', 'embed', 'content', 'mentions'])) throw failure('invalid_message');
         canonicalEmbed(payload.embeds[0]);
-        await checkQuestionRoom(room, destination.recipient);
       } else if (permit.message.questionId !== undefined || payload.embeds[0].title === questionTitle) {
         throw failure('invalid_message');
       }
@@ -959,6 +986,7 @@ function createDiscordNotices(client, db, guild, { origin, trainingQuestions, tr
       const nonce = createHash('sha256').update(job.marker).digest('hex').slice(0, 25);
       // The last recipient check can wait on Discord. Never send a stale reminder after it.
       if (directTrainingDM(job.kind) && Date.now() >= permit.expiresUtc * 1000) throw failure('invalid_message');
+      if (job.kind === questionKind) await authorizeQuestion(job, room, destination.recipient, permit.message.questionId);
       const sent = await rest.post(Routes.channelMessages(room.id), { body: { ...payload, nonce, enforce_nonce: true } });
       if (!snowflake(sent?.id) || sent.channel_id !== room.id) throw new Error('Unconfirmed channel receipt');
       if (['staff', 'individual'].includes(job.audience) && (sent.author?.id !== client.user.id || sent.webhook_id ||

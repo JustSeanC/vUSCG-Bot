@@ -95,6 +95,11 @@ function refusal(operation, status, problem, origin, data) {
 const reviewLinks = new WeakMap();
 const recordingReviewLink = result => reviewLinks.get(result);
 
+function allowedQuestionAudience(result) {
+  return result && typeof result === 'object' && !Array.isArray(result) &&
+    Object.keys(result).length === 1 && Object.hasOwn(result, 'allowed') && result.allowed === true;
+}
+
 function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
   let root;
   try {
@@ -107,12 +112,25 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
   }
   return async (operation, data) => {
     const progress = operation === 'progress';
-    const projection = progress || operation === 'teaching' || operation === 'reviewRoles';
+    const questionAudience = operation === 'questionAudience';
+    const projection = progress || operation === 'teaching' || operation === 'reviewRoles' || questionAudience;
     if ((!projection && !['program', 'enrollment', 'challenge'].includes(operation) &&
         !(['instructor', 'request'].includes(operation) && instructorEnabled()) &&
         !(operation === 'question' && enabled() && process.env.OC_NOTICE_TRAINING_QUESTIONS_ENABLED === 'true') &&
         !(operation === 'award' && managedAwardsEnabled())) || data?.guildId !== guild) {
       throw new TrainingError(rejected);
+    }
+    if (questionAudience) {
+      const validId = id => typeof id === 'string' && /^[1-9]\d{16,19}$/.test(id) && BigInt(id) <= 0xffffffffffffffffn;
+      const { questionId, discordUserId, observerIds } = data;
+      if (!enabled() || process.env.OC_NOTICE_TRAINING_QUESTIONS_ENABLED !== 'true' ||
+          Object.keys(data).length !== 4 || !validId(guild) || !validId(discordUserId) || discordUserId === guild ||
+          typeof questionId !== 'string' || !/^[a-f0-9]{32}$/.test(questionId) ||
+          !Array.isArray(observerIds) || observerIds.length > 64 || new Set(observerIds).size !== observerIds.length ||
+          [...observerIds].some(id => !validId(id) || id === guild || id === discordUserId)) {
+        throw new TrainingError(rejected);
+      }
+      data = { guildId: guild, questionId, discordUserId, observerIds: [...observerIds] };
     }
     if (operation === 'reviewRoles') {
       // Match ReviewRoleRoster's exact, bounded list. Never round Discord IDs through Number.
@@ -146,6 +164,7 @@ function createManagedBridge({ origin, secret, guild, fetchImpl = fetch }) {
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
+      if (questionAudience && !allowedQuestionAudience(result)) throw new TrainingError(rejected);
       const selection = lookup && response.headers?.get?.('X-OC-Review-Selection');
       if (typeof selection === 'string' && selection.length === 32 && /^[a-f0-9]+$/.test(selection)) {
         reviewLinks.set(result, root.origin + '/operations-center/training-center/review#selection=' + selection);
@@ -313,7 +332,7 @@ async function confirmChallenge(interaction, value, bridge = configuredBridge())
   return result;
 }
 
-module.exports = { enabled, specialtyDenial, SpecialtyDenied, createManagedBridge, freshMember, roleProof, freshRoleProof,
+module.exports = { enabled, specialtyDenial, SpecialtyDenied, createManagedBridge, allowedQuestionAudience, freshMember, roleProof, freshRoleProof,
   findManagedPilot, enrollmentRoute, requireEntryReview,
   changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, recordingReviewLink, PreviewUnavailable, UncertainReview,
   managedAwardsEnabled, configuredBridge, pilotRequest };

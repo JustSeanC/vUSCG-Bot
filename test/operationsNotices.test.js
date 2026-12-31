@@ -223,7 +223,7 @@ function trainingNoticeFixture({ questions, linked = true, archived = false, loc
     threads: { fetchActive: async () => ({ threads: new Collection([[threadId, thread]]) }),
       fetchArchived: async () => ({ threads: new Collection(), hasMore: false }) } };
   const role = { id: trainingRoleId, mentionable: true };
-  const state = { linked, botId, recipientId: studentId, messages: [{ id: messageId, channelId: threadId,
+  const state = { linked, botId, recipientId: studentId, observers: [], authorizations: [], messages: [{ id: messageId, channelId: threadId,
     author: { id: botId }, embeds: [{ footer: { text: marker } }] }] };
   const eligible = { id: instructorId, roles: { cache: new Collection([[trainingRoleId, role]]) } };
   const thread = { id: threadId, guildId, type: ChannelType.PrivateThread, parentId: forumId,
@@ -236,7 +236,8 @@ function trainingNoticeFixture({ questions, linked = true, archived = false, loc
         return { id: studentId };
       }
       if (questions) {
-        const audience = new Collection([[studentId, { id: studentId }]]);
+        const audience = new Collection([[studentId, { id: studentId }], [botId, { id: botId }]]);
+        for (const id of state.observers) audience.set(id, { id });
         if (state.unrelated) audience.set(instructorId, { id: instructorId });
         return audience;
       }
@@ -246,6 +247,9 @@ function trainingNoticeFixture({ questions, linked = true, archived = false, loc
   const calls = [];
   const guild = { id: guildId, members: { me: {}, fetch: async ({ user, force }) => {
     assert.equal(force, true);
+    if (user === instructorId) state.onObserverRead?.();
+    if (questions && user !== studentId) return { id: user, guild: { id: guildId }, user: { id: user, bot: false },
+      roles: { cache: state.unrelated ? new Collection() : eligible.roles.cache } };
     return user === instructorId ? eligible : { id: state.recipientId, user: { bot: false } };
   }, fetchMe: async ({ force }) => {
     assert.equal(force, true);
@@ -262,8 +266,12 @@ function trainingNoticeFixture({ questions, linked = true, archived = false, loc
     return { id: messageId, channel_id: threadId, author: { id: botId }, content: data.body.content,
       components: data.body.components, embeds: data.body.embeds, ...sent };
   } };
+  const trainingBridge = async (operation, body) => {
+    state.authorizations.push([operation, body]);
+    return state.authorize ? state.authorize() : { allowed: true };
+  };
   const transport = createDiscordNotices({ user: { id: botId }, users: { createDM: () => assert.fail('Private training must not fall back to DM') } },
-    db, guild, { rest, trainingParent: forumId, trainingQuestions: questions, origin: 'https://crew.fixture.invalid' });
+    db, guild, { rest, trainingParent: forumId, trainingQuestions: questions, trainingBridge, origin: 'https://crew.fixture.invalid' });
   return { transport, calls, thread, state };
 }
 
@@ -380,13 +388,14 @@ const questionPermit = { state: 'sending', tag: null, message: { questionId, con
   embed: { title: 'Question from your instructor', description: '**Lesson 2**\n\nWhat happened on final?', color: 0x005e9b, footer: { text: marker } } } };
 
 test('a private review question requires a negotiated worker and signed training pairing', async () => {
-  for (const [setting, advertised, allowed] of [['true', true, true], ['false', true, false], ['true', false, false]]) {
-    const capability = 'training-question-v1';
+  const capability = 'training-question-v2';
+  for (const [setting, advertised, allowed] of [['true', capability, true], ['false', capability, false],
+    ['true', null, false], ['true', 'training-question-v1', false]]) {
     const bridge = createNoticeBridge({ origin: 'https://crew.fixture.invalid', secret: 'a'.repeat(64),
       environment: 'internal', guild: guildId, trainingQuestions: setting, fetchImpl: async (url, options) => {
         const lease = url.pathname.endsWith('/lease');
         if (lease) assert.equal(JSON.parse(options.body).data.capabilities.includes(capability), allowed);
-        return { ok: true, headers: { get: name => advertised && name === 'X-OC-Training-Questions' ? capability : null },
+        return { ok: true, headers: { get: name => name === 'X-OC-Training-Questions' ? advertised : null },
           json: async () => lease ? { deliveries: [questionJob] } : {} };
       } });
     await bridge('catalog', { entries: [] });
@@ -416,6 +425,46 @@ test('one reply button bound to the question and existing private training threa
   assert.deepEqual(await f.transport.find(repair), { thread: threadId, message: messageId });
   await assert.rejects(() => f.transport.find({ ...repair, questionId: '00'.repeat(16) }), /message_changed/);
   assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.state.authorizations, [['questionAudience', {
+    guildId, questionId, discordUserId: studentId, observerIds: [],
+  }]], 'A receipt read must not need new send authority');
+});
+
+test('a private question needs current approval for every observer even when the Discord IP role remains', async t => {
+  const previous = process.env.INSTRUCTOR_PILOT_ROLE_ID;
+  process.env.INSTRUCTOR_PILOT_ROLE_ID = trainingRoleId;
+  t.after(() => {
+    if (previous === undefined) delete process.env.INSTRUCTOR_PILOT_ROLE_ID;
+    else process.env.INSTRUCTOR_PILOT_ROLE_ID = previous;
+  });
+  const other = '991000000000000023';
+  for (const change of ['allowed', 'revoked', 'extra', 'offline', 'joined', 'left', 'swapped', 'role-lost', 'locked', 'unlinked', 'too-many']) {
+    const { state, thread, calls, transport } = trainingNoticeFixture({ questions: 'true' });
+    state.observers = change === 'too-many'
+      ? Array.from({ length: 65 }, (_, i) => String(997000000000000000n + BigInt(i))) : [other, instructorId];
+    state.authorize = () => {
+      if (change === 'revoked') return { allowed: false };
+      if (change === 'extra') return { allowed: true, other: true };
+      if (change === 'offline') throw new Error('Offline fixture');
+      if (change === 'joined') state.observers.push('991000000000000024');
+      if (change === 'left') state.observers.pop();
+      if (change === 'swapped') state.onObserverRead = () => { state.observers[0] = '991000000000000024'; };
+      if (change === 'role-lost') state.unrelated = true;
+      if (change === 'locked') thread.locked = true;
+      if (change === 'unlinked') state.linked = false;
+      return { allowed: true };
+    };
+    const receipts = [];
+    await dispatchNotice(async (op, body) => {
+      if (op === 'begin') return questionPermit;
+      receipts.push(body.receipt);
+    }, transport, questionJob);
+    assert.deepEqual(state.authorizations, change === 'too-many' ? [] : [['questionAudience', {
+      guildId, questionId, discordUserId: studentId, observerIds: [instructorId, other],
+    }]], change);
+    assert.equal(calls.length, Number(change === 'allowed'), change);
+    assert.equal(receipts[0].status, change === 'allowed' ? 'delivered' : 'failed', change);
+  }
 });
 
 test('never send questions to another thread audience, through a disabled worker or with altered content', async () => {

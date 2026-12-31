@@ -1,5 +1,6 @@
 const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
 const { ChannelType, MessageFlags } = require('discord.js');
 const { dispatcher } = require('../utils/dispatchInteraction');
 const { handleQuestion, questionsEnabled } = require('../utils/training/reviewQuestions');
@@ -36,6 +37,43 @@ function fixture(button = false) {
   };
   return { interaction, calls };
 }
+
+test('question audience signs the exact linked identities on the program route and accepts only explicit approval', async () => {
+  const request = { guildId: guild, questionId: question, discordUserId: pilot, observerIds: [] };
+  const ids = Array.from({ length: 64 }, (_, i) => String(10000000000000000000n + BigInt(i)));
+  const reads = [];
+  let result = { allowed: true };
+  const bridge = createManagedBridge({ guild, origin, secret, fetchImpl: async (url, options) => {
+    const path = '/api/oc/v1/service/training/program';
+    assert.equal(url.pathname, path);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.method, 'POST');
+    const stamp = options.headers['X-OC-Training-Timestamp'];
+    const nonce = options.headers['X-OC-Training-Nonce'];
+    assert.equal(options.headers['X-OC-Training-Signature'], createHmac('sha256', secret)
+      .update(['POST', path, stamp, nonce, options.body].join('\n')).digest('hex'));
+    reads.push(JSON.parse(options.body));
+    return { ok: true, json: async () => result };
+  } });
+  for (const observerIds of [[], ids]) {
+    const data = { ...request, observerIds };
+    assert.deepEqual(await bridge('questionAudience', data), { allowed: true });
+    assert.deepEqual(reads.at(-1), { ...data, projection: 'questionAudience' });
+  }
+  for (const extra of [{ pilotId: '934' }, { guildId: parent }, { discordUserId: Number(pilot) },
+    { questionId: question.toUpperCase() }, { observerIds: [parent, parent] }, { observerIds: [guild] },
+    { observerIds: [pilot] }, { observerIds: [Number(parent)] }, { observerIds: [...ids, parent] }]) {
+    await assert.rejects(() => bridge('questionAudience', { ...request, ...extra }));
+  }
+  assert.equal(reads.length, 2);
+  for (result of [null, [], {}, { allowed: false }, { allowed: 1 }, { allowed: true, extra: true }]) {
+    await assert.rejects(() => bridge('questionAudience', request));
+  }
+  const count = reads.length;
+  process.env.OC_NOTICE_TRAINING_QUESTIONS_ENABLED = 'false';
+  await assert.rejects(() => bridge('questionAudience', request));
+  assert.equal(reads.length, count);
+});
 
 test('the private question button opens a reply form tied to this precise message without a command or ping', async () => {
   const { interaction, calls } = fixture(true);
