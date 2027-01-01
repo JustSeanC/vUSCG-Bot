@@ -1,6 +1,6 @@
 const { ChannelType, MessageFlags, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } = require('discord.js');
 const { acknowledge, privateReply } = require('../interactionResponses');
-const { configuredBridge, freshMember, enabled } = require('./managed');
+const { configuredBridge, freshMember, enabled, QuestionConflict } = require('./managed');
 
 const prefix = 'tcq:';
 const replyPrefix = prefix + 'reply:';
@@ -53,7 +53,10 @@ async function handleQuestion({ interaction }, bridge) {
     if (result?.id !== match[2] || typeof result.replayed !== 'boolean') throw new Error();
     return respond(result.replayed ? 'Your reply was already saved in Training Center.' :
       'Reply saved. Your instructor can read it in Training Center. Your lesson and flight credit are unchanged.');
-  } catch {
+  } catch (error) {
+    if (error instanceof QuestionConflict) {
+      return respond('Crew Center did not accept this reply. Open Training Center → My flight questions to check the current question and any saved reply.');
+    }
     return respond('I couldn’t confirm your reply. Check the question in Training Center before trying again.');
   }
 }

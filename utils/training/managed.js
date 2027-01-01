@@ -50,6 +50,10 @@ class SpecialtyDenied extends TrainingError {
 }
 
 function refusal(operation, status, problem, origin, data) {
+  if (operation === 'question' && status === 409 && problem?.status === 409 &&
+      problem.type === 'about:blank' && problem.code === 'TRAINING_COMMAND_CONFLICT') {
+    throw new QuestionConflict();
+  }
   if (status === 403 && problem?.code === 'TRAINING_COMMAND_DENIED' && typeof problem.type === 'string' &&
       ['instructor', 'enrollment', 'challenge', 'program'].includes(operation)) {
     const match = /^urn:vuscg:problem:training-instructor-scope:([a-z]+):([a-z0-9]+)$/.exec(problem.type);
@@ -185,6 +189,7 @@ function enabled() {
 }
 
 class PreviewUnavailable extends TrainingError {}
+class QuestionConflict extends TrainingError {}
 class UncertainReview extends TrainingError {}
 class UncertainPilotRequest extends TrainingError {}
 
@@ -335,4 +340,4 @@ async function confirmChallenge(interaction, value, bridge = configuredBridge())
 module.exports = { enabled, specialtyDenial, SpecialtyDenied, createManagedBridge, allowedQuestionAudience, freshMember, roleProof, freshRoleProof,
   findManagedPilot, enrollmentRoute, requireEntryReview,
   changeEnrollment, confirmChallenge, instructorEnabled, instructorRequest, recordingReviewLink, PreviewUnavailable, UncertainReview,
-  managedAwardsEnabled, configuredBridge, pilotRequest };
+  managedAwardsEnabled, configuredBridge, pilotRequest, QuestionConflict };

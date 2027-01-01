@@ -142,6 +142,27 @@ test('wrong parent, channel, message, author, membership, disabled pairing and e
   assert.equal(questionsEnabled(), false);
 });
 
+test('a refused late reply points to current questions without disclosing the instructor or retrying', async () => {
+  // Crew Center rejects a retired question or one whose instructor lost the last teaching grant.
+  const conflict = { type: 'about:blank', status: 409, code: 'TRAINING_COMMAND_CONFLICT', title: 'Private detail' };
+  for (const [status, problem, refused] of [[409, conflict, true], [409, null, false],
+    [409, { ...conflict, type: 'other' }, false], [409, { ...conflict, code: 'OTHER' }, false],
+    [409, { ...conflict, status: 403 }, false], [503, conflict, false]]) {
+    const { interaction, calls } = fixture();
+    const requests = [];
+    const bridge = createManagedBridge({ guild, origin, secret, fetchImpl: async (url, options) => {
+      requests.push([url.pathname, JSON.parse(options.body).questionId]);
+      return { ok: false, status, json: async () => problem };
+    } });
+    await handleQuestion({ interaction }, bridge);
+    assert.deepEqual(requests, [['/api/oc/v1/service/training/question', question]]);
+    assert.equal(calls[0].flags, MessageFlags.Ephemeral);
+    assert.deepEqual(calls[1].allowedMentions.parse, []);
+    assert.match(calls[1].content, refused ? /did not accept.*My flight questions/ : /couldn’t confirm/);
+    assert.doesNotMatch(calls[1].content, /Private detail|downwind|instructor|TRAINING_COMMAND|Reply saved/i);
+  }
+});
+
 test('ambiguous response cannot cause a false success, automatic resend or disclosure', async () => {
   for (const response of [{ id: 'b'.repeat(32), replayed: false }, { id: question }, null]) {
     const { interaction, calls } = fixture();
