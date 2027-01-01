@@ -249,6 +249,86 @@ test('button and slash review show only the staff preview, with an optional obse
   assert.doesNotMatch(JSON.stringify(replies.at(-1).embeds), /unexpected|9999901|<t:/);
 });
 
+test('selecting a member rechecks withdrawn hours without changing the reviewed link or adding a confirmation', async t => {
+  const { tap, control, calls, replies, bridge } = staff(t, hoursJob);
+  await tap('reg:1250');
+  assert.equal(replies.at(-1).embeds[0].data.fields[1].value, measured);
+  const call = bridge.call;
+  bridge.call = async (op, fields) => {
+    const data = await call(op, fields);
+    return op === 'preview' ? { ...data, pilotHours: null, pilotHoursAt: null } : data;
+  };
+  await tap(control(0), { isButton: () => false, isUserSelectMenu: () => true, values: [trainee] });
+  const edited = replies.at(-1).embeds[0].data;
+  assert.deepEqual(edited.fields.map(field => field.value), [profileLink, 'Unavailable']);
+  assert.match(edited.description, new RegExp(trainee));
+  assert.deepEqual(calls[1], calls[0]);
+  await tap(control(1, 1));
+  assert.deepEqual(calls.map(c => c.op), ['preview', 'preview', 'confirm']);
+  assert.equal(calls[2].fields.messageId, message);
+  assert.equal(calls[2].fields.revision, pilot.revision);
+  assert.equal(calls[2].fields.discordId, trainee);
+  assert.equal(calls[2].fields.verified, true);
+});
+
+test('editing a welcome note drops expired hours, preserves the note and keeps the slash decision available', async t => {
+  const { tap, control, calls, replies, bridge } = staff(t, { ...hoursJob, discordId: trainee });
+  await tap();
+  const call = bridge.call;
+  bridge.call = async (op, fields) => {
+    const data = await call(op, fields);
+    return op === 'preview' ? { ...pilot, cid: cardJob.cid, profile: cardJob.profile, pilotHours: null } : data;
+  };
+  await tap(control(1));
+  await tap(replies.at(-1).custom_id, { isButton: () => false, isModalSubmit: () => true,
+    fields: { getTextInputValue: () => 'Welcome aboard' } });
+  const edited = replies.at(-1).embeds[0].data;
+  assert.deepEqual(edited.fields.map(field => field.value), [profileLink, 'Unavailable']);
+  assert.match(edited.description, /Welcome aboard/);
+  assert.deepEqual(calls[1], calls[0]);
+  await tap(control(0));
+  assert.deepEqual(calls.map(c => c.op), ['preview', 'preview', 'confirm']);
+  assert.equal(calls[2].fields.source, 'slash');
+  assert.equal(calls[2].fields.notes, 'Welcome aboard');
+  assert.equal(calls[2].fields.verified, false);
+});
+
+test('member selection recovery also replaces old hours with the current private preview', async t => {
+  const { tap, control, replies, people, bridge } = staff(t, hoursJob);
+  await tap();
+  people.get(trainee).user.bot = true;
+  bridge.call = async () => ({ ...hoursJob, pilotHours: '<1m' });
+  await tap(control(0), { isButton: () => false, isUserSelectMenu: () => true, values: [trainee] });
+  assert.match(replies.at(-1).content, /current server member/);
+  assert.match(replies.at(-1).embeds[0].data.fields[1].value, /^<1m · Checked/);
+});
+
+test('a changed or denied preview closes the edited review without displaying old or replacement details', async t => {
+  const { tap, control, replies, bridge, calls } = staff(t, { ...hoursJob, discordId: trainee });
+  const call = bridge.call;
+  for (const patch of [{ revision: 'b'.repeat(64) }, { discordId: lead }, { pilotId: '1234' },
+    { url: 'https://unexpected.invalid' }, null]) {
+    bridge.call = call;
+    await tap('reg:1250');
+    const activateId = control(0);
+    await tap(control(1));
+    bridge.call = async () => {
+      if (!patch) throw new (require('../utils/training/validation').TrainingError)('Check your staff role.');
+      return { ...hoursJob, discordId: trainee, ...patch, name: 'Replacement Pilot' };
+    };
+    await tap(replies.at(-1).custom_id, { isButton: () => false, isModalSubmit: () => true,
+      fields: { getTextInputValue: () => 'Welcome aboard' } });
+    const closed = replies.at(-1);
+    assert.deepEqual(closed.embeds, []);
+    assert.deepEqual(closed.components, []);
+    assert.doesNotMatch(closed.content, /9999901|Example Pilot|Replacement Pilot|Checked|Welcome aboard/);
+    bridge.call = call;
+    await tap(activateId);
+    assert.match(replies.at(-1).content, /expired/);
+    assert.ok(calls.every(c => c.op === 'preview'));
+  }
+});
+
 test('a lost confirmation rechecks the current hours without submitting twice or losing the selected member', async t => {
   const { tap, control, bridge, replies } = staff(t, hoursJob);
   await tap();

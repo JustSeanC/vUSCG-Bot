@@ -47,23 +47,42 @@ async function confirm(state, interaction, stageZero) {
     { pilot_id: result.pilotId, discordId: result.discordId }, content);
 }
 
+async function refreshReview(state, interaction, notice) {
+  const r = state.registration;
+  const bridge = registration.createRegistrationBridge();
+  if (!bridge || bridge.pilotUrl(r.data.pilotId) !== r.data.url) return close(state, registration.unavailable);
+  let result;
+  try {
+    result = await bridge.call('preview', await staffProof(interaction, bridge, r.data.pilotId, r.original));
+  } catch (error) {
+    if (state.submitted) throw error; // Keep the read-only receipt check available.
+    return close(state, error instanceof TrainingError ? error.message : registration.unavailable);
+  }
+  if (result.pilotId !== r.data.pilotId || result.url !== r.data.url) return close(state, registration.unavailable);
+  if (result.status !== 'pending') return close(state, summary(result));
+  if (result.revision !== r.data.revision || result.discordId !== r.data.discordId) {
+    return close(state, 'The application changed. Open Pending Pilots in Crew Center to check the current account.');
+  }
+  r.data = result;
+  state.submitted = false;
+  return review(state, notice);
+}
+
+// Withdrawal and cache expiry do not change the application revision. Recheck before redisplaying a reading.
+function redraw(state, notice) {
+  const { data } = state.registration;
+  if (state.submitted || (data.cid == null && data.profile == null)) return review(state, notice);
+  return refreshReview(state, state.interaction, notice);
+}
+
 async function review(state, notice) {
   const r = state.registration;
   if (state.submitted) {
     const status = screen(state, card('Check C' + r.data.pilotId + ' in Crew Center').setDescription(
       'Keep this review open to check the account. Checking never submits an activation.'), { notice });
-    status.buttons(['Check status', async interaction => {
-      const bridge = registration.createRegistrationBridge();
-      if (!bridge || bridge.pilotUrl(r.data.pilotId) !== r.data.url) return close(state, registration.unavailable);
-      const result = await bridge.call('preview', await staffProof(interaction, bridge, r.data.pilotId, r.original));
-      if (result.status !== 'pending') return close(state, summary(result));
-      if (result.revision !== r.data.revision || result.discordId !== r.data.discordId) {
-        return close(state, 'The application changed. Open Pending Pilots in Crew Center to check the current account.');
-      }
-      r.data = result;
-      state.submitted = false;
-      await review(state, 'Still pending. Check the details before confirming.');
-    }, ButtonStyle.Primary], ['Close', () => close(state, 'Check Pending Pilots in Crew Center before trying again.')]);
+    status.buttons(['Check status', interaction => refreshReview(state, interaction,
+      'Still pending. Check the details before confirming.'), ButtonStyle.Primary],
+      ['Close', () => close(state, 'Check Pending Pilots in Crew Center before trying again.')]);
     return status.show();
   }
   const member = r.discordId && await memberFor(state.interaction.guild, r.discordId);
@@ -80,7 +99,7 @@ async function review(state, notice) {
     view.selectMember('Choose a verified member', async (interaction, id) => {
       await memberFor(interaction.guild, id);
       r.discordId = id;
-      return review(state);
+      return redraw(state);
     });
   }
   if (member) {
@@ -91,7 +110,7 @@ async function review(state, notice) {
   view.buttons([r.notes ? 'Edit welcome note' : 'Add welcome note', {
     title: 'Welcome note', fields: [{ id: 'note', label: 'Visible to the pilot in the training thread', max: 500,
       paragraph: true, value: r.notes }],
-    submit: async (_, __, fields) => { r.notes = fields.note; await review(state); },
+    submit: async (_, __, fields) => { r.notes = fields.note; await redraw(state); },
   }], ['Cancel', () => close(state, 'Review cancelled. No activation requested.')]);
   await view.show();
 }
@@ -116,7 +135,7 @@ async function reviewRegistration(ctx) {
     state.registration = { data, original, discordId: data.discordId || supplied, notes,
       sendRequested: !original && interaction.options.getString('low_hours') === 'yes' };
     await review(state);
-  }, review, { mode: 'activation' });
+  }, redraw, { mode: 'activation' });
 }
 
 module.exports = { reviewRegistration, memberFor, currentCard };
