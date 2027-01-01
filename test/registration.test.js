@@ -482,6 +482,54 @@ test('hours edits the existing pending registration, including an unlinked pilot
   assert.equal(ctx.threads.size, 0);
 });
 
+const clearJob = { id: job.id, lease: job.lease, requestId: job.requestId, pilotId: job.pilotId,
+  step: 'hours', messageId: message, clearOnly: true };
+
+test('loss of verification clears only the original measurement and reconciles a lost edit receipt', async t => {
+  const ctx = roomContext(t);
+  const before = registrationCard({ ...hoursJob, staffEmail: 'private@example.invalid' }, ctx.bridge).embeds[0];
+  const existing = { ...before, toJSON: () => structuredClone(before) };
+  ctx.original.embeds = [existing];
+  let edits = 0;
+  ctx.original.edit = async payload => {
+    edits++;
+    const expected = structuredClone(before);
+    expected.fields[3].value = 'Unavailable';
+    assert.deepEqual(payload, { embeds: [expected], allowedMentions: { parse: [], repliedUser: false } });
+    ctx.original.embeds = payload.embeds;
+    throw new Error('The edit reached Discord but the receipt did not return');
+  };
+  assert.deepEqual(await processJob(ctx, clearJob), { outcome: 'retry' });
+  assert.deepEqual(await processJob(ctx, clearJob), { outcome: 'sent', messageId: message });
+  assert.equal(edits, 1);
+  assert.equal(before.fields[3].value, measured);
+  assert.equal(ctx.posts.length, 0);
+  assert.equal(ctx.threads.size, 0);
+});
+
+test('restricted hours cleanup verifies the edit and never posts, restores controls or accepts a broader payload', async t => {
+  const ctx = roomContext(t);
+  const before = registrationCard(hoursJob, ctx.bridge).embeds[0];
+  ctx.original.embeds = [before];
+  for (const patch of [{ step: 'registration' }, { step: 'status' }, { url }, { name: pilot.name },
+    { ...hoursJob }, { clearOnly: 1 }, { messageId: null }, { messageId: snow(101) }, { pilotId: '9999' }]) {
+    assert.deepEqual(await processJob(ctx, { ...clearJob, ...patch }), { outcome: 'retry' });
+  }
+  ctx.original.embeds = [registrationCard(job, ctx.bridge).embeds[0]];
+  assert.deepEqual(await processJob(ctx, clearJob), { outcome: 'retry' });
+  ctx.original.embeds = [{ ...before, fields: [...before.fields, before.fields[3]] }];
+  assert.deepEqual(await processJob(ctx, clearJob), { outcome: 'retry' });
+  assert.equal(ctx.posts.length, 0);
+  ctx.original.embeds = [before];
+  // The fixture returns the original, unchanged message until an edit actually succeeds.
+  assert.deepEqual(await processJob(ctx, clearJob), { outcome: 'retry' });
+  assert.equal(ctx.posts.length, 1);
+  ctx.original.edit = async payload => ({ ...ctx.original, embeds: payload.embeds });
+  assert.deepEqual(await processJob(ctx, clearJob), { outcome: 'sent', messageId: message });
+  ctx.overwrites.delete(guildId);
+  assert.deepEqual(await processJob(ctx, clearJob), { outcome: 'retry' });
+});
+
 test('a late hours job cannot reopen an activated card, edit another post or bypass staff audience checks', async t => {
   const ctx = roomContext(t);
   const original = ctx.original;
@@ -694,6 +742,11 @@ test('registration projection, jobs and receipt contract' + (process.env.OC_REGI
   for (const step of jobs) {
     assert.ok(validJob(step), 'invalid registration projection for ' + step.step);
     assert.equal(step.pilotId, preview.pilotId);
+    if (step.clearOnly === true) {
+      assert.deepEqual(Object.keys(step).sort(), Object.keys(clearJob).sort());
+      assert.equal(step.step, 'hours');
+      continue;
+    }
     assert.equal(step.url, bridge.pilotUrl(preview.pilotId));
     if (['registration', 'hours', 'status'].includes(step.step)) {
       const card = registrationCard(step, bridge);

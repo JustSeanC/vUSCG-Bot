@@ -84,11 +84,31 @@ async function registrationRoom(guild, bridge) {
   return room;
 }
 
+// A previously posted card can outlive verification. Remove the old value in place without
+// rebuilding the applicant, changing the controls or sending a new message.
+function hoursField(embed) {
+  if (embed.description !== pending || !Array.isArray(embed.fields)) throw new Error();
+  const readings = embed.fields.filter(field => field.name === 'VATSIM pilot hours');
+  if (readings.length !== 1) throw new Error();
+  return readings[0];
+}
+
+async function clearReading(message) {
+  const embed = message.embeds[0];
+  if (hoursField(embed).value === 'Unavailable') return message;
+  const original = embed.toJSON ? embed.toJSON() : embed;
+  const fields = original.fields.map(field => field.name === 'VATSIM pilot hours'
+    ? { ...field, value: 'Unavailable' } : field);
+  const edited = await message.edit({ embeds: [{ ...original, fields }], allowedMentions: noMentions });
+  if (hoursField(edited.embeds[0]).value !== 'Unavailable') throw new Error();
+  return edited;
+}
+
 async function deliverCard(guild, job, bridge, post) {
   const room = await registrationRoom(guild, bridge);
-  const payload = registrationCard(job, bridge);
   if (job.step === 'registration') {
     if (job.messageId) throw new Error();
+    const payload = registrationCard(job, bridge);
     return post(async () => {
       const message = await room.send({ ...payload, nonce: 'reg' + job.requestId, enforceNonce: true });
       if (!currentCard(message, room.id, guild.client.user.id, job.pilotId)) throw new Error();
@@ -98,8 +118,11 @@ async function deliverCard(guild, job, bridge, post) {
   const message = await room.messages.fetch({ message: snowflake(job.messageId), force: true });
   if (message.id !== job.messageId || !currentCard(message, room.id, guild.client.user.id, job.pilotId)) throw new Error();
   // A delayed reading must never turn a completed registration back into a pending one.
-  if (job.step === 'hours' && (job.status !== 'pending' || message.embeds[0].description !== pending)) throw new Error();
-  const edited = await message.edit(payload);
+  const clearOnly = job.step === 'hours' && job.clearOnly === true;
+  if (job.step === 'hours' && (message.embeds[0].description !== pending ||
+      (!clearOnly && job.status !== 'pending'))) throw new Error();
+  const edited = clearOnly
+    ? await clearReading(message) : await message.edit(registrationCard(job, bridge));
   if (edited.id !== job.messageId || !currentCard(edited, room.id, guild.client.user.id, job.pilotId)) throw new Error();
   return { messageId: job.messageId };
 }

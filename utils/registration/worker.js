@@ -17,8 +17,12 @@ function validJob(job) {
   const discord = id => typeof id === 'string' && /^\d{17,20}$/.test(id);
   if (!decimal(job.id) || typeof job.lease !== 'string' || !/^[a-f0-9]{32}$/.test(job.lease) ||
       typeof job.step !== 'string' || !Object.hasOwn(steps, job.step) || !decimal(job.pilotId) || job.pilotId.length > 15 ||
-      typeof job.requestId !== 'string' || !/^\d{18}$/.test(job.requestId) ||
-      typeof job.name !== 'string' || !job.name.trim() || !['pending', 'active', 'incomplete'].includes(job.status)) return false;
+      typeof job.requestId !== 'string' || !/^\d{18}$/.test(job.requestId)) return false;
+  // A restricted edit carries only claim identity and the existing receipt. Never render it as an applicant.
+  if (Object.hasOwn(job, 'clearOnly')) {
+    return job.clearOnly === true && job.step === 'hours' && discord(job.messageId) && Object.keys(job).length === 7;
+  }
+  if (typeof job.name !== 'string' || !job.name.trim() || !['pending', 'active', 'incomplete'].includes(job.status)) return false;
   if (job.step === 'registration') return true;
   if (job.step === 'hours') {
     return job.status === 'pending' && job.activatedAt == null && discord(job.messageId) &&
