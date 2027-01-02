@@ -55,6 +55,36 @@ function plainRole(role, name) {
     role.tags == null && flags === 0;
 }
 
+// This SDK keeps a null value for a type 20 channel. Prove the entire inventory
+// again by ID before accepting one such channel with no explicit overwrites.
+async function verifyRawChannels(guild, state, channels) {
+  if ([...channels.values()].filter(channel => channel === null).length !== 1) throw new Error();
+  const rows = await guild.client.rest.get(Routes.guildChannels(guild.id));
+  checkIdentity(guild, state);
+  if (!Array.isArray(rows) || rows.length !== channels.size) throw new Error();
+  const remaining = new Set(channels.keys());
+  for (const { id, guild_id, type, permission_overwrites: entries } of rows) {
+    if (!snowflake(id) || BigInt(id) > 0xffffffffffffffffn || !remaining.delete(id) ||
+        guild_id !== guild.id || !Array.isArray(entries)) throw new Error();
+    const channel = channels.get(id);
+    if (channel === null) {
+      if (type !== 20 || entries.length !== 0) throw new Error();
+      continue;
+    }
+    const cache = channel.permissionOverwrites.cache;
+    if (!Number.isInteger(type) || type < 0 || type === 20 || type !== channel.type ||
+        entries.length !== cache.size) throw new Error();
+    const targets = new Set(cache.keys());
+    for (const entry of entries) {
+      const overwrite = cache.get(entry.id);
+      if (!snowflake(entry.id) || BigInt(entry.id) > 0xffffffffffffffffn || !targets.delete(entry.id) ||
+          ![0, 1].includes(entry.type) || entry.type !== overwrite.type ||
+          typeof overwrite.allow.bitfield !== 'bigint' || entry.allow !== String(overwrite.allow.bitfield) ||
+          typeof overwrite.deny.bitfield !== 'bigint' || entry.deny !== String(overwrite.deny.bitfield)) throw new Error();
+    }
+  }
+}
+
 // Use the full REST collections, including categories. A name is only a collision
 // check, never evidence that a pre-existing role belongs to this watcher.
 async function inventory(guild, state) {
@@ -77,7 +107,9 @@ async function inventory(guild, state) {
     if (!plainRole(role, reviewRoleNames[program]) || role.permissions.bitfield !== 0n ||
         role.editable !== true || !(me.roles.highest.comparePositionTo(role) > 0)) throw new Error();
   }
+  if ([...channels.values()].includes(null)) await verifyRawChannels(guild, state, channels);
   for (const [id, channel] of channels) {
+    if (channel === null) continue; // Proven empty by verifyRawChannels.
     if (!snowflake(id) || channel.id !== id || channel.guildId !== guild.id ||
         !(channel.permissionOverwrites.cache instanceof Map)) throw new Error();
     for (const [target, overwrite] of channel.permissionOverwrites.cache) {

@@ -67,6 +67,90 @@ function fixture(t) {
   return f;
 }
 
+function type20Fixture(t) {
+  const f = fixture(t);
+  const [category, room] = f.channels.values();
+  const unsupported = '888888888888888888';
+  f.channels.set(unsupported, null);
+  const entries = [guildId, other].map((id, type) => ({ id, type, allow: '0', deny: '1024' }));
+  for (const { id, type } of entries) room.permissionOverwrites.cache.set(id,
+    { id, type, allow: { bitfield: 0n }, deny: { bitfield: 1024n } });
+  f.rows = [
+    { id: unsupported, type: 20, guild_id: guildId, permission_overwrites: [] },
+    { id: room.id, type: room.type, guild_id: guildId, permission_overwrites: entries.reverse() },
+    { id: category.id, type: category.type, guild_id: guildId, permission_overwrites: [] },
+  ];
+  f.reads.raw = 0;
+  f.guild.client.rest = { async get(...args) {
+    assert.deepEqual(args, [Routes.guildChannels(guildId)]);
+    f.reads.raw++;
+    return structuredClone(f.rows);
+  } };
+  return f;
+}
+
+test('one empty type 20 is verified by ID on every inventory and never exempts a role overwrite', async t => {
+  const f = type20Fixture(t);
+  const roles = await f.ensure();
+  assert.equal(f.posts.length, 7);
+  assert.deepEqual(await f.verify(), roles);
+  assert.equal(f.reads.raw, f.reads.channels);
+  const role = roles.get('rw');
+  const entry = { id: role, type: 0, allow: '0', deny: '0' };
+  for (const row of f.rows) {
+    const cache = f.channels.get(row.id)?.permissionOverwrites.cache;
+    cache?.set(role, { ...entry, allow: { bitfield: 0n }, deny: { bitfield: 0n } });
+    row.permission_overwrites.push(entry);
+    await denied(f.verify());
+    await denied(f.ensure());
+    row.permission_overwrites.pop();
+    cache?.delete(role);
+  }
+  assert.deepEqual(await f.verify(), roles);
+  assert.equal(f.posts.length, 7);
+});
+
+test('a null SDK entry requires one complete, unambiguous and matching guild response', async t => {
+  const f = type20Fixture(t);
+  const [missing, room, category] = f.rows;
+  const [a, b] = room.permission_overwrites;
+  async function reject(rows) {
+    f.rows = rows;
+    await denied(f.ensure());
+  }
+  for (const rows of [null, {}, [], [missing, room], [...f.rows, category], [missing, room, room],
+    [null, room, category], [missing, room, { ...category, id: other }]]) await reject(rows);
+  for (const change of [{ type: 0 }, { type: '20' }, { type: 21 }, { id: 'bad' }, { id: other },
+    { guild_id: other }, { permission_overwrites: null }, { permission_overwrites: undefined },
+    { permission_overwrites: {} }, { permission_overwrites: [a] }]) {
+    await reject([{ ...missing, ...change }, room, category]);
+  }
+  for (const permission_overwrites of [undefined, [], [a, a], [a, null], [a, { ...b, id: botId }],
+    [a, { ...b, type: 1 }], [a, { ...b, allow: '1' }], [a, { ...b, deny: undefined }]]) {
+    await reject([missing, { ...room, permission_overwrites }, category]);
+  }
+  await reject([missing, { ...room, guild_id: other }, category]);
+  await reject([missing, { ...room, type: 4 }, category]);
+  f.rows = [missing, room, { ...category, type: 20 }];
+  f.channels.set(category.id, null);
+  await denied(f.ensure());
+  assert.equal(f.posts.length, 0);
+  assert.deepEqual(fs.readdirSync(f.directory), []);
+});
+
+test('a failed raw reread preserves the confirmed role and never repeats its creation', async t => {
+  const f = type20Fixture(t);
+  const read = f.guild.client.rest.get;
+  f.onCreate = () => { f.guild.client.rest.get = async () => { throw new Error('private'); }; };
+  await denied(f.ensure());
+  assert.equal(f.posts.length, 1);
+  const { rw } = f.receipt().roles;
+  f.guild.client.rest.get = read;
+  delete f.onCreate;
+  assert.equal((await f.ensure()).get('rw'), rw);
+  assert.equal(f.posts.length, 7);
+});
+
 test('one inert role per teaching program, exact durable IDs, repeat and verify without writes', async t => {
   const f = fixture(t);
   assert.deepEqual(reviewRoleNames, {

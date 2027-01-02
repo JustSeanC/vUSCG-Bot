@@ -40,6 +40,7 @@ test('Discord SDK and signed program bridge provision and reconcile isolated not
     parent_id: null, position: 1, permission_overwrites: [] };
   const writes = [], unexpected = [];
   let channelReads = 0, denyAfter = Infinity;
+  let includeType20 = true;
   let allowed = ['rw'];
   const bridge = createManagedBridge({
     origin: 'https://test.invalid', guild: guildId, secret: 'a'.repeat(64),
@@ -60,7 +61,10 @@ test('Discord SDK and signed program bridge provision and reconcile isolated not
         if (++channelReads >= denyAfter) fresh.permission_overwrites.push({
           id: teacher, type: 1, allow: '0', deny: String(P.ViewChannel | P.ReadMessageHistory),
         });
-        return [fresh];
+        if (!includeType20) return [fresh];
+        // The pinned SDK keeps this ID in its collection but cannot materialize type 20.
+        const unsupported = { id: snow(19), guild_id: guildId, type: 20, permission_overwrites: [] };
+        return channelReads % 2 ? [fresh, unsupported] : [unsupported, fresh];
       }
       if (route === Routes.guildMembers(guildId)) return structuredClone(members);
       for (const row of members) if (route === Routes.guildMember(guildId, row.user.id)) return structuredClone(row);
@@ -104,6 +108,7 @@ test('Discord SDK and signed program bridge provision and reconcile isolated not
   };
   assert.equal(await lookup('rw'), null);
   const done = await controller.sync();
+  includeType20 = false;
   assert.deepEqual(unexpected, []);
   assert.equal(done, true);
   assert.deepEqual(writes, [...Object.keys(reviewRoleNames).map(() => 'POST'), ['PUT', 'RW Instructor']]);
